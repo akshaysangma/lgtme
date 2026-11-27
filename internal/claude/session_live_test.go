@@ -14,11 +14,10 @@ import (
 
 func liveOpts(t *testing.T, id string, resume bool) Options {
 	return Options{
-		Dir:            t.TempDir(),
-		SessionID:      id,
-		Resume:         resume,
-		SettingSources: "user",
-		Model:          "haiku",
+		Dir:       t.TempDir(),
+		SessionID: id,
+		Resume:    resume,
+		Model:     "haiku",
 	}
 }
 

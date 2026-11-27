@@ -12,6 +12,17 @@ import (
 // transcript was cleaned up); the caller should start a new one.
 var ErrSessionLost = errors.New("the agent session no longer exists")
 
+// ErrSessionDead means the agent process exited or was killed (it crashed, or
+// it ignored a stop request and LGTMe killed it). The conversation itself is
+// intact: open the session again with ResumeID set to the old session's ID to
+// continue it. Discard the dead Session (Close is still safe to call).
+var ErrSessionDead = errors.New("the agent process exited")
+
+// ErrAgentNotFound means the agent's CLI binary doesn't exist or isn't on
+// PATH (e.g. LGTME_AGENT_BIN points at a missing file). Open returns it; the
+// error also wraps exec.ErrNotFound or fs.ErrNotExist.
+var ErrAgentNotFound = errors.New("the agent CLI was not found")
+
 // ErrBusy means a turn is already running in the session.
 var ErrBusy = errors.New("the agent is still answering the previous question")
 
@@ -39,7 +50,7 @@ type Result struct {
 	Text      string
 	CostUSD   float64
 	IsError   bool
-	ErrorKind string // auth | rate_limit | overloaded | session_lost | cancelled | other
+	ErrorKind string // auth | rate_limit | overloaded | session_lost | session_dead | cancelled | other
 	Error     string
 }
 
@@ -52,7 +63,6 @@ type Spec struct {
 	Instructions string   // stable system instructions
 	Model        string   // optional
 	Bridge       []string // command + args that start LGTMe's MCP bridge for this session
-	BridgeEnv    map[string]string
 }
 
 type Session interface {
