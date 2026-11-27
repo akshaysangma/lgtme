@@ -40,7 +40,11 @@ var bashAllowCases = []string{
 	"git -C /wt grep -n '/api/' -- '*.go'",
 	"git -C /wt grep -e foo -- a.go",
 	"git -P -C /wt show --stat",
-	"git -C /wt -C sub log",
+	"git -C /wt/sub -C .. log",
+	"cd /wt/sub && git -C .. log",
+	"cd /wt; git status",         // runs in /home/agent or /wt
+	"git -C /home/agent/ log",    // the root, with a trailing slash
+	"git -C /wt/./sub/.. status", // cleans to the root
 	"git -C /wt diff --no-textconv HEAD~1",
 	"git -C /wt diff --no-ext-diff HEAD~1",
 	"git -C /wt diff --text HEAD~1",
@@ -64,6 +68,9 @@ var bashAllowCases = []string{
 	"grep -rn --include='*.go' foo /wt",
 	"grep -rn '/api/' /wt",
 	"grep -A 3 -B2 foo /wt/a.go",
+	"grep -C 3 foo /wt/a.go",
+	"grep --context=3 /api/ /wt/a.go",
+	"rg -C 3 /api/ /wt",
 	"grep -e foo -e bar /wt/a.go",
 	"rg -n --hidden foo /wt",
 	"rg -g '*.go' -n foo /wt",
@@ -152,6 +159,15 @@ var bashAskCases = []struct {
 	{"git -C /wt grep foo -- /etc", "outside"},
 	{"git -C /wt grep -e foo /etc", "outside"},
 
+	// git in a subfolder may use a repository committed in the PR.
+	{"git -C /wt/docs/x status", "repository inside the PR"},
+	{"git -C /wt -C sub log", "repository inside the PR"},
+	{"cd /wt/docs/x && git status", "repository inside the PR"},
+	{"cd /wt && cd ./docs/x && git log", "repository inside the PR"},
+	{"cd /wt/docs/x; git status", "repository inside the PR"}, // the cd may succeed
+	{"cd ./work && git log", "repository inside the PR"},
+	{"cat /wt/a.go && git -C /wt/sub diff", "repository inside the PR"},
+
 	// Paths outside the allowed folders.
 	{"cat /etc/passwd", "outside"},
 	{"cat ~/.ssh/id_rsa", "~"},
@@ -183,6 +199,14 @@ var bashAskCases = []struct {
 	{"grep -e /etc/passwd /etc", "outside"},
 	{"grep -X 3 /etc/passwd /wt", "outside"},
 	{"grep -rn foo /etc", "outside"},
+	// BSD grep's -C and --context take an optional value, so "root" may be
+	// the pattern and /etc/passwd a file.
+	{"grep --context root /etc/passwd", "outside"},
+	{"grep --context root /etc/passwd /dev/null", "outside"},
+	{"grep -C root /etc/passwd", "outside"},
+	{"grep -nC root /etc/passwd", "outside"},
+	{"rg --context root /etc/passwd", "outside"},
+	{"grep --color always /etc/passwd", "outside"},
 	{"rg --files /etc", "outside"},
 	{"rg foo ../../", "outside"},
 	{"find / -name passwd", "outside"},
