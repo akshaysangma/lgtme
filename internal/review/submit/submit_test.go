@@ -164,14 +164,16 @@ func TestSubmitOwnPRVerdict(t *testing.T) {
 
 func TestSubmitReusesPendingReview(t *testing.T) {
 	f := newFake(t)
-	// Another, submitted review whose thread carries draft 12's marker: it
-	// isn't part of the pending review, so draft 12 is still posted.
+	// Another, submitted review whose thread carries draft 12's marker with
+	// another text: an earlier draft whose ID was reused, so draft 12 is
+	// still posted.
 	old := f.newReview("COMMENTED")
 	f.newThread(old.id, "Earlier.\n\n<!-- lgtme:draft:12 -->", "aaa111", nil)
 	pending := f.newReview("PENDING")
-	f.newThread(pending.id, "Started on github.com, no marker.", "aaa111", nil)
 	f.newThread(old.id, "Unrelated.", "aaa111", nil)
-	f.newThread(pending.id, "Single line.\n\n<!-- lgtme:draft:11 -->", "aaa111", nil) // third page
+	f.newThread(old.id, "Also unrelated.", "aaa111", nil)
+	f.newThread(pending.id, "Single line.\n\n<!-- lgtme:draft:11 -->", "aaa111", // third page
+		map[string]any{"path": "fetch.go", "subjectType": "LINE", "line": 10, "side": "RIGHT"})
 
 	j := &journal{}
 	res, err := run(t, f, request("COMMENT", threeDrafts()...), j)
@@ -183,6 +185,9 @@ func TestSubmitReusesPendingReview(t *testing.T) {
 	}
 	if n := f.count("addPullRequestReviewThread"); n != 2 {
 		t.Errorf("addPullRequestReviewThread called %d times, want 2 (draft 11 is already posted)", n)
+	}
+	if n := f.count("updatePullRequestReviewComment") + f.count("deletePullRequestReviewComment"); n != 0 {
+		t.Errorf("%d updates or deletes of an unchanged pending thread", n)
 	}
 	if f.count("reviewThreads") < 2 {
 		t.Errorf("reviewThreads read %d times: paging not followed", f.count("reviewThreads"))
@@ -303,20 +308,52 @@ func TestSubmitAdoptsReviewAfterLostResponse(t *testing.T) {
 	}
 }
 
+// GitHub anchors a new thread on another commit: the head moved while
+// posting. The review isn't submitted; once the drafts are re-checked
+// against the new head, the next Submit reuses what is still valid.
 func TestSubmitCommitMismatch(t *testing.T) {
 	f := newFake(t)
 	f.threadCommit = "bbb222"
-	res, err := run(t, f, request("COMMENT", threeDrafts()[:1]...), &journal{})
+	j := &journal{}
+	res, err := run(t, f, request("COMMENT", threeDrafts()...), j)
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("err = %v, want ErrHeadMoved", err)
+	}
+	if res == nil || len(res.Items) != 3 || len(j.items) != 3 {
+		t.Fatalf("partial result %+v, journal %+v", res, j.items)
+	}
+	if it := res.Items[0]; !it.Inline || it.ThreadID == "" || !strings.Contains(it.Error, "bbb222") {
+		t.Errorf("item %+v: want inline with a commit-mismatch error", it)
+	}
+	if f.count("submitPullRequestReview") != 0 || f.reviews[0].state != "PENDING" {
+		t.Fatalf("submitted although the head moved (review %+v)", f.reviews[0])
+	}
+
+	// The drafts were re-checked against bbb222, the new head. Draft 11's
+	// thread is already on bbb222 and is kept; draft 12 was re-anchored, so
+	// its thread is replaced.
+	f.head, f.threadCommit = "bbb222", ""
+	ds := threeDrafts()
+	ds[0].CommitSHA = "bbb222"
+	ds[1].Anchor.Line = 26
+	req := request("COMMENT", ds...)
+	req.ExpectedHead = "bbb222"
+	res, err = run(t, f, req, &journal{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	it := res.Items[0]
-	if !it.Inline || it.ThreadID == "" || !strings.Contains(it.Error, "bbb222") {
-		t.Errorf("item %+v: want inline with a commit-mismatch error", it)
+	if res.State != "COMMENTED" || len(f.reviews) != 1 || len(f.threads) != 3 {
+		t.Fatalf("result %+v; %d reviews, %d threads", res, len(f.reviews), len(f.threads))
 	}
-	if res.BodyNotes != 0 {
-		t.Errorf("BodyNotes %d", res.BodyNotes)
+	if f.count("deletePullRequestReviewComment") != 1 || f.count("addPullRequestReviewThread") != 4 {
+		t.Errorf("deletes %d, adds %d; want 1 and 4", f.count("deletePullRequestReviewComment"), f.count("addPullRequestReviewThread"))
 	}
+	for _, it := range res.Items {
+		if it.Error != "" || !it.Inline {
+			t.Errorf("item %+v", it)
+		}
+	}
+	assertPublished(t, f, map[int64]string{11: "Single line.", 12: "Multi line.", 13: "Whole file."})
 }
 
 func TestSubmitJournalFailureStops(t *testing.T) {
