@@ -6,6 +6,24 @@ features and priorities are in `FEATURES.md`; the clickable mockup is in `mockup
 
 Legend: ✅ verified on this machine · 🔬 needs a short spike before building · ⚠ known risk
 
+## Why LGTMe exists
+
+Coding agents are trained to make tests pass, and nothing in that reward
+penalises bad design, whose cost shows up months later. "Lights-off" setups
+where nobody reads the code fall apart (Dex Horthy, [Why Software Factories
+Fail](https://youtu.be/Ib5GBkD555M), AI Engineer 2026). Humans still have to
+read the code, and review quality is falling as PR volume rises.
+
+LGTMe keeps the reviewer reading and makes that faster: ask your own agent
+about the exact lines you're looking at, get answers and proposed comments
+in place, and post only what you agree with. Consequences for every decision:
+
+- The human is the reviewer; the agent explains and proposes, never posts.
+- Maintainability (design, coupling, needless abstraction, weak tests) counts
+  as much as correctness in the agent's instructions and in demos.
+- Reading comes first: the UI optimises for understanding a diff quickly, not
+  for generating the most findings.
+
 ---
 
 ## 0. Changes from verification round 2 (Fable 5.2, Nov 27): these override anything below
