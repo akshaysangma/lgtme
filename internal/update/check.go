@@ -74,6 +74,13 @@ func (c *backgroundCheck) start(ctx context.Context, budget time.Duration) func(
 		case s := <-done:
 			return s
 		case <-ctx.Done():
+			// The worker's requests are cancelled with ctx, so it finishes
+			// promptly; wait for it so it never writes the cache after
+			// the caller has moved on.
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+			}
 			return ""
 		}
 	}
