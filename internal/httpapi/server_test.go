@@ -1,0 +1,109 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func newServer(t *testing.T) (*Server, http.Handler) {
+	t.Helper()
+	s := &Server{Static: fstest.MapFS{"index.html": {Data: []byte("<html>ui</html>")}}, CLIToken: "cli-secret"}
+	ln, err := s.Listen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	return s, s.Handler()
+}
+
+func do(h http.Handler, s *Server, method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "127.0.0.1:" + strconv.Itoa(s.Port())
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestGuard(t *testing.T) {
+	s, h := newServer(t)
+	cases := []struct {
+		name string
+		host string
+		hdr  map[string]string
+		want int
+	}{
+		{"ok", "", nil, http.StatusOK},
+		{"localhost", "localhost:" + strconv.Itoa(s.Port()), nil, http.StatusOK},
+		{"dns rebinding", "evil.example:" + strconv.Itoa(s.Port()), nil, http.StatusForbidden},
+		{"wrong port", "127.0.0.1:1", nil, http.StatusForbidden},
+		{"cross-site", "", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{"same-site other port", "", map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{"foreign origin", "", map[string]string{"Origin": "http://evil.example"}, http.StatusForbidden},
+		{"same origin", "", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "http://127.0.0.1:" + strconv.Itoa(s.Port())}, http.StatusOK},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.Host = "127.0.0.1:" + strconv.Itoa(s.Port())
+			if c.host != "" {
+				r.Host = c.host
+			}
+			for k, v := range c.hdr {
+				r.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != c.want {
+				t.Fatalf("status = %d, want %d", w.Code, c.want)
+			}
+			if c.want == http.StatusOK && !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+				t.Fatal("missing CSP")
+			}
+		})
+	}
+}
+
+func TestKeyExchange(t *testing.T) {
+	s, h := newServer(t)
+	// The API needs a token.
+	if w := do(h, s, http.MethodGet, "/api/prs/o/r/1", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", w.Code)
+	}
+	if w := do(h, s, http.MethodGet, "/api/prs/o/r/1", "", map[string]string{tokenHeader: "guess"}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token: %d", w.Code)
+	}
+	// Only the CLI (holding the CLI token) can get a browser key.
+	if w := do(h, s, http.MethodPost, "/api/cli/key", `{}`, map[string]string{"X-LGTMe-CLI-Token": "nope"}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("bad cli token: %d", w.Code)
+	}
+	key := s.IssueKey()
+	w := do(h, s, http.MethodPost, "/api/session", `{"key":"`+key+`"}`, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("exchange: %d %s", w.Code, w.Body)
+	}
+	var out struct{ Token string }
+	json.NewDecoder(w.Body).Decode(&out)
+	if !s.validToken(out.Token) {
+		t.Fatal("token not valid")
+	}
+	// Keys are single-use.
+	if w := do(h, s, http.MethodPost, "/api/session", `{"key":"`+key+`"}`, nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("key reused: %d", w.Code)
+	}
+	// Unknown JSON fields and oversized bodies are refused.
+	if w := do(h, s, http.MethodPost, "/api/session", `{"key":"x","extra":1}`, nil); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field: %d", w.Code)
+	}
+	big := `{"key":"` + strings.Repeat("a", 2<<20) + `"}`
+	if w := do(h, s, http.MethodPost, "/api/session", big, nil); w.Code != http.StatusRequestEntityTooLarge && w.Code != http.StatusBadRequest {
+		t.Fatalf("big body: %d", w.Code)
+	}
+}

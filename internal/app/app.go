@@ -1,0 +1,440 @@
+// Package app is LGTMe's review core: it loads PRs, prepares their
+// worktrees, runs one agent session per PR, handles the agent's bridge calls
+// (approvals, proposals, PR reads), and manages drafts and submission.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/akshaysangma/lgtme/internal/agent"
+	"github.com/akshaysangma/lgtme/internal/diff"
+	"github.com/akshaysangma/lgtme/internal/github"
+	"github.com/akshaysangma/lgtme/internal/paths"
+	"github.com/akshaysangma/lgtme/internal/prompt"
+	"github.com/akshaysangma/lgtme/internal/store"
+	"github.com/akshaysangma/lgtme/internal/workspace"
+)
+
+// Error is an error with an HTTP status and a stable code for the UI.
+type Error struct {
+	Status int
+	Code   string
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func errf(status int, code, format string, args ...any) *Error {
+	return &Error{Status: status, Code: code, Msg: fmt.Sprintf(format, args...)}
+}
+
+type Config struct {
+	Store     *store.Store
+	GitHub    *github.Client
+	Workspace *workspace.Workspace
+	Layout    paths.Layout
+	Harness   agent.Harness
+	Model     string
+	LaunchDir string
+	// BridgeCommand returns the command the agent runs to start LGTMe's MCP
+	// bridge for a session.
+	BridgeCommand func(session string) []string
+	Log           *slog.Logger
+}
+
+type App struct {
+	cfg    Config
+	log    *slog.Logger
+	ctx    context.Context
+	cancel context.CancelFunc
+	viewer string
+
+	mu  sync.Mutex
+	prs map[string]*prState
+
+	permMu sync.Mutex
+	perms  map[string]*Permission
+	permN  int64
+
+	launchMu  sync.Mutex
+	launchDir string
+
+	wg sync.WaitGroup // workers and workspace preparation
+}
+
+// SetLaunchDir records the folder `lgtme open` was run from. New sessions
+// use it as the agent's working folder when it's a trusted clone of the PR's repo.
+func (a *App) SetLaunchDir(dir string) {
+	a.launchMu.Lock()
+	a.launchDir = dir
+	a.launchMu.Unlock()
+}
+
+func (a *App) currentLaunchDir() string {
+	a.launchMu.Lock()
+	defer a.launchMu.Unlock()
+	return a.launchDir
+}
+
+func New(ctx context.Context, cfg Config) (*App, error) {
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	if err := cfg.Store.FailStaleMessages(ctx); err != nil {
+		return nil, err
+	}
+	viewer, err := cfg.GitHub.Viewer(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub login: %w", err)
+	}
+	actx, cancel := context.WithCancel(context.Background())
+	return &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDir: cfg.LaunchDir}, nil
+}
+
+// Close stops running turns and agent processes.
+func (a *App) Close() {
+	a.cancel()
+	a.mu.Lock()
+	prs := make([]*prState, 0, len(a.prs))
+	for _, ps := range a.prs {
+		prs = append(prs, ps)
+	}
+	a.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, ps := range prs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ps.closeSession()
+		}()
+	}
+	wg.Wait()
+	a.wg.Wait()
+}
+
+// ---- per-PR state
+
+type prState struct {
+	ref github.PRRef
+	key string
+	hub *hub
+
+	loadMu   sync.Mutex // serializes GitHub refreshes
+	mu       sync.Mutex
+	meta     *github.PR
+	files    []diff.File
+	defBr    string
+	loadedAt time.Time
+
+	wsState  string // preparing | ready | error
+	wsMsg    string
+	wsReady  chan struct{}
+	checkout *workspace.Checkout
+	home     *workspace.Home
+	prepared string // head SHA the checkout was prepared for
+
+	agentState string // idle | starting | busy | error
+	agentErr   string
+	sess       agent.Session
+	sessHead   string // head the session was last told about
+
+	jobs     chan *job
+	worker   bool
+	current  *job
+	queued   []*job
+	permList []*Permission
+}
+
+func (ps *prState) closeSession() {
+	ps.mu.Lock()
+	s := ps.sess
+	ps.sess = nil
+	ps.mu.Unlock()
+	if s != nil {
+		_ = s.Close()
+	}
+}
+
+func (a *App) state(ref github.PRRef) *prState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key := ref.Key()
+	ps, ok := a.prs[key]
+	if !ok {
+		ps = &prState{ref: ref, key: key, hub: newHub(), wsState: "preparing", wsReady: make(chan struct{}), agentState: "idle"}
+		a.prs[key] = ps
+	}
+	return ps
+}
+
+func (a *App) byKey(key string) (*prState, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ps, ok := a.prs[key]
+	if !ok {
+		return nil, fmt.Errorf("LGTMe doesn't have %s open", key)
+	}
+	return ps, nil
+}
+
+// load fetches (or refreshes) a PR from GitHub. Fresh data (< 30 s) is reused.
+func (a *App) load(ctx context.Context, ref github.PRRef, force bool) (*prState, error) {
+	ps := a.state(ref)
+	ps.loadMu.Lock()
+	defer ps.loadMu.Unlock()
+	ps.mu.Lock()
+	fresh := ps.meta != nil && time.Since(ps.loadedAt) < 30*time.Second
+	ps.mu.Unlock()
+	if fresh && !force {
+		return ps, nil
+	}
+	meta, err := a.cfg.GitHub.GetPR(ctx, ref)
+	if err != nil {
+		return nil, errf(http.StatusBadGateway, "github", "Couldn't load %s from GitHub: %v", ref, err)
+	}
+	files, err := a.cfg.GitHub.PRFiles(ctx, ref)
+	if err != nil {
+		return nil, errf(http.StatusBadGateway, "github", "Couldn't load the files of %s: %v", ref, err)
+	}
+	defBr, err := a.defaultBranch(ctx, ref)
+	if err != nil {
+		return nil, errf(http.StatusBadGateway, "github", "Couldn't read the default branch of %s/%s: %v", ref.Owner, ref.Repo, err)
+	}
+	ps.mu.Lock()
+	ps.meta, ps.files, ps.defBr, ps.loadedAt = meta, files, defBr, time.Now()
+	// prepared is "" (never or failed), "starting" (in progress) or the head SHA.
+	needPrep := ps.prepared != "starting" && ps.prepared != meta.HeadSHA
+	ps.mu.Unlock()
+	if needPrep {
+		a.prepare(ps)
+	}
+	return ps, nil
+}
+
+func (a *App) defaultBranch(ctx context.Context, ref github.PRRef) (string, error) {
+	var out struct {
+		Repository struct {
+			DefaultBranchRef struct {
+				Name string `json:"name"`
+			} `json:"defaultBranchRef"`
+		} `json:"repository"`
+	}
+	err := a.cfg.GitHub.GraphQL(ctx, `query($o:String!,$r:String!){repository(owner:$o,name:$r){defaultBranchRef{name}}}`,
+		map[string]any{"o": ref.Owner, "r": ref.Repo}, &out)
+	return out.Repository.DefaultBranchRef.Name, err
+}
+
+// prepare (re)builds the PR worktree and the agent's working folder in the background.
+func (a *App) prepare(ps *prState) {
+	ps.mu.Lock()
+	if ps.prepared == "starting" {
+		ps.mu.Unlock()
+		return
+	}
+	meta, defBr := ps.meta, ps.defBr
+	ps.wsState, ps.wsMsg, ps.prepared = "preparing", "", "starting"
+	select {
+	case <-ps.wsReady:
+		ps.wsReady = make(chan struct{})
+	default:
+	}
+	ready := ps.wsReady
+	ps.mu.Unlock()
+	ps.hub.publish("workspace.state", ps.workspaceInfo())
+
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Minute)
+		defer cancel()
+		co, err := a.cfg.Workspace.Prepare(ctx, workspace.PR{Owner: ps.ref.Owner, Repo: ps.ref.Repo, Number: ps.ref.Number, HeadSHA: meta.HeadSHA, BaseRef: meta.BaseRef})
+		var home *workspace.Home
+		if err == nil {
+			instr := prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, co.Dir)
+			home, err = a.cfg.Workspace.ResolveHome(ctx, ps.ref.Owner, ps.ref.Repo, defBr, a.currentLaunchDir(), instr)
+		}
+		ps.mu.Lock()
+		if err != nil {
+			ps.wsState, ps.wsMsg, ps.prepared = "error", err.Error(), ""
+			a.log.Warn("workspace", "pr", ps.key, "err", err)
+		} else {
+			ps.wsState, ps.checkout, ps.home, ps.prepared = "ready", co, home, meta.HeadSHA
+			ps.wsMsg = home.Reason
+		}
+		close(ready)
+		ps.mu.Unlock()
+		ps.hub.publish("workspace.state", ps.workspaceInfo())
+	}()
+}
+
+type WorkspaceInfo struct {
+	State    string `json:"state"`
+	Message  string `json:"message,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+	Home     string `json:"home,omitempty"`
+	HomeKind string `json:"homeKind,omitempty"` // clone | clean
+}
+
+func (ps *prState) workspaceInfo() WorkspaceInfo {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	w := WorkspaceInfo{State: ps.wsState, Message: ps.wsMsg}
+	if ps.checkout != nil {
+		w.Worktree = ps.checkout.Dir
+	}
+	if ps.home != nil {
+		w.Home, w.HomeKind = ps.home.Dir, ps.home.Source
+	}
+	return w
+}
+
+type AgentInfo struct {
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	Error     string `json:"error,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+func (a *App) agentInfo(ps *prState) AgentInfo {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	info := AgentInfo{Name: a.cfg.Harness.Name(), State: ps.agentState, Error: ps.agentErr}
+	if ps.sess != nil {
+		info.SessionID = ps.sess.ID()
+	}
+	return info
+}
+
+func (a *App) setAgentState(ps *prState, state, errText string) {
+	ps.mu.Lock()
+	ps.agentState, ps.agentErr = state, errText
+	ps.mu.Unlock()
+	ps.hub.publish("agent.state", a.agentInfo(ps))
+}
+
+// ---- view
+
+type PRInfo struct {
+	Owner   string `json:"owner"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Author  string `json:"author"`
+	BaseRef string `json:"baseRef"`
+	HeadRef string `json:"headRef"`
+	HeadSHA string `json:"headSha"`
+	IsOwn   bool   `json:"isOwn"`
+	Body    string `json:"body"`
+	Viewer  string `json:"viewer"`
+}
+
+type View struct {
+	PR          PRInfo           `json:"pr"`
+	Files       []diff.File      `json:"files"`
+	Threads     []store.Thread   `json:"threads"`
+	Proposals   []store.Proposal `json:"proposals"`
+	Drafts      []store.Draft    `json:"drafts"`
+	Permissions []Permission     `json:"permissions"`
+	Agent       AgentInfo        `json:"agent"`
+	Workspace   WorkspaceInfo    `json:"workspace"`
+}
+
+// View loads a PR and everything LGTMe knows about it.
+func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
+	ps, err := a.load(ctx, ref, false)
+	if err != nil {
+		return nil, err
+	}
+	threads, err := a.cfg.Store.Threads(ctx, ps.key)
+	if err != nil {
+		return nil, err
+	}
+	props, err := a.cfg.Store.Proposals(ctx, ps.key)
+	if err != nil {
+		return nil, err
+	}
+	drafts, err := a.drafts(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
+	ps.mu.Lock()
+	m := ps.meta
+	files := ps.files
+	list := append([]*Permission(nil), ps.permList...)
+	ps.mu.Unlock()
+	perms := make([]Permission, len(list))
+	a.permMu.Lock()
+	for i, p := range list {
+		perms[i] = *p
+	}
+	a.permMu.Unlock()
+	if threads == nil {
+		threads = []store.Thread{}
+	}
+	return &View{
+		PR: PRInfo{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number, Title: m.Title, URL: m.URL, Author: m.Author,
+			BaseRef: m.BaseRef, HeadRef: m.HeadRef, HeadSHA: m.HeadSHA, IsOwn: m.Author == a.viewer, Body: m.Body, Viewer: a.viewer},
+		Files: files, Threads: threads, Proposals: props, Drafts: drafts, Permissions: perms,
+		Agent: a.agentInfo(ps), Workspace: ps.workspaceInfo(),
+	}, nil
+}
+
+func (a *App) drafts(ctx context.Context, ps *prState) ([]store.Draft, error) {
+	ds, err := a.cfg.Store.Drafts(ctx, ps.key)
+	if err != nil {
+		return nil, err
+	}
+	ps.mu.Lock()
+	head := ""
+	if ps.meta != nil {
+		head = ps.meta.HeadSHA
+	}
+	ps.mu.Unlock()
+	for i := range ds {
+		ds[i].Outdated = head != "" && ds[i].CommitSHA != head
+	}
+	return ds, nil
+}
+
+// Subscribe streams a PR's events. The PR must have been viewed first.
+func (a *App) Subscribe(ref github.PRRef) (<-chan Event, func(), error) {
+	ps, err := a.byKey(ref.Key())
+	if err != nil {
+		return nil, nil, errf(http.StatusNotFound, "not_loaded", "Open the PR first")
+	}
+	ch, cancel := ps.hub.subscribe()
+	return ch, cancel, nil
+}
+
+// ---- helpers shared by the handlers
+
+func (a *App) prForThread(ctx context.Context, threadID int64) (*prState, *store.Thread, error) {
+	t, err := a.cfg.Store.Thread(ctx, threadID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil, errf(http.StatusNotFound, "not_found", "Thread not found")
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	ps, err := a.byKey(t.PRKey)
+	if err != nil {
+		return nil, nil, errf(http.StatusConflict, "not_loaded", "Reload the PR page")
+	}
+	return ps, t, nil
+}
+
+func toDiffAnchor(a store.Anchor) diff.Anchor {
+	return diff.Anchor{Path: a.Path, FileLevel: a.FileLevel, StartSide: diff.Side(a.StartSide), StartLine: a.StartLine, Side: diff.Side(a.Side), Line: a.Line}
+}
+
+func toStoreAnchor(a diff.Anchor) store.Anchor {
+	return store.Anchor{Path: a.Path, FileLevel: a.FileLevel, StartSide: string(a.StartSide), StartLine: a.StartLine, Side: string(a.Side), Line: a.Line}
+}
