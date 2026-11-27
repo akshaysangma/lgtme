@@ -1,0 +1,135 @@
+# LGTMe: feature list
+
+Priority: **MVP** = phase 1, the first usable version · **v1** = right after the MVP · **Phase 2** = learning your review style and automation · **Later** = nice to have.
+Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.md` (section 0 overrides later sections).
+
+## 1. Accounts and setup
+| Feature | Priority |
+|---|---|
+| Use the existing `gh` login (`gh auth token`) with no extra setup | MVP |
+| Use `GH_TOKEN` / `GITHUB_TOKEN` / `LGTME_GITHUB_TOKEN` if set | MVP |
+| Detect the Claude Code login (subscription or API key) and show it in the UI; LGTMe never handles Claude credentials | MVP |
+| `lgtme doctor`: checks git, gh, claude, token permissions, the Claude version, and that the streaming protocol works | MVP |
+| Built-in GitHub sign-in (device code) without gh | v1 |
+| Multiple GitHub accounts or GitHub Enterprise hosts | Later |
+
+## 2. PR dashboard
+| Feature | Priority |
+|---|---|
+| Three lists: **Needs your review**, **Your PRs**, **Reviewed by you** | MVP |
+| CI status per PR (passing, failing, running, none) with a hover list of each check and a link to its logs | MVP |
+| Approval status: review decision plus each reviewer's latest state (approved, changes requested, commented, pending) | MVP |
+| Draft, mergeable/conflict, size (+/−, file count), last updated | MVP |
+| LGTMe activity per PR: number of Claude questions, unsubmitted drafts | MVP |
+| Auto-refresh (60 s) plus manual refresh; "new commits since your last review" badge | MVP |
+| Filter by repo, search, open any PR by URL or `owner/repo#N` | MVP |
+| Desktop notification when CI fails or someone requests your review | Later |
+| Re-run failed CI jobs and merge buttons | Later |
+
+## 3. PR review screen
+| Feature | Priority |
+|---|---|
+| PR header: title, base ← head, author, description, CI summary, reviewers | MVP |
+| File tree with change counts, draft count per file, "viewed" checkbox | MVP |
+| Unified diff with syntax highlighting, expandable context | MVP |
+| Side-by-side diff | v1 |
+| **Select a line or range**: click the line number, shift-click or drag; works on added, removed and context lines | MVP |
+| Toolbar on the selection: **Ask Claude**, **Comment**, quick-question buttons | MVP |
+| Existing GitHub review threads shown in the diff | MVP |
+| Reply to or resolve existing threads | MVP (re-review loop) |
+| Keyboard shortcuts: `j`/`k` files, `n`/`p` hunks, `a` ask, `c` comment, `Esc` clear, `?` help | MVP |
+
+## 4. Asking Claude (the core)
+| Feature | Priority |
+|---|---|
+| **One persistent Claude Code session per PR**: reopening the PR resumes the same conversation | MVP |
+| Runs your real local agent CLI (Claude Code; OpenCode via ACP) **in your clone or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
+| Each question carries the selection: file, side, line range, the code, and the PR context | MVP |
+| Quick questions: *Is this necessary?*, *Overengineered?*, *Error cases covered?*, *Tests cover this?*, *Security risk?*, *Simpler alternative?* (editable list) | MVP |
+| Questions about the whole PR or a whole file, with no selection | MVP |
+| Answers stream live; Claude's tool use shown inline ("Reading retry.go", "Searching for callers") | MVP |
+| Stop button (interrupts Claude cleanly) | MVP |
+| Chat history saved per PR, with a divider between earlier visits | MVP |
+| Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
+| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). "Always allow" rules are stored by LGTMe | MVP |
+| Model and effort picker per PR | v1 |
+| "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
+| Channels mode (interactive Claude session) as an alternative to streaming mode | Later |
+
+## 5. Findings and drafts
+| Feature | Priority |
+|---|---|
+| The agent reports comment-worthy issues as **findings** through LGTMe's MCP tool (file, lines, severity, comment text, quoted line for validation) | MVP |
+| Findings arrive as **proposals** you accept, edit or dismiss (with Undo); accepted ones become drafts labeled as from the agent or written by you | MVP |
+| Write your own draft on any selection | MVP |
+| Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |
+| Drafts shown in the diff as pending comments | MVP |
+| Suggested changes (GitHub ```` ```suggestion ```` blocks) | MVP |
+| Drafts kept across restarts and across new pushes to the PR (marked **outdated** if the code changed) | MVP |
+
+## 6. Submitting the review
+| Feature | Priority |
+|---|---|
+| Submit all drafts at once as **one GitHub review**: Comment, Approve or Request changes, plus a summary | MVP |
+| Pick which drafts to include | MVP |
+| Pre-submit check: drafts on lines outside the diff or on outdated code go into the review body as `path:L12-18` notes, so GitHub never rejects the review | MVP |
+| Never submits twice (no automatic retry); link to the posted review | MVP |
+| "Draft summary" button: Claude writes the review summary from your drafts | v1 |
+| Severity prefix in comment text (`**[major]**`) on or off | v1 |
+
+## 6b. Added after mockup review (user decisions)
+| Feature | Priority |
+|---|---|
+| **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | MVP |
+| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | MVP |
+| **Author mode:** on your own PRs, Claude helps address reviewers' comments (edit, test and push from the PR worktree, each step with your approval) | MVP |
+| Drafts on code that changed are marked **outdated, never lost** | MVP |
+| Clear message when Claude fails (including the usage limit) | MVP |
+| New commits mid-review: move the worktree and tell the agent; drafts on changed lines marked outdated | MVP |
+| New commits mid-review: banner and full re-anchoring UI for threads and drafts | Phase 2 |
+| Usage-limit display with reset time and queued questions | Phase 2 |
+| **Why did CI fail?** Claude reads the failing job's log on your PRs | Phase 2 |
+| Runs on both Mac and WSL/Linux; **each machine keeps its own state** (no sync) | MVP |
+
+## 7. Learning your review style (phase 2)
+
+**Everything in this section is opt-in and off by default.** There are three separate switches in Settings:
+
+| Switch | What it turns on | Default |
+|---|---|---|
+| **Learning** | Recording what you ask and how you handle findings; importing past reviews; the playbook | Off (asked once on first run) |
+| **Background pre-review** | Checking PRs before you open them (needs Learning, or uses the default checklist) | Off |
+| **Automation** | Level 2 (Claude drafts full reviews) and Level 3 (auto-review for kinds of PR you choose), each enabled separately | Off |
+
+Turning a switch off stops it immediately. **Forget everything** deletes all learning data and the playbook.
+If Learning is turned on, phase 1 starts recording, so phase 2 has real history.
+
+| Feature | Priority |
+|---|---|
+| Record each question you ask: the code selected (language, path, kind of code, size), the question type, and Claude's answer (stored locally in SQLite). **Opt-in** | MVP |
+| Record what happens to each finding: accepted, dismissed or **edited** (including the edit), plus what you finally post and your verdict. **Opt-in** | MVP |
+| Head start: import your past GitHub review comments | Phase 2 |
+| **Review playbook:** Claude condenses what you do into a readable, editable markdown document listing your patterns, how often each occurred, and examples | Phase 2 |
+| Save the playbook as a Claude Code skill (`~/.claude/skills/my-review-style`) so your style works in any Claude session | Phase 2 |
+| **Background pre-review:** when a PR needs your review (or gets new commits), LGTMe checks it against your playbook before you open it | Phase 2 |
+| Detecting review requests while LGTMe runs in the background: poll GitHub notifications (`reason=review_requested`) with `If-Modified-Since`, so unchanged polls are nearly free; macOS login item / menu bar; desktop notification "Pre-review ready: 2 issues" | Phase 2 |
+| A "light" check by default (short time limit, small model, playbook checks only); a deep review only when you open the PR | Phase 2 |
+| Each check gets a result: **✗ wrong** (comment proposal drafted), **✓ validated** (needs evidence: the line that handles it or the test that covers it), **? needs you** | Phase 2 |
+| Dashboard status per PR: "✦ 2 issues · 7 validated · 1 needs you", or "pre-reviewing…" | Phase 2 |
+| PR view: margin badges (✗ ✓ ?), a pre-review panel listing every check, and what *wasn't* checked | Phase 2 |
+| **Agree / disagree** on each result; this measures accuracy and feeds the playbook | Phase 2 |
+| Limits: which PRs (review-requested, skip drafts and bots), max size, max per day, cheaper model for background runs, re-check only changed parts on new commits | Phase 2 |
+| Default checklist before your playbook exists (error handling, leaks, tests, security, overengineering) | Phase 2 |
+| Level 2: Claude drafts the whole review in your style, and you edit and submit | Phase 2 |
+| Level 3: automatic review for kinds of PR you choose, unlocked by measured acceptance (e.g. ≥90% over the last 30) | Phase 2 |
+| Insights page: what you question most, by repo, language and category, and how that changes over time | Phase 2 |
+
+## 8. Platform and quality
+| Feature | Priority |
+|---|---|
+| One binary for macOS Apple Silicon (plus Intel and Linux); opens the UI in your browser | MVP |
+| Local server on 127.0.0.1 only, with a per-launch token and Host/Origin checks | MVP |
+| Claude process management: clean stop, restart and resume if it crashes, close idle sessions, one question at a time per PR | MVP |
+| Reliable state: file lock plus atomic writes; event logs in `~/Library/Logs/lgtme` | MVP |
+| Native `.app` wrapper (menu bar icon, Dock badge for PRs waiting on you) | Later |
+| Chrome extension that adds "Ask Claude" to github.com diffs, using the same local server | Later |
