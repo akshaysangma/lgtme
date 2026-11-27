@@ -184,7 +184,7 @@ func newEnv(t *testing.T, author string) *env {
 	t.Cleanup(func() { st.Close() })
 	h := &fakeHarness{}
 	a, err := New(context.Background(), Config{
-		Store: st, GitHub: github.NewWithBaseURL("tok", gh.URL), Layout: l,
+		Store: st, GitHub: github.NewWithBaseURL("tok", gh.URL),
 		Workspace:     &workspace.Workspace{Layout: l, RemoteURL: func(string, string) string { return dir }},
 		Harness:       h,
 		BridgeCommand: func(s string) []string { return []string{"lgtme", "mcp-bridge", "--session", s} },
@@ -532,6 +532,26 @@ func TestAllowForThisPR(t *testing.T) {
 	if _, ok := rememberKey("Write", map[string]any{"file_path": "x"}); ok {
 		t.Fatal("writes must not be rememberable")
 	}
+}
+
+func TestIdlePRsAreForgotten(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	// A subscriber keeps it; an idle, unwatched PR is dropped.
+	_, cancel, _ := e.app.Subscribe(e.ref)
+	e.app.evictIdle(time.Now().Add(time.Hour))
+	if _, err := e.app.byKey(e.ref.Key()); err != nil {
+		t.Fatal("a watched PR was evicted")
+	}
+	cancel()
+	e.app.evictIdle(time.Now().Add(time.Hour))
+	if _, err := e.app.byKey(e.ref.Key()); err == nil {
+		t.Fatal("an idle PR was kept")
+	}
+	// Opening it again works.
+	e.view(t)
 }
 
 func TestOwnPRCanOnlyComment(t *testing.T) {

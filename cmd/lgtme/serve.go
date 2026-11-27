@@ -65,7 +65,7 @@ func newLogger(l paths.Layout, verbose bool) (*slog.Logger, func(), error) {
 	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogSize {
 		_ = os.Rename(path, path+".1")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- log file under LGTMe's data folder
 	if err != nil {
 		return nil, nil, err
 	}
@@ -134,7 +134,6 @@ func runServe(ctx context.Context, args []string) int {
 		Store:     st,
 		GitHub:    gh,
 		Workspace: &workspace.Workspace{Layout: l, Token: func() string { return token }, Log: log},
-		Layout:    l,
 		Harness:   &agent.Claude{Binary: os.Getenv("LGTME_AGENT_BIN"), Log: log},
 		Model:     os.Getenv("LGTME_AGENT_MODEL"),
 		LaunchDir: cwd,

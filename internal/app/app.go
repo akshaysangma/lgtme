@@ -15,7 +15,6 @@ import (
 	"github.com/akshaysangma/lgtme/internal/agent"
 	"github.com/akshaysangma/lgtme/internal/diff"
 	"github.com/akshaysangma/lgtme/internal/github"
-	"github.com/akshaysangma/lgtme/internal/paths"
 	"github.com/akshaysangma/lgtme/internal/prompt"
 	"github.com/akshaysangma/lgtme/internal/store"
 	"github.com/akshaysangma/lgtme/internal/workspace"
@@ -39,7 +38,6 @@ type Config struct {
 	Store     *store.Store
 	GitHub    *github.Client
 	Workspace *workspace.Workspace
-	Layout    paths.Layout
 	Harness   agent.Harness
 	Model     string
 	LaunchDir string
@@ -100,7 +98,56 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, fmt.Errorf("GitHub login: %w", err)
 	}
 	actx, cancel := context.WithCancel(context.Background())
-	return &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDirs: map[string]string{}}, nil
+	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDirs: map[string]string{}}
+	a.wg.Add(1)
+	go a.janitor()
+	return a, nil
+}
+
+const (
+	evictAfter    = 30 * time.Minute
+	janitorPeriod = 5 * time.Minute
+)
+
+// janitor forgets PRs nobody is using, so memory doesn't grow with every PR
+// opened. Everything durable is in the store and on disk; opening the PR
+// again rebuilds the state.
+func (a *App) janitor() {
+	defer a.wg.Done()
+	t := time.NewTicker(janitorPeriod)
+	defer t.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-t.C:
+			a.evictIdle(time.Now())
+		}
+	}
+}
+
+func (a *App) evictIdle(now time.Time) {
+	waiting := map[string]bool{} // PRs with a pending permission prompt
+	a.permMu.Lock()
+	for _, p := range a.perms {
+		waiting[p.prKey] = true
+	}
+	a.permMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key, ps := range a.prs {
+		if ps.hub.subscribers() > 0 {
+			continue
+		}
+		ps.mu.Lock()
+		busy := waiting[key] || ps.worker || ps.sess != nil || ps.reserved > 0 || len(ps.queued) > 0 || ps.prepared == "starting"
+		idle := ps.meta == nil || now.Sub(ps.loadedAt) > evictAfter
+		ps.mu.Unlock()
+		if !busy && idle && ps.submitMu.TryLock() {
+			delete(a.prs, key)
+			ps.submitMu.Unlock()
+		}
+	}
 }
 
 // Close stops running turns and agent processes.

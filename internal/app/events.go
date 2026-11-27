@@ -53,6 +53,12 @@ func (h *hub) read(f func()) int64 {
 	return h.seq
 }
 
+func (h *hub) subscribers() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs)
+}
+
 func (h *hub) subscribe() (<-chan Event, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
