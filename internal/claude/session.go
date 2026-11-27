@@ -40,6 +40,10 @@ type Options struct {
 	Resume    bool   // resume SessionID instead of creating it
 	Name      string // display name for /resume pickers
 
+	// PermissionPrompts is "none" (default: anything that would prompt is
+	// denied) or "host" (prompts go to --permission-prompt-tool / the SDK host).
+	PermissionPrompts string
+
 	// SettingSources limits which settings files load. lgtme uses "user" for
 	// untrusted PR checkouts so repo-provided hooks and MCP servers never run.
 	SettingSources string
@@ -62,10 +66,14 @@ func (o Options) args() []string {
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
-		// No human is attached to stdin, so anything that would need an
-		// approval prompt is denied instead of hanging the session.
-		"--permission-prompts", "none",
 	}
+	// Default: no human is attached to stdin, so anything that would need an
+	// approval prompt is denied instead of hanging the session.
+	prompts := o.PermissionPrompts
+	if prompts == "" {
+		prompts = "none"
+	}
+	a = append(a, "--permission-prompts", prompts)
 	if o.Resume {
 		a = append(a, "--resume", o.SessionID)
 	} else {
