@@ -134,7 +134,7 @@ func runServe(ctx context.Context, args []string) int {
 		Store:     st,
 		GitHub:    gh,
 		Workspace: &workspace.Workspace{Layout: l, Token: func() string { return token }, Log: log},
-		Harness:   &agent.Claude{Binary: os.Getenv("LGTME_AGENT_BIN"), Log: log},
+		Harness:   &agent.Claude{Binary: os.Getenv("LGTME_AGENT_BIN"), Log: log, AlwaysAsk: os.Getenv("LGTME_ALWAYS_ASK") == "1"},
 		Model:     os.Getenv("LGTME_AGENT_MODEL"),
 		LaunchDir: cwd,
 		BridgeCommand: func(session string) []string {

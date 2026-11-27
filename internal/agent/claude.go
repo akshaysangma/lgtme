@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -16,6 +18,42 @@ import (
 type Claude struct {
 	Binary string // default "claude"
 	Log    *slog.Logger
+	// AlwaysAsk makes LGTMe ask before actions even if the user's Claude Code
+	// is set to a mode that doesn't (LGTME_ALWAYS_ASK=1).
+	AlwaysAsk bool
+}
+
+// UserPermissionMode is the default permission mode the user set for Claude
+// Code (settings defaultMode), as it applies in dir: local project settings
+// override project settings, which override user settings. "" if unset.
+// Managed (enterprise) settings aren't read; Claude Code still enforces them.
+func UserPermissionMode(dir string) string {
+	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	if cfg == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg = filepath.Join(home, ".claude")
+		}
+	}
+	mode := ""
+	for _, p := range []string{
+		filepath.Join(cfg, "settings.json"),
+		filepath.Join(dir, ".claude", "settings.json"),
+		filepath.Join(dir, ".claude", "settings.local.json"),
+	} {
+		b, err := os.ReadFile(p) // #nosec G304 -- Claude Code's own settings files
+		if err != nil {
+			continue
+		}
+		var s struct {
+			Permissions struct {
+				DefaultMode string `json:"defaultMode"`
+			} `json:"permissions"`
+		}
+		if json.Unmarshal(b, &s) == nil && s.Permissions.DefaultMode != "" {
+			mode = s.Permissions.DefaultMode
+		}
+	}
+	return mode
 }
 
 func (c *Claude) Name() string { return "Claude Code" }
@@ -43,6 +81,11 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	user := UserPermissionMode(spec.Cwd)
+	mode := ""
+	if c.AlwaysAsk || user == "" || user == "default" {
+		mode = "default"
+	}
 	server := map[string]any{
 		"command": spec.Bridge[0],
 		"args":    spec.Bridge[1:],
@@ -62,10 +105,12 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		Resume:             resume,
 		AppendSystemPrompt: spec.Instructions,
 		PermissionPrompts:  "host",
-		// Overrides a user-level defaultMode (acceptEdits, bypassPermissions)
-		// that would skip the approve tool
+		// The user's own permission mode applies: if they chose a mode that
+		// doesn't ask (acceptEdits, bypassPermissions, auto…), LGTMe doesn't
+		// either. Otherwise (or with AlwaysAsk) pin "default", so every action
+		// Claude would ask about goes through LGTMe's approve tool
 		// (https://code.claude.com/docs/en/cli-reference#cli-flags).
-		PermissionMode: "default",
+		PermissionMode: mode,
 		AllowedTools:   lgtmeTools,
 		Model:          spec.Model,
 		Logger:         c.Log,
@@ -87,12 +132,20 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &claudeSession{s: s}, nil
+	shown := mode
+	if shown == "" {
+		shown = user
+	}
+	return &claudeSession{s: s, mode: shown}, nil
 }
 
 type claudeSession struct {
-	s *claude.Session
+	s    *claude.Session
+	mode string
 }
+
+// PermissionMode is the permission mode the session runs in.
+func (cs *claudeSession) PermissionMode() string { return cs.mode }
 
 func (cs *claudeSession) ID() string   { return cs.s.ID() }
 func (cs *claudeSession) Close() error { return cs.s.Close() }

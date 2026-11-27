@@ -73,6 +73,13 @@ type Session interface {
 	Close() error
 }
 
+// ModeReporter is implemented by sessions that know their permission mode
+// ("default" asks before actions; others, e.g. "acceptEdits" or
+// "bypassPermissions", ask less or never).
+type ModeReporter interface {
+	PermissionMode() string
+}
+
 type Harness interface {
 	Name() string // display name, e.g. "Claude Code"
 	ID() string   // stable id, e.g. "claude-code"

@@ -25,6 +25,14 @@ in place, and post only what you agree with. Consequences for every decision:
 - Reading comes first: the UI optimises for understanding a diff quickly, not
   for generating the most findings.
 
+**Permissions (user decisions, Nov 27).** The agent's permission mode is the
+user's own: if their Claude Code default mode doesn't ask (acceptEdits,
+bypassPermissions, auto…), LGTMe doesn't add prompts, and the UI says which
+mode is active. Otherwise LGTMe pins `default`: read-only inspection of the PR
+is allowed silently, anything else asks inline, with "Allow once", "Allow for
+this PR" (remembered for that exact action) and "Deny". `LGTME_ALWAYS_ASK=1`
+forces asking regardless of the user's mode.
+
 ---
 
 ## 0. Changes from verification round 2 (Fable 5.2, Nov 27): these override anything below

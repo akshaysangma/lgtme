@@ -422,6 +422,10 @@ type AgentInfo struct {
 	State     string `json:"state"`
 	Error     string `json:"error,omitempty"`
 	SessionID string `json:"sessionId,omitempty"`
+	// PermissionMode is the agent's permission mode once a session is open:
+	// "default" asks before actions; others (from the user's own agent
+	// settings) ask less or never.
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 func (a *App) agentInfo(ps *prState) AgentInfo {
@@ -430,6 +434,9 @@ func (a *App) agentInfo(ps *prState) AgentInfo {
 	info := AgentInfo{Name: a.cfg.Harness.Name(), State: ps.agentState, Error: ps.agentErr}
 	if ps.sess != nil {
 		info.SessionID = ps.sess.ID()
+		if mr, ok := ps.sess.(agent.ModeReporter); ok {
+			info.PermissionMode = mr.PermissionMode()
+		}
 	}
 	return info
 }

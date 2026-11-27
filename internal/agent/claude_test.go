@@ -31,6 +31,7 @@ read line
 echo '{"type":"result","subtype":"success","result":"ok","num_turns":1}'
 cat >/dev/null
 `)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no user settings
 	c := &Claude{Binary: bin}
 	sess, err := c.Open(context.Background(), testSpec(t))
 	if err != nil {
@@ -67,6 +68,63 @@ cat >/dev/null
 	}
 	if has("--add-dir", "") {
 		t.Errorf("args use --add-dir:\n%s", b)
+	}
+}
+
+func writeSettings(t *testing.T, dir, name, mode string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(`{"permissions":{"defaultMode":"`+mode+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUserPermissionMode(t *testing.T) {
+	cfg, dir := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	if m := UserPermissionMode(dir); m != "" {
+		t.Fatalf("no settings: %q", m)
+	}
+	writeSettings(t, cfg, "settings.json", "acceptEdits")
+	if m := UserPermissionMode(dir); m != "acceptEdits" {
+		t.Fatalf("user: %q", m)
+	}
+	writeSettings(t, filepath.Join(dir, ".claude"), "settings.json", "plan")
+	writeSettings(t, filepath.Join(dir, ".claude"), "settings.local.json", "bypassPermissions")
+	if m := UserPermissionMode(dir); m != "bypassPermissions" {
+		t.Fatalf("local overrides project and user: %q", m)
+	}
+}
+
+// The user's own mode applies; LGTMe pins "default" only when the user asks
+// for it or has no mode that skips prompts.
+func TestOpenRespectsUserPermissionMode(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	writeSettings(t, cfg, "settings.json", "bypassPermissions")
+	for _, tc := range []struct {
+		alwaysAsk bool
+		wantFlag  bool
+		wantMode  string
+	}{{false, false, "bypassPermissions"}, {true, true, "default"}} {
+		argsFile := filepath.Join(t.TempDir(), "args")
+		bin := fakeClaude(t, `for a in "$@"; do echo "$a"; done > `+argsFile+`
+cat >/dev/null
+`)
+		sess, err := (&Claude{Binary: bin, AlwaysAsk: tc.alwaysAsk}).Open(context.Background(), testSpec(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := sess.(ModeReporter).PermissionMode(); m != tc.wantMode {
+			t.Errorf("alwaysAsk=%v: mode %q, want %q", tc.alwaysAsk, m, tc.wantMode)
+		}
+		sess.Close()
+		b, _ := os.ReadFile(argsFile) // #nosec G304 -- test temp file
+		if got := strings.Contains(string(b), "--permission-mode\n"); got != tc.wantFlag {
+			t.Errorf("alwaysAsk=%v: --permission-mode passed = %v:\n%s", tc.alwaysAsk, got, b)
+		}
 	}
 }
 
