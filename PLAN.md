@@ -193,6 +193,51 @@ environment must exclude GitHub tokens (today `session.go` passes `os.Environ()`
 - multi-agent fan-out by default and cloud execution (principle 2; possible later as an opt-in "Deep" level)
 - review levels in phase 1 (premature)
 
+## 0.2 Naming, trademarks and third parties (rules for UI and docs)
+General guidance, not legal advice; get a legal check before any commercial launch.
+- **Plain-text compatibility statements are fine** ("works with Claude Code, OpenCode,
+  Gemini CLI, Codex"). Anthropic's Claude Code terms explicitly allow saying a product
+  "runs Claude Code" in plain text.
+- **No third-party names in LGTMe's product or feature names.** UI labels are neutral:
+  **"Ask AI"**, "AI finding", "AI thread". The active agent is shown as plain
+  text ("Agent: Claude Code"). This replaces the mockup's "Ask Claude" and "Claude finding".
+- **No third-party logos or look-alike branding.** Before public release, LGTMe gets
+  its own accent colour and mark (the mockup's `#d97757` and ✦ resemble Claude's brand).
+- No implied endorsement ("official", "powered by …", partner claims).
+- Comparisons in docs and marketing must be factual and verifiable.
+- Adopt ideas, never copy text, screenshots or assets. Octicons (MIT) used in
+  the UI need their licence notice in `THIRD_PARTY_NOTICES` (generated in the release
+  together with Go module licences).
+- Before the repo goes public: reword "adopted from Anthropic" in this plan to
+  "informed by public descriptions of …" (keeping the citations), and review
+  README and UI copy against these rules.
+
+## 0.3 The repo will go public as **fully open source, Apache-2.0** (user decisions)
+
+> **Decided:** fully open source under **Apache-2.0** (patent grant, `NOTICE` file).
+> Contributions use a **DCO** sign-off (`git commit -s`); no CLA is needed because
+> there will be no paid edition. The open-core and paid options below are kept only as history.
+**Working assumption: everything committed will be public, including history.**
+- No secrets ever (gitleaks scans the full history in CI; the signing key lives outside
+  the repo); no private notes; commit messages, docs and comments written for outside readers.
+- Built for any user: only the release-repo constant names the owner; install, config,
+  update and docs work for a newcomer.
+- At publication, turn on what becomes free for public repos: CodeQL, secret scanning
+  with push protection, branch protection/rulesets (CI required), and a protected
+  `release` environment for `LGTME_SIGNING_KEY`. Also apply section 0.2's rewording and the
+  `THIRD_PARTY_NOTICES` file.
+- **Decide the licence before publishing.** The first public licence can't be revoked
+  for those versions. Keep **sole copyright** until then. If outside contributions are
+  accepted, require a **CLA** (not just a DCO), so relicensing or a paid edition stays possible.
+
+**Business model: decided separately later.** Options: fully open source (MIT/Apache-2.0),
+open core (e.g. phase 1 free, phase 2 learning/automation or team features paid),
+source-available that converts to open source later (FSL/BSL), or a closed paid app.
+Architecture constraints that keep every option open:
+- Phase 2 features sit behind clear module and feature-flag boundaries.
+- No telemetry by default.
+- **LGTMe never charges for, resells or proxies AI usage.** Each user signs in to their own agent CLI (required by Anthropic's terms for any distributed or paid product).
+
 ---
 
 ## 1. Product

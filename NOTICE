@@ -1,0 +1,7 @@
+LGTMe
+Copyright 2026 Akshay Sangma
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Release archives also include THIRD_PARTY_NOTICES, which lists the licences of
+third-party Go modules and assets bundled into the binary.

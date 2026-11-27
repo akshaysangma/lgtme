@@ -141,3 +141,10 @@ resulting diff; govulncheck, staticcheck, gosec, gitleaks and zizmor; and the
 PR title. Nightly, the `Fuzz` workflow runs each native Go fuzz test for two
 minutes and uploads any failing input. To keep a failing input as a regression
 test, commit the file from `testdata/fuzz/<FuzzTarget>/` in that package.
+
+## License and sign-off
+
+LGTMe is licensed under [Apache-2.0](LICENSE). By contributing you agree your
+contribution is licensed under the same terms, and you certify the
+[Developer Certificate of Origin](https://developercertificate.org/) by signing off
+each commit (`git commit -s`, which adds a `Signed-off-by:` line).
