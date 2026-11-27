@@ -66,6 +66,14 @@ Check what's next with `scripts/next-version.sh stable` (or `rc`).
    only new commits. The push to `main` runs the full test suite, publishes
    `vX.Y.Z`, and then runs the upgrade test (below).
 
+Every release also carries `install.sh`, the one-line installer from
+`scripts/install.sh`, which is listed in the signed `checksums.txt`. The
+installer embeds the release public key. If you rotate the signing key,
+update both `internal/update/pubkey.go` and `scripts/install.sh`
+(`TestInstallScriptPublicKey` fails until they match). The installer's tests
+in `internal/release/install_test.go` run it against a fake GitHub. Lint it
+with `shellcheck -s sh scripts/install.sh`.
+
 The release PR is opened with the workflow's `GITHUB_TOKEN`, and GitHub
 doesn't start other workflows for events caused by that token. So CI and the
 PR-title check don't run on the release PR. That's fine: everything in it was
