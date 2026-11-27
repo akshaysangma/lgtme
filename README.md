@@ -1,0 +1,124 @@
+# LGTMe
+
+LGTMe reviews GitHub pull requests on your machine with the AI coding agent you
+already use: Claude Code today, with OpenCode and other ACP agents coming next.
+LGTMe runs locally, uses your existing agent and GitHub logins, and ships as a
+single static binary.
+
+## Install
+
+**From a release (macOS and Linux, amd64 and arm64):** download
+`lgtme_<version>_<os>_<arch>.tar.gz` from
+[Releases](https://github.com/akshaysangma/lgtme/releases), then:
+
+```sh
+tar -xzf lgtme_*_*.tar.gz lgtme
+mv lgtme ~/.local/bin/           # or anywhere on your PATH
+xattr -d com.apple.quarantine ~/.local/bin/lgtme   # macOS, first manual download only
+lgtme doctor
+```
+
+The binaries aren't notarized, so Gatekeeper blocks a file the browser
+downloaded until you remove the quarantine attribute. `lgtme update` doesn't
+set that attribute, so you only need this the first time.
+
+**With Go:**
+
+```sh
+go install github.com/akshaysangma/lgtme/cmd/lgtme@latest
+```
+
+## Commands
+
+| Command        | What it does                                              |
+| -------------- | --------------------------------------------------------- |
+| `lgtme doctor` | Checks git and a GitHub token (`GH_TOKEN`/`GITHUB_TOKEN` or `gh auth login`) |
+| `lgtme version`| Prints version, commit, build date and platform           |
+| `lgtme update` | Updates the binary in place                               |
+
+## Updating
+
+```sh
+lgtme update                  # ask, then install the latest release on your channel
+lgtme update --check          # only report
+lgtme update --channel rc     # opt in to release candidates
+lgtme update --yes            # no prompt (needed when not on a terminal)
+lgtme update --rollback       # put the previous binary back
+```
+
+- **Channels:** `stable` gets releases from `main`. `rc` gets release
+  candidates from `develop`, and stable releases too when they are newer. An rc
+  build stays on `rc` by default.
+- **Verification:** every release has a `checksums.txt` signed with the
+  project's ed25519 key, and the public key is compiled into `lgtme`. An update
+  checks the signature first, then the archive's SHA-256, then runs the new
+  binary's `version` command, and only then swaps it in atomically. If any step
+  fails, nothing changes.
+- **Rollback:** the replaced binary is kept as `<path>.old`. `--rollback` swaps
+  the two.
+- **Homebrew:** if Homebrew installed lgtme, use `brew upgrade lgtme` instead.
+- **Update notice:** after a command, lgtme checks for a new release at most
+  once a day and prints a one-line notice. The check gives up after about 3
+  seconds and never shows errors. Set `LGTME_NO_UPDATE_CHECK=1` to turn it off.
+
+## Branches and releases
+
+| Branch    | On every push                         | Result                                 |
+| --------- | ------------------------------------- | -------------------------------------- |
+| PR (any)  | tests (Linux + macOS)                 | nothing published                      |
+| `develop` | tests, then release                   | tag `vX.Y.Z-rc.N` + GitHub pre-release |
+| `main`    | tests, then release                   | tag `vX.Y.Z` + GitHub release (latest) |
+
+Work merges into `develop`. To ship, merge `develop` into `main`. A push to a
+commit that is already tagged is skipped: on `main`, when a stable tag points
+at it; on `develop`, when any `v*` tag does. Releases are built with
+GoReleaser for darwin/linux × amd64/arm64 (`CGO_ENABLED=0`).
+
+## Conventional Commits
+
+The version is worked out from commit subjects since the last stable tag
+(`-rc` tags are ignored):
+
+| Commit                                           | Bump                                |
+| ------------------------------------------------ | ----------------------------------- |
+| `type!: …` or a `BREAKING CHANGE:` footer        | major (minor while still on `0.x`)  |
+| `feat: …` / `feat(scope): …`                     | minor                               |
+| anything else (`fix:`, `chore:`, `docs:`, …)     | patch                               |
+
+The first release starts from `0.0.0`, so a first `chore:` gives `v0.0.1` and a
+first `feat:` gives `v0.1.0`. On `develop`, the rc number is one more than the
+highest existing `vX.Y.Z-rc.N` for that version. Check what's next with
+`scripts/next-version.sh [stable|rc]`.
+
+## Security
+
+Every PR and every release build runs a `security` CI job alongside the tests:
+
+| Check | What it catches |
+| --- | --- |
+| `govulncheck` | Known vulnerabilities in reachable Go code and the standard library |
+| `staticcheck` | Bugs and suspicious code |
+| `gosec` | Insecure patterns; fails on medium severity and up. Each `#nosec` carries a justification |
+| `gitleaks` | Secrets in the full git history (pinned release binary, checksum-verified) |
+| `zizmor` | Insecure GitHub Actions workflows and Dependabot config |
+
+All tool versions are pinned. Third-party actions are pinned to full commit
+SHAs, and checkouts don't keep credentials, except in the release job, which
+pushes the tag. Workflow token permissions are read-only, except for
+`contents: write` in the release job. Dependabot opens weekly grouped update
+PRs against `develop`. Each release ships an SPDX SBOM per archive
+(`*.sbom.json`), listed in the signed `checksums.txt`.
+
+When the repository becomes public, also turn on GitHub secret scanning with
+push protection, CodeQL code scanning, Dependabot alerts, and branch
+protection (or rulesets) for `main` and `develop` that require the CI checks.
+Consider moving `LGTME_SIGNING_KEY` into a protected `release` environment at
+the same time.
+
+## Development
+
+```sh
+go vet ./...
+go test ./...                 # tests tagged `live` hit real services and are opt-in
+goreleaser check
+```
