@@ -100,6 +100,18 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | **Why did CI fail?** Claude reads the failing job's log on your PRs | Phase 2 |
 | Runs on both Mac and WSL/Linux; **each machine keeps its own state** (no sync) | MVP |
 
+## 6c. Understanding the design, not just the lines (phase 2 candidates)
+
+Tests passing doesn't show a change is maintainable (see PLAN.md, "Why LGTMe exists").
+These help the reviewer judge the shape of a change, then read its lines.
+
+| Feature | Priority |
+|---|---|
+| **Design view:** the agent summarises the PR's program design: new or changed types and signatures, and the call flow it touches, linked to the diff | Phase 2 |
+| **Check against intent:** compare the PR with its linked issue or plan and flag where it does more, less or something different | Phase 2 |
+| **Do the tests prove anything?** With your approval, run the PR's new tests against the base commit; tests that pass either way are flagged | Phase 2 |
+| Turn an agent's side remark ("not part of your question…") into a finding with one click | Phase 2 |
+
 ## 7. Learning your review style (phase 2)
 
 **Everything in this section is opt-in and off by default.** There are three separate switches in Settings:
