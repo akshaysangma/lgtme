@@ -26,6 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # push the tag and create the release
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      mode: ${{ steps.plan.outputs.mode }}
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - name: Require signing key
         env:
@@ -132,3 +136,116 @@ jobs:
         run: |
           echo "::warning::Release failed; deleting tag $TAG so the job can be re-run. Check for a leftover draft release named $TAG."
           git push origin --delete "refs/tags/$TAG" || true
+
+  # Installs the previous release of the same channel and runs `lgtme update`
+  # against the release just published, so a broken updater or release is
+  # caught before users hit it.
+  upgrade-test:
+    name: upgrade-test (${{ matrix.os }})
+    needs: release
+    if: needs.release.outputs.skip == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read # list and download releases of this private repo
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LGTME_NO_UPDATE_CHECK: "1"
+      MODE: ${{ needs.release.outputs.mode }}
+      TAG: ${{ needs.release.outputs.tag }}
+    steps:
+      - name: Find the previous release
+        id: prev
+        run: |
+          # stable: the newest stable release older than $TAG.
+          # rc:     the newest release of any kind older than $TAG.
+          # Drafts and yanked releases are skipped.
+          prev="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -rs \
+            --arg new "$TAG" --arg mode "$MODE" '
+              def key: capture("^v(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)(-rc\\.(?<r>[0-9]+))?$")
+                | [(.a | tonumber), (.b | tonumber), (.c | tonumber), (if .r then (.r | tonumber) else 1e9 end)];
+              add // []
+              | map(select(.draft | not))
+              | map(select((.body // "") | contains("<!-- lgtme:yanked -->") | not))
+              | map(select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?$")))
+              | map(select($mode == "rc" or ((.prerelease | not) and (.tag_name | test("-rc") | not))))
+              | map(select((.tag_name | key) < ($new | key)))
+              | sort_by(.tag_name | key)
+              | last
+              | .tag_name // empty')"
+          if [ -z "$prev" ]; then
+            echo "::notice::No earlier $MODE release than $TAG to upgrade from; skipping the upgrade test."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Upgrade test: $prev -> $TAG ($MODE channel)"
+          {
+            echo "skip=false"
+            echo "tag=$prev"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install the previous release
+        if: steps.prev.outputs.skip == 'false'
+        id: install
+        env:
+          PREV: ${{ steps.prev.outputs.tag }}
+        run: |
+          case "$(uname -s)" in
+            Linux) os=linux ;;
+            Darwin) os=darwin ;;
+            *) echo "::error::unsupported OS $(uname -s)"; exit 1 ;;
+          esac
+          case "$(uname -m)" in
+            x86_64 | amd64) arch=amd64 ;;
+            arm64 | aarch64) arch=arm64 ;;
+            *) echo "::error::unsupported architecture $(uname -m)"; exit 1 ;;
+          esac
+          archive="lgtme_${PREV#v}_${os}_${arch}.tar.gz"
+          # The updater replaces the binary in place, so it lives in a
+          # writable directory of its own.
+          dir="$RUNNER_TEMP/upgrade"
+          mkdir -p "$dir"
+          gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern "$archive" --pattern checksums.txt
+          (cd "$dir" && awk -v f="$archive" '$2 == f' checksums.txt | grep . | shasum -a 256 -c -)
+          tar -xzf "$dir/$archive" -C "$dir" lgtme
+          got="$("$dir/lgtme" version | awk '{ print $2 }')"
+          if [ "$got" != "$PREV" ]; then
+            echo "::error::$archive reports version '$got', expected $PREV"
+            exit 1
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: lgtme update
+        if: steps.prev.outputs.skip == 'false'
+        working-directory: ${{ steps.install.outputs.dir }}
+        run: |
+          case "$MODE" in
+            stable) channel=stable ;;
+            rc) channel=rc ;;
+            *) echo "::error::unknown release mode '$MODE'"; exit 1 ;;
+          esac
+          ./lgtme update --channel "$channel" --yes
+          got="$(./lgtme version | awk '{ print $2 }')"
+          if [ "$got" != "$TAG" ]; then
+            echo "::error title=Upgrade test failed::after 'lgtme update --channel $channel' the binary reports '$got', expected $TAG (was a newer $channel release published meanwhile?)"
+            exit 1
+          fi
+          echo "Upgraded to $got"
+
+      - name: lgtme update --rollback
+        if: steps.prev.outputs.skip == 'false'
+        working-directory: ${{ steps.install.outputs.dir }}
+        env:
+          PREV: ${{ steps.prev.outputs.tag }}
+        run: |
+          ./lgtme update --rollback --yes
+          got="$(./lgtme version | awk '{ print $2 }')"
+          if [ "$got" != "$PREV" ]; then
+            echo "::error title=Rollback failed::after 'lgtme update --rollback' the binary reports '$got', expected $PREV"
+            exit 1
+          fi
+          echo "Rolled back to $got"
