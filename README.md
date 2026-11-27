@@ -134,3 +134,8 @@ goreleaser check
 
 Run `make` for all targets, and see [CONTRIBUTING.md](CONTRIBUTING.md) for the
 branch model, commit types and the release flow.
+
+## License
+
+LGTMe is open source under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
+Contributions are accepted under the same licence, with a [DCO](https://developercertificate.org/) sign-off (`git commit -s`).
