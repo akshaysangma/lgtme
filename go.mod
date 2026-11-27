@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	modernc.org/sqlite v1.63.0
+	mvdan.cc/sh/v3 v3.14.1
 )
 
 require (
