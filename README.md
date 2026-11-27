@@ -1,4 +1,9 @@
-# LGTMe
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-dark.svg">
+    <img alt="LGTMe" src="assets/brand/lockup-light.svg" height="48">
+  </picture>
+</h1>
 
 LGTMe reviews GitHub pull requests on your machine with the AI coding agent you
 already use: Claude Code today, with OpenCode and other ACP agents coming next.
