@@ -183,8 +183,11 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		head = ps.meta.HeadSHA
 	}
 	var threadID int64
+	var msgID *int64
 	if ps.current != nil {
 		threadID = ps.current.threadID
+		id := ps.current.msg.ID
+		msgID = &id
 	}
 	ps.mu.Unlock()
 	if err := diff.Validate(files, an, args.QuotedLine); err != nil {
@@ -213,7 +216,7 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		}
 	}
 	p, err := a.cfg.Store.AddProposal(ctx, store.Proposal{ThreadID: threadID, PRKey: ps.key, Anchor: sa, Severity: sev, Body: body,
-		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head})
+		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID})
 	if err != nil {
 		return "", err
 	}

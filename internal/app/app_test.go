@@ -285,6 +285,12 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	if len(v.Proposals) != 1 || v.Proposals[0].State != "proposed" || v.Proposals[0].Anchor.Line != 3 {
 		t.Fatalf("proposals = %+v", v.Proposals)
 	}
+	if m := v.Proposals[0].MessageID; m == nil || *m != agentMsg.ID {
+		t.Fatalf("proposal messageId = %v, want %d", m, agentMsg.ID)
+	}
+	if v.Seq == 0 {
+		t.Fatal("view has no seq")
+	}
 	if len(v.Permissions) != 1 || v.Permissions[0].State != "denied" {
 		t.Fatalf("permissions = %+v", v.Permissions)
 	}

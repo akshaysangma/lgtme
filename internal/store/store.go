@@ -67,8 +67,9 @@ type Proposal struct {
 	Body       string    `json:"body"`
 	Evidence   string    `json:"evidence"`
 	QuotedLine string    `json:"-"`
-	State      string    `json:"state"` // proposed | accepted | dismissed
+	State      string    `json:"state"` // proposed | accepted | dismissed | posted
 	DraftID    *int64    `json:"draftId,omitempty"`
+	MessageID  *int64    `json:"messageId,omitempty"` // agent message it was proposed in
 	CommitSHA  string    `json:"-"`
 	CreatedAt  time.Time `json:"-"`
 }
@@ -131,6 +132,8 @@ var migrations = []string{
 		submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
 		draft_id INTEGER NOT NULL, thread_id TEXT NOT NULL DEFAULT '', inline INTEGER NOT NULL,
 		error TEXT NOT NULL DEFAULT '', PRIMARY KEY (submission_id, draft_id));`,
+	// 2: the agent message a proposal was made during.
+	`ALTER TABLE proposals ADD COLUMN message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL;`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -386,9 +389,9 @@ func (s *Store) FailStaleMessages(ctx context.Context) error {
 // ---- proposals and drafts
 
 func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)`,
-		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id)
+		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)`,
+		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID)
 	if err != nil {
 		return nil, err
 	}
@@ -397,14 +400,14 @@ func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) 
 	return &p, nil
 }
 
-const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at`
+const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id`
 
 func scanProposal(r scanner) (*Proposal, error) {
 	var p Proposal
 	var anchor string
-	var draft sql.NullInt64
+	var draft, msg sql.NullInt64
 	var created int64
-	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created); err != nil {
+	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(anchor), &p.Anchor); err != nil {
@@ -412,6 +415,9 @@ func scanProposal(r scanner) (*Proposal, error) {
 	}
 	if draft.Valid {
 		p.DraftID = &draft.Int64
+	}
+	if msg.Valid {
+		p.MessageID = &msg.Int64
 	}
 	p.CreatedAt = time.UnixMilli(created)
 	return &p, nil

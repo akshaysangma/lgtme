@@ -345,6 +345,8 @@ type View struct {
 	Permissions []Permission     `json:"permissions"`
 	Agent       AgentInfo        `json:"agent"`
 	Workspace   WorkspaceInfo    `json:"workspace"`
+	// Seq is the last event this view includes; apply only later events.
+	Seq int64 `json:"seq"`
 }
 
 // View loads a PR and everything LGTMe knows about it.
@@ -353,6 +355,19 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Take seq and the streaming message (whose text is saved only
+	// periodically) together; everything else is re-read from the store, and
+	// events after seq are idempotent upserts or deltas to that message.
+	ps.mu.Lock()
+	cur := ps.current
+	ps.mu.Unlock()
+	var live *store.Message
+	seq := ps.hub.read(func() {
+		if cur != nil {
+			c := snapshot(cur.msg)
+			live = &c
+		}
+	})
 	threads, err := a.cfg.Store.Threads(ctx, ps.key)
 	if err != nil {
 		return nil, err
@@ -379,11 +394,20 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	if threads == nil {
 		threads = []store.Thread{}
 	}
+	if live != nil {
+		for i := range threads {
+			for k := range threads[i].Messages {
+				if threads[i].Messages[k].ID == live.ID {
+					threads[i].Messages[k] = *live
+				}
+			}
+		}
+	}
 	return &View{
 		PR: PRInfo{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number, Title: m.Title, URL: m.URL, Author: m.Author,
 			BaseRef: m.BaseRef, HeadRef: m.HeadRef, HeadSHA: m.HeadSHA, IsOwn: m.Author == a.viewer, Body: m.Body, Viewer: a.viewer},
 		Files: files, Threads: threads, Proposals: props, Drafts: drafts, Permissions: perms,
-		Agent: a.agentInfo(ps), Workspace: ps.workspaceInfo(),
+		Agent: a.agentInfo(ps), Workspace: ps.workspaceInfo(), Seq: seq,
 	}, nil
 }
 

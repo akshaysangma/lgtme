@@ -187,6 +187,9 @@ func (a *App) work(ps *prState) {
 			ps.queued = ps.queued[1:]
 		}
 		stopped := j.stopped
+		if !stopped {
+			ps.current = j // visible to Stop from here on
+		}
 		ps.mu.Unlock()
 		if !stopped {
 			a.run(ps, j)
@@ -203,17 +206,38 @@ func snapshot(m *store.Message) store.Message {
 	return c
 }
 
-func (a *App) finish(ps *prState, m *store.Message, status, errText string) {
-	m.Status, m.Error = status, errText
-	for i := range m.Tools {
-		if m.Tools[i].Status == "running" {
-			m.Tools[i].Status = "error"
+// change updates the message being answered and publishes it. Changes go
+// through the hub so View can snapshot the message consistently with seq.
+func (ps *prState) change(m *store.Message, f func()) store.Message {
+	var c store.Message
+	ps.hub.update(func() (string, any) {
+		f()
+		c = snapshot(m)
+		return "message.upserted", c
+	})
+	return c
+}
+
+// finish ends an answer. res, when set, supplies the cost and the final text
+// (used only if nothing streamed).
+func (a *App) finish(ps *prState, m *store.Message, status, errText string, res *agent.Result) {
+	c := ps.change(m, func() {
+		m.Status, m.Error = status, errText
+		if res != nil {
+			m.CostUSD = res.CostUSD
+			if strings.TrimSpace(m.Text) == "" && status == "done" {
+				m.Text = res.Text
+			}
 		}
-	}
-	if err := a.cfg.Store.UpdateMessage(context.Background(), *m); err != nil {
+		for i := range m.Tools {
+			if m.Tools[i].Status == "running" {
+				m.Tools[i].Status = "error"
+			}
+		}
+	})
+	if err := a.cfg.Store.UpdateMessage(context.Background(), c); err != nil {
 		a.log.Warn("save message", "err", err)
 	}
-	ps.hub.publish("message.upserted", snapshot(m))
 }
 
 func (a *App) run(ps *prState, j *job) {
@@ -224,6 +248,7 @@ func (a *App) run(ps *prState, j *job) {
 	j.cancel = cancel
 	ps.current = j
 	ready := ps.wsReady
+	stopped := j.stopped // Stop ran before the cancel func existed
 	ps.mu.Unlock()
 	defer func() {
 		ps.mu.Lock()
@@ -231,18 +256,21 @@ func (a *App) run(ps *prState, j *job) {
 		ps.mu.Unlock()
 	}()
 
-	m.Status = "streaming"
-	ps.hub.publish("message.upserted", snapshot(m))
+	if stopped {
+		a.finish(ps, m, "stopped", "Stopped", nil)
+		return
+	}
+	ps.change(m, func() { m.Status = "streaming" })
 
 	select {
 	case <-ready:
 	case <-ctx.Done():
-		a.finish(ps, m, "stopped", "Stopped")
+		a.finish(ps, m, "stopped", "Stopped", nil)
 		return
 	}
 	ws := ps.workspaceInfo()
 	if ws.State != "ready" {
-		a.finish(ps, m, "error", "LGTMe couldn't prepare the PR checkout: "+ws.Message)
+		a.finish(ps, m, "error", "LGTMe couldn't prepare the PR checkout: "+ws.Message, nil)
 		return
 	}
 
@@ -256,22 +284,16 @@ func (a *App) run(ps *prState, j *job) {
 	switch {
 	case err != nil && ctx.Err() == nil:
 		a.setAgentState(ps, "error", err.Error())
-		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), "other", err.Error()))
+		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), "other", err.Error()), nil)
 	case res.ErrorKind == "cancelled" || ctx.Err() != nil:
-		m.CostUSD = res.CostUSD
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "stopped", "Stopped")
+		a.finish(ps, m, "stopped", "Stopped", &res)
 	case res.IsError:
-		m.CostUSD = res.CostUSD
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), res.ErrorKind, res.Error))
+		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), res.ErrorKind, res.Error), &res)
 	default:
-		if strings.TrimSpace(m.Text) == "" {
-			m.Text = res.Text
-		}
-		m.CostUSD = res.CostUSD
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "done", "")
+		a.finish(ps, m, "done", "", &res)
 	}
 }
 
@@ -290,27 +312,32 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 	res, err := sess.Ask(ctx, p, func(ev agent.Event) {
 		switch ev.Kind {
 		case agent.TextDelta:
-			m.Text += ev.Text
-			ps.hub.publish("message.delta", map[string]any{"messageId": m.ID, "text": ev.Text})
+			ps.hub.update(func() (string, any) {
+				m.Text += ev.Text
+				return "message.delta", map[string]any{"messageId": m.ID, "text": ev.Text}
+			})
+			// This goroutine is the only writer, so reading m here is safe.
 			if time.Since(lastSave) > 2*time.Second {
 				lastSave = time.Now()
-				_ = a.cfg.Store.UpdateMessage(context.Background(), *m)
+				_ = a.cfg.Store.UpdateMessage(context.Background(), snapshot(m))
 			}
 		case agent.ToolStart:
-			m.Tools = append(m.Tools, store.Tool{ID: ev.ToolID, Name: friendlyTool(ev.ToolName), Summary: ev.Summary, Status: "running"})
-			_ = a.cfg.Store.UpdateMessage(context.Background(), *m)
-			ps.hub.publish("message.upserted", snapshot(m))
+			c := ps.change(m, func() {
+				m.Tools = append(m.Tools, store.Tool{ID: ev.ToolID, Name: friendlyTool(ev.ToolName), Summary: ev.Summary, Status: "running"})
+			})
+			_ = a.cfg.Store.UpdateMessage(context.Background(), c)
 		case agent.ToolEnd:
-			for i := range m.Tools {
-				if m.Tools[i].ID == ev.ToolID {
-					m.Tools[i].Status = "done"
-					if ev.Failed {
-						m.Tools[i].Status = "error"
+			c := ps.change(m, func() {
+				for i := range m.Tools {
+					if m.Tools[i].ID == ev.ToolID {
+						m.Tools[i].Status = "done"
+						if ev.Failed {
+							m.Tools[i].Status = "error"
+						}
 					}
 				}
-			}
-			_ = a.cfg.Store.UpdateMessage(context.Background(), *m)
-			ps.hub.publish("message.upserted", snapshot(m))
+			})
+			_ = a.cfg.Store.UpdateMessage(context.Background(), c)
 		case agent.Notice:
 			a.log.Info("agent notice", "pr", ps.key, "text", ev.Text)
 		}
@@ -394,13 +421,17 @@ func (a *App) Stop(ctx context.Context, threadID int64) error {
 			dropped = append(dropped, j)
 		}
 	}
-	cur := ps.current
+	var cancel context.CancelFunc
+	if cur := ps.current; cur != nil && cur.threadID == threadID {
+		cur.stopped = true
+		cancel = cur.cancel
+	}
 	ps.mu.Unlock()
 	for _, j := range dropped {
-		a.finish(ps, j.msg, "stopped", "Stopped")
+		a.finish(ps, j.msg, "stopped", "Stopped", nil)
 	}
-	if cur != nil && cur.threadID == threadID && cur.cancel != nil {
-		cur.cancel()
+	if cancel != nil {
+		cancel()
 	}
 	return nil
 }
