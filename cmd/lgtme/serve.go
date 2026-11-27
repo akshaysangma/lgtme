@@ -56,8 +56,16 @@ func writePrivate(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
+const maxLogSize = 10 << 20
+
+// newLogger logs to lgtme.log (rotated to lgtme.log.1 at start once it's
+// over 10 MB), and also to the terminal when there is one.
 func newLogger(l paths.Layout, verbose bool) (*slog.Logger, func(), error) {
-	f, err := os.OpenFile(filepath.Join(l.Logs(), "lgtme.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	path := filepath.Join(l.Logs(), "lgtme.log")
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogSize {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,7 +73,11 @@ func newLogger(l paths.Layout, verbose bool) (*slog.Logger, func(), error) {
 	if verbose {
 		level = slog.LevelDebug
 	}
-	return slog.New(slog.NewJSONHandler(io.MultiWriter(f, os.Stderr), &slog.HandlerOptions{Level: level})), func() { f.Close() }, nil
+	var w io.Writer = f
+	if isTerminal(os.Stderr) {
+		w = io.MultiWriter(f, os.Stderr)
+	}
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})), func() { f.Close() }, nil
 }
 
 func runServe(ctx context.Context, args []string) int {

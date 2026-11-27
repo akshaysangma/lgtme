@@ -235,6 +235,10 @@ func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return &app.Error{Status: http.StatusRequestEntityTooLarge, Code: "too_large", Msg: "Request too large"}
+		}
 		return &app.Error{Status: http.StatusBadRequest, Code: "bad_json", Msg: "Invalid request: " + err.Error()}
 	}
 	return nil
@@ -335,8 +339,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errors.New("streaming unsupported"))
 		return
 	}
-	// Streams are long-lived: lift the server's write deadline for this response.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	// Each write gets its own deadline, so a frozen tab can't pin this
+	// handler: if the client stops reading, the write fails and we return.
+	rc := http.NewResponseController(w)
+	deadline := func() { _ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second)) }
+	deadline()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
@@ -353,6 +360,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return // dropped as too slow; the client reconnects and re-fetches
 			}
+			deadline()
 			if err := enc.Encode(ev); err != nil {
 				return
 			}
@@ -373,6 +381,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			fl.Flush()
 		case <-ping.C:
+			deadline()
 			if err := enc.Encode(app.Event{Type: "ping"}); err != nil {
 				return
 			}

@@ -45,8 +45,10 @@ type File struct {
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
 	Binary    bool   `json:"binary,omitempty"`
-	TooLarge  bool   `json:"tooLarge,omitempty"` // GitHub sent no patch
-	Hunks     []Hunk `json:"hunks"`
+	TooLarge  bool   `json:"tooLarge,omitempty"` // GitHub sent no patch, or it couldn't be parsed
+	// ParseError is set when GitHub's patch couldn't be parsed.
+	ParseError string `json:"parseError,omitempty"`
+	Hunks      []Hunk `json:"hunks"`
 }
 
 // Anchor mirrors GitHub's review-thread fields. Line/Side is the END of the range.

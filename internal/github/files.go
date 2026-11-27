@@ -70,7 +70,10 @@ func toDiffFile(rf restFile) (diff.File, error) {
 	case rf.Patch != nil:
 		hunks, err := diff.ParsePatch(*rf.Patch)
 		if err != nil {
-			return diff.File{}, fmt.Errorf("%s: %w", rf.Filename, err)
+			// One odd patch mustn't block the whole PR: show the file as
+			// unrenderable (the agent can still read it from the checkout).
+			f.TooLarge, f.ParseError = true, err.Error()
+			break
 		}
 		if hunks != nil {
 			f.Hunks = hunks

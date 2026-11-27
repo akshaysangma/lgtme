@@ -315,11 +315,25 @@ func (h bridgeHandler) PRDiff(ctx context.Context, session string, args bridge.P
 	}
 	cmd := exec.CommandContext(ctx, "git", gitArgs...) // #nosec G204 -- fixed binary; path validated as local
 	cmd.Env = gitenv.With(os.Environ(), gitenv.Hardening...)
-	out, err := cmd.Output()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("git diff failed: %v", err)
 	}
-	if len(out) > maxToolOutput {
+	// Read at most one byte past the limit, then stop git: a huge diff is
+	// never held in memory.
+	out, rerr := io.ReadAll(io.LimitReader(stdout, maxToolOutput+1))
+	truncated := len(out) > maxToolOutput
+	if truncated {
+		_ = cmd.Process.Kill()
+	}
+	werr := cmd.Wait()
+	if rerr != nil || werr != nil && !truncated {
+		return "", fmt.Errorf("git diff failed: %v", errors.Join(rerr, werr))
+	}
+	if truncated {
 		return string(out[:maxToolOutput]) + "\n[diff truncated; ask for a single file with path]", nil
 	}
 	if len(out) == 0 {

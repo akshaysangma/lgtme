@@ -179,9 +179,10 @@ func TestPRFilesBadPatch(t *testing.T) {
 		fmt.Fprint(w, `[{"filename":"x.go","status":"modified","additions":1,"deletions":0,"patch":"not a patch"}]`)
 	}))
 	defer srv.Close()
-	_, err := NewWithBaseURL("tok", srv.URL).PRFiles(context.Background(), PRRef{Owner: "o", Repo: "r", Number: 1})
-	if err == nil || !strings.Contains(err.Error(), "x.go") {
-		t.Errorf("err = %v, want a parse error naming the file", err)
+	// One unparseable patch marks that file unrenderable; the PR still loads.
+	files, err := NewWithBaseURL("tok", srv.URL).PRFiles(context.Background(), PRRef{Owner: "o", Repo: "r", Number: 1})
+	if err != nil || len(files) != 1 || !files[0].TooLarge || files[0].ParseError == "" {
+		t.Errorf("files = %+v, err = %v", files, err)
 	}
 }
 
