@@ -262,7 +262,7 @@ func (w *Workspace) isTrustedClone(ctx context.Context, dir, owner, repo, defaul
 }
 
 func writeIfChanged(path, content string) error {
-	if b, err := os.ReadFile(path); err == nil && string(b) == content {
+	if b, err := os.ReadFile(path); err == nil && string(b) == content { // #nosec G304 -- path under LGTMe's data folder
 		return nil
 	}
 	tmp := path + ".tmp"
@@ -273,7 +273,7 @@ func writeIfChanged(path, content string) error {
 }
 
 func flock(path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- lock file under LGTMe's data folder
 	if err != nil {
 		return nil, err
 	}

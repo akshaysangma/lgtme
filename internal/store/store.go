@@ -89,6 +89,7 @@ type Draft struct {
 
 type AgentSession struct {
 	PRKey, Harness, SessionID, Cwd string
+	HeadSHA                        string // the PR head the agent was last told about
 }
 
 type Store struct {
@@ -100,7 +101,7 @@ var migrations = []string{
 	// 1: initial schema
 	`CREATE TABLE agent_sessions (
 		pr_key TEXT NOT NULL, harness TEXT NOT NULL, session_id TEXT NOT NULL, cwd TEXT NOT NULL,
-		created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL,
+		head_sha TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL,
 		PRIMARY KEY (pr_key, harness));
 	CREATE TABLE threads (
 		id INTEGER PRIMARY KEY, pr_key TEXT NOT NULL, kind TEXT NOT NULL, anchor TEXT,
@@ -206,7 +207,7 @@ func (s *Store) backup(dst string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- backup path under LGTMe's data folder
 	if err != nil {
 		return err
 	}
@@ -228,8 +229,8 @@ func toJSON(v any) string {
 
 func (s *Store) AgentSession(ctx context.Context, prKey, harness string) (*AgentSession, error) {
 	var a AgentSession
-	err := s.db.QueryRowContext(ctx, `SELECT pr_key, harness, session_id, cwd FROM agent_sessions WHERE pr_key = ? AND harness = ?`, prKey, harness).
-		Scan(&a.PRKey, &a.Harness, &a.SessionID, &a.Cwd)
+	err := s.db.QueryRowContext(ctx, `SELECT pr_key, harness, session_id, cwd, head_sha FROM agent_sessions WHERE pr_key = ? AND harness = ?`, prKey, harness).
+		Scan(&a.PRKey, &a.Harness, &a.SessionID, &a.Cwd, &a.HeadSHA)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -237,10 +238,10 @@ func (s *Store) AgentSession(ctx context.Context, prKey, harness string) (*Agent
 }
 
 func (s *Store) PutAgentSession(ctx context.Context, a AgentSession) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_sessions(pr_key, harness, session_id, cwd, created_at, last_used_at)
-		VALUES(?, ?, ?, ?, ?, ?)
-		ON CONFLICT(pr_key, harness) DO UPDATE SET session_id = excluded.session_id, cwd = excluded.cwd, last_used_at = excluded.last_used_at`,
-		a.PRKey, a.Harness, a.SessionID, a.Cwd, now(), now())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_sessions(pr_key, harness, session_id, cwd, head_sha, created_at, last_used_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(pr_key, harness) DO UPDATE SET session_id = excluded.session_id, cwd = excluded.cwd, head_sha = excluded.head_sha, last_used_at = excluded.last_used_at`,
+		a.PRKey, a.Harness, a.SessionID, a.Cwd, a.HeadSHA, now(), now())
 	return err
 }
 
@@ -276,6 +277,7 @@ func (s *Store) Threads(ctx context.Context, prKey string) ([]Thread, error) {
 }
 
 func (s *Store) threads(ctx context.Context, where string, arg any) ([]Thread, error) {
+	// #nosec G202 -- where is one of two constant clauses; values are bound
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.pr_key, t.kind, t.anchor, t.created_at FROM threads t `+where+` ORDER BY t.id`, arg)
 	if err != nil {
 		return nil, err
@@ -309,6 +311,7 @@ func (s *Store) threads(ctx context.Context, where string, arg any) ([]Thread, e
 	if len(out) == 0 {
 		return out, nil
 	}
+	// #nosec G202 -- where is one of two constant clauses; values are bound
 	mrows, err := s.db.QueryContext(ctx, `SELECT m.id, m.thread_id, m.role, m.text, m.status, m.tools, m.error, m.cost_usd, m.created_at
 		FROM messages m JOIN threads t ON t.id = m.thread_id `+where+` ORDER BY m.id`, arg)
 	if err != nil {

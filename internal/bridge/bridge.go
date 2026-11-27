@@ -21,7 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const tokenHeader = "X-LGTMe-Bridge-Token"
+const tokenHeader = "X-LGTMe-Bridge-Token" // #nosec G101 -- a header name, not a credential
 
 // ApproveArgs is what Claude Code sends to the permission prompt tool.
 type ApproveArgs struct {
@@ -110,7 +110,7 @@ func Serve(ctx context.Context, socketPath, token string, h Handler) error {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
@@ -178,7 +178,7 @@ func errResult(err error) *mcp.CallToolResult {
 
 // RunMCP serves the LGTMe tools over stdio until the agent closes the stream.
 func RunMCP(ctx context.Context, socketPath, tokenFile, session string) error {
-	tok, err := os.ReadFile(tokenFile)
+	tok, err := os.ReadFile(tokenFile) // #nosec G304 -- path passed by LGTMe in the agent's MCP config
 	if err != nil {
 		return fmt.Errorf("read bridge token: %w", err)
 	}
