@@ -1,0 +1,56 @@
+name: PR title
+
+# Squash merges use the PR title as the commit message, and the commit
+# message decides the version bump, so the title must be a Conventional
+# Commit. Release PRs (develop -> main) must be titled "release: vX.Y.Z".
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the PR title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [ "$BASE" = main ] && [ "$HEAD" = develop ]; then
+            re='^release: v[0-9]+\.[0-9]+\.[0-9]+$'
+            if [[ "$TITLE" =~ $re ]]; then
+              echo "Release PR title OK: $TITLE"
+              exit 0
+            fi
+            echo "::error title=Invalid release PR title::'$TITLE' must be 'release: vX.Y.Z' for a develop -> main PR."
+            echo "Expected: release: vX.Y.Z   (e.g. release: v0.2.0; see scripts/next-version.sh stable)"
+            exit 1
+          fi
+
+          re='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: [^[:space:]].*$'
+          if [[ "$TITLE" =~ $re ]]; then
+            echo "PR title OK: $TITLE"
+            exit 0
+          fi
+          echo "::error title=PR title is not a Conventional Commit::'$TITLE' doesn't match <type>[(scope)][!]: <description>. See CONTRIBUTING.md."
+          cat <<'EOF'
+          The PR title becomes the squash-merge commit message and decides the
+          next version, so it must look like:
+
+            <type>[(scope)][!]: <description>
+
+            types: feat fix perf refactor docs test build ci chore revert
+            scope: optional; lowercase letters, digits and . _ / -
+            !:     marks a breaking change
+
+          Examples:
+            feat(update): skip yanked releases     -> minor bump
+            fix: handle an empty PR body           -> patch bump
+            refactor(api)!: rename the endpoint    -> major bump (minor on 0.x)
+          EOF
+          exit 1
