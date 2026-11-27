@@ -10,9 +10,10 @@ Legend: ✅ verified on this machine · 🔬 needs a short spike before building
 
 Coding agents are trained to make tests pass, and nothing in that reward
 penalises bad design, whose cost shows up months later. "Lights-off" setups
-where nobody reads the code fall apart (Dex Horthy, [Why Software Factories
-Fail](https://youtu.be/Ib5GBkD555M), AI Engineer 2026). Humans still have to
-read the code, and review quality is falling as PR volume rises.
+where nobody reads the code fall apart. Humans still have to read the code,
+and review quality is falling as PR volume rises. (Dex Horthy's talk [Why
+Software Factories Fail](https://youtu.be/Ib5GBkD555M), AI Engineer 2026,
+puts the same idea well.)
 
 LGTMe keeps the reviewer reading and makes that faster: ask your own agent
 about the exact lines you're looking at, get answers and proposed comments
