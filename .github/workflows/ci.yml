@@ -25,7 +25,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags devserver,e2e ./...
 
       # Live tests are behind the `live` build tag and never run in CI.
       - name: Test

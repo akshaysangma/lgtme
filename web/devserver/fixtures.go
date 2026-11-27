@@ -1,0 +1,224 @@
+//go:build devserver || e2e
+
+package devserver
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Fixture PR: the code from the design mockup (mockup/data.js).
+
+const retryGo = `package fetch
+
+import (
+	"errors"
+	"net/http"
+	"time"
+)
+
+// BackoffStrategy decides how long to wait before the next attempt.
+type BackoffStrategy interface {
+	Next(attempt int) time.Duration
+}
+
+// BackoffStrategyFactory builds a BackoffStrategy from config.
+type BackoffStrategyFactory interface {
+	New(cfg RetryConfig) BackoffStrategy
+}
+
+type defaultBackoffFactory struct{}
+
+func (defaultBackoffFactory) New(cfg RetryConfig) BackoffStrategy {
+	return &exponentialBackoff{base: cfg.BaseDelay, max: cfg.MaxDelay}
+}
+
+// RetryConfig configures a RetryingClient.
+type RetryConfig struct {
+	MaxAttempts int
+	BaseDelay   time.Duration
+	MaxDelay    time.Duration
+	Factory     BackoffStrategyFactory
+}
+
+// RetryingClient wraps an http.Client and retries failed requests.
+type RetryingClient struct {
+	http    *http.Client
+	cfg     RetryConfig
+	backoff BackoffStrategy
+}
+
+// NewRetryingClient returns a client that retries according to cfg.
+func NewRetryingClient(c *http.Client, cfg RetryConfig) *RetryingClient {
+	if cfg.Factory == nil {
+		cfg.Factory = defaultBackoffFactory{}
+	}
+	return &RetryingClient{http: c, cfg: cfg, backoff: cfg.Factory.New(cfg)}
+}
+
+// Do sends req, retrying on network errors and 5xx responses.
+func (c *RetryingClient) Do(req *http.Request) (*http.Response, error) {
+	var lastErr error
+	for attempt := 0; attempt < c.cfg.MaxAttempts; attempt++ {
+		resp, err := c.http.Do(req)
+		if err == nil && resp.StatusCode < 500 {
+			return resp, nil
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = errors.New(resp.Status)
+		}
+		time.Sleep(c.backoff.Next(attempt))
+	}
+	return nil, lastErr
+}
+
+// shouldRetry reports whether a request should be retried.
+func shouldRetry(resp *http.Response, err error) bool {
+	if err != nil {
+		return true
+	}
+	return resp.StatusCode >= 500
+}`
+
+const backoffGo = `package fetch
+
+import (
+	"math/rand/v2"
+	"time"
+)
+
+type exponentialBackoff struct {
+	base time.Duration
+	max  time.Duration
+}
+
+// Next returns base * 2^attempt with full jitter, capped at max.
+func (b *exponentialBackoff) Next(attempt int) time.Duration {
+	d := b.base << attempt
+	if d <= 0 || d > b.max {
+		d = b.max
+	}
+	return time.Duration(rand.Int64N(int64(d)))
+}`
+
+const retryTestGo = "package fetch\n\nimport (\n\t\"net/http\"\n\t\"net/http/httptest\"\n\t\"sync/atomic\"\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestRetryOn5xx(t *testing.T) {\n\tvar calls atomic.Int32\n\tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tif calls.Add(1) < 3 {\n\t\t\tw.WriteHeader(http.StatusBadGateway)\n\t\t\treturn\n\t\t}\n\t\tw.Write([]byte(`{}`))\n\t}))\n\tdefer srv.Close()\n\n\tc := NewRetryingClient(srv.Client(), RetryConfig{MaxAttempts: 4, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond})\n\treq, _ := http.NewRequest(http.MethodGet, srv.URL, nil)\n\tresp, err := c.Do(req)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif resp.StatusCode != http.StatusOK || calls.Load() != 3 {\n\t\tt.Fatalf(\"status %d after %d calls\", resp.StatusCode, calls.Load())\n\t}\n}"
+
+func addedFile(path, src string) File {
+	lines := strings.Split(src, "\n")
+	h := Hunk{Header: fmt.Sprintf("@@ -0,0 +1,%d @@", len(lines))}
+	for i, l := range lines {
+		h.Lines = append(h.Lines, Line{K: "add", N: i + 1, T: l})
+	}
+	return File{Path: path, Status: "added", Additions: len(lines), Hunks: []Hunk{h}}
+}
+
+// modified builds a hunk from rows written as "<kind> <old> <new>|text".
+func hunk(header string, rows ...string) Hunk {
+	h := Hunk{Header: header}
+	for _, r := range rows {
+		spec, text, _ := strings.Cut(r, "|")
+		var k string
+		var o, n int
+		fmt.Sscanf(spec, "%s %d %d", &k, &o, &n)
+		h.Lines = append(h.Lines, Line{K: k, O: o, N: n, T: text})
+	}
+	return h
+}
+
+func count(hs []Hunk) (add, del int) {
+	for _, h := range hs {
+		for _, l := range h.Lines {
+			switch l.K {
+			case "add":
+				add++
+			case "del":
+				del++
+			}
+		}
+	}
+	return
+}
+
+func fixtureFiles() []File {
+	fetch := []Hunk{
+		hunk("@@ -14,13 +14,17 @@ import (",
+			"ctx 14 14|// Client fetches JSON documents.",
+			"ctx 15 15|type Client struct {",
+			"del 16 0|\tHTTP    *http.Client",
+			"add 0 16|\tHTTP    *RetryingClient",
+			"ctx 17 17|\tBaseURL string",
+			"ctx 18 18|}",
+			"ctx 19 19|",
+			"ctx 20 20|// New returns a Client with sensible defaults.",
+			"ctx 21 21|func New(baseURL string) *Client {",
+			"ctx 22 22|\treturn &Client{",
+			"del 23 0|\t\tHTTP:    &http.Client{Timeout: 10 * time.Second},",
+			"add 0 23|\t\tHTTP: NewRetryingClient(&http.Client{Timeout: 10 * time.Second}, RetryConfig{",
+			"add 0 24|\t\t\tMaxAttempts: 4,",
+			"add 0 25|\t\t\tBaseDelay:   200 * time.Millisecond,",
+			"add 0 26|\t\t\tMaxDelay:    5 * time.Second,",
+			"add 0 27|\t\t}),",
+			"ctx 24 28|\t\tBaseURL: baseURL,",
+			"ctx 25 29|\t}",
+			"ctx 26 30|}",
+		),
+		hunk("@@ -33,7 +37,7 @@ func (c *Client) GetJSON(ctx context.Context, path string, out any) error {",
+			"ctx 33 37|\tif err != nil {",
+			"ctx 34 38|\t\treturn err",
+			"ctx 35 39|\t}",
+			"del 36 0|\tresp, err := c.HTTP.Do(req)",
+			"add 0 40|\tresp, err := c.HTTP.Do(req) // retried on 5xx",
+			"ctx 37 41|\tif err != nil {",
+			"ctx 38 42|\t\treturn err",
+			"ctx 39 43|\t}",
+		),
+	}
+	sync := []Hunk{
+		hunk("@@ -18,7 +18,9 @@ func main() {",
+			"ctx 18 18|\tbody, _ := json.Marshal(batch)",
+			"ctx 19 19|\treq, _ := http.NewRequest(http.MethodPost, *target+\"/v1/sync\", bytes.NewReader(body))",
+			"ctx 20 20|\treq.Header.Set(\"Content-Type\", \"application/json\")",
+			"del 21 0|\tresp, err := http.DefaultClient.Do(req)",
+			"add 0 21|\tclient := fetch.NewRetryingClient(http.DefaultClient, fetch.RetryConfig{MaxAttempts: 3,",
+			"add 0 22|\t\tBaseDelay: 500 * time.Millisecond, MaxDelay: 10 * time.Second})",
+			"add 0 23|\tresp, err := client.Do(req)",
+			"ctx 22 24|\tif err != nil {",
+			"ctx 23 25|\t\tlog.Fatal(err)",
+			"ctx 24 26|\t}",
+		),
+	}
+	fa, fd := count(fetch)
+	sa, sd := count(sync)
+	return []File{
+		addedFile("internal/fetch/retry.go", retryGo),
+		addedFile("internal/fetch/backoff.go", backoffGo),
+		{Path: "internal/fetch/fetch.go", Status: "modified", Additions: fa, Deletions: fd, Hunks: fetch},
+		addedFile("internal/fetch/retry_test.go", retryTestGo),
+		{Path: "cmd/sync/main.go", Status: "modified", Additions: sa, Deletions: sd, Hunks: sync},
+		{Path: "go.sum", Status: "modified", Additions: 2, TooLarge: true, Hunks: []Hunk{}},
+		{Path: "docs/retry-flow.png", Status: "added", Binary: true, Hunks: []Hunk{}},
+	}
+}
+
+const prBody = "Upstream ledger API returns sporadic 502s during deploys. This adds a `RetryingClient` with exponential backoff and wires it into `fetch.Client` and the `sync` command."
+
+const mapAnswer = "Three parts:\n\n1. **`retry.go`**: a `RetryingClient` wrapping `http.Client`, plus a pluggable `BackoffStrategy` and a factory for it.\n2. **`backoff.go`**: exponential backoff with full jitter.\n3. **Wiring**: `fetch.Client` (GET only) and `cmd/sync` (a **POST** with a JSON body) now use it.\n\nWhere I'd focus:\n- Retrying the `POST` in `cmd/sync/main.go`. Is it idempotent, and is the body re-sent?\n- The single test only covers *5xx then success*.\n- One real bug in `backoff.go` (logged as a draft)."
+
+const randBugBody = "`rand.Int64N` panics when its argument is 0, which happens if `BaseDelay` is left unset (`0 << attempt == 0`, then `d = b.max`, which may also be 0). Guard with `if d <= 0 { return 0 }` before calling it."
+
+// The scripted answer to a first question about some lines. It includes
+// markup that must stay inert (an HTML tag and a javascript: link).
+const linesAnswer = "No. Four gaps, most serious first:\n\n" +
+	"1. **Request body isn't re-sent.** `req` is reused on every attempt, so after the first try the body reader is drained and attempts 2+ send an *empty body*.\n" +
+	"2. **429 isn't handled.** `429 Too Many Requests` is `< 500`, so it's returned as success and `Retry-After` is ignored.\n" +
+	"3. **Response bodies leak.** On a retry the previous `resp.Body` is never closed.\n" +
+	"4. **Context is ignored.** `time.Sleep` doesn't watch `req.Context()`.\n\n" +
+	"A fix for the first one:\n\n```go\nif req.GetBody != nil {\n\tbody, err := req.GetBody()\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treq.Body = body\n}\n```\n\n" +
+	"See [net/http Request.GetBody](https://pkg.go.dev/net/http#Request) for details. Not a link: [click me](javascript:alert(1)) and <img src=x onerror=alert(1)>.\n\n" +
+	"I ran the tests: `TestRetryOn5xx` passes, but it only covers the happy path."
+
+const followupAnswer = "Yes: rebuild the body with `req.GetBody()` before each retry, and only retry when it's non-nil. `http.NewRequest` sets `GetBody` for `bytes.Reader` bodies, so `cmd/sync` needs no change."
+
+const prAnswer = "The PR is small and focused: one new type, its backoff helper and two call sites. The riskiest part is retrying a **POST** in `cmd/sync`."
