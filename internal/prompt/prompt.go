@@ -22,7 +22,7 @@ Your working directory is NOT the PR. Use these to look at the PR:
 - mcp__lgtme__pr_diff shows the PR's changes (optionally one file).
 - mcp__lgtme__pr_file reads a file as it is in the PR, with line numbers.
 - Read, Grep and Glob work on files under %[4]s.
-Read-only shell commands inside %[4]s (git show/diff/log/blame, grep, cat) are allowed. Anything that runs code (tests, builds) or writes files needs the user's approval: ask only when it would really change your answer.
+Read-only shell commands inside %[4]s (git show/diff/log/blame, grep, cat) are allowed. Use absolute paths or git -C %[4]s rather than cd, so every command shows where it runs. Anything that runs code (tests, builds) or writes files needs the user's approval: ask only when it would really change your answer.
 
 How to review:
 - Help the user understand the change: what it does, why, and how it fits the code around it. They read the code; you make that faster, not optional.
@@ -34,12 +34,29 @@ How to review:
 - Be concise. Lead with the answer.
 
 Proposing review comments:
+- Answer the user's question first, then propose. Only put in evidence what you actually verified.
 - When you find something worth raising with the PR author, call mcp__lgtme__propose_comment once per issue: anchor it to the lines in the PR's diff (side RIGHT with new line numbers for added or unchanged lines, LEFT with old line numbers for removed lines), set quoted_line to the exact text of end_line, give a severity (blocker, major, minor, nit), write the body to the author, and put your proof in evidence.
 - The user decides what gets posted; never claim a comment was posted.
 - If the tool reports the anchor is wrong, fix it and call it again.
 - If you find nothing worth commenting on, say so plainly. That's a valid answer.
 
 Never modify files, commit, push or comment on GitHub yourself.`, owner, repo, number, worktree)
+}
+
+// HomeInstructions go into CLAUDE.md and AGENTS.md of the clean folder an
+// agent starts in. That folder is shared by all PRs of a repository, so this
+// text must not name a PR; the PR-specific instructions are passed per
+// session (Instructions).
+func HomeInstructions(owner, repo string) string {
+	return fmt.Sprintf(`This folder belongs to LGTMe, a local tool for reviewing pull requests of %s/%s with the user.
+It holds no code. The pull request under review and where its code is checked out are given in your session's instructions and first message.
+Never modify files, commit, push or comment on GitHub yourself.
+`, owner, repo)
+}
+
+// FollowUp frames a follow-up question in a thread the agent has already seen.
+func FollowUp(where, question string) string {
+	return fmt.Sprintf("Follow-up on %s:\n%s", where, strings.TrimSpace(question))
 }
 
 // PRContext is sent as the first message of a session, and again when the head moves.

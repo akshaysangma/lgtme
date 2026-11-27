@@ -236,13 +236,20 @@ func decode(r *http.Request, v any) error {
 	return nil
 }
 
+// canonical lower-cases owner and repo: GitHub treats them case-insensitively,
+// and LGTMe keys threads, drafts and checkouts by them.
+func canonical(ref github.PRRef) github.PRRef {
+	ref.Owner, ref.Repo = strings.ToLower(ref.Owner), strings.ToLower(ref.Repo)
+	return ref
+}
+
 func prRef(r *http.Request) (github.PRRef, error) {
 	n, err := strconv.Atoi(r.PathValue("number"))
 	ref, perr := github.ParsePRRef(r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number"))
 	if err != nil || perr != nil || n <= 0 {
 		return github.PRRef{}, &app.Error{Status: http.StatusBadRequest, Code: "bad_pr", Msg: "Invalid PR reference"}
 	}
-	return ref, nil
+	return canonical(ref), nil
 }
 
 func idParam(r *http.Request) (int64, error) {
@@ -281,13 +288,14 @@ func (s *Server) handleCLIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		LaunchDir string `json:"launchDir"`
+		PR        string `json:"pr"` // owner/repo#N
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	if req.LaunchDir != "" {
-		s.App.SetLaunchDir(req.LaunchDir)
+	if ref, err := github.ParsePRRef(req.PR); err == nil && req.LaunchDir != "" {
+		s.App.SetLaunchDir(canonical(ref).Key(), req.LaunchDir)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"key": s.IssueKey()})
 }
@@ -378,12 +386,13 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Anchor   *store.Anchor `json:"anchor"`
 		Question string        `json:"question"`
+		HeadSHA  string        `json:"headSha"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	t, err := s.App.CreateThread(r.Context(), ref, req.Anchor, req.Question)
+	t, err := s.App.CreateThread(r.Context(), ref, req.Anchor, req.Question, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -495,12 +504,13 @@ func (s *Server) handleCreateDraft(w http.ResponseWriter, r *http.Request) {
 		Anchor   store.Anchor `json:"anchor"`
 		Body     string       `json:"body"`
 		Severity string       `json:"severity"`
+		HeadSHA  string       `json:"headSha"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	d, err := s.App.CreateDraft(r.Context(), ref, req.Anchor, req.Body, req.Severity)
+	d, err := s.App.CreateDraft(r.Context(), ref, req.Anchor, req.Body, req.Severity, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return

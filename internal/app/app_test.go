@@ -57,7 +57,7 @@ func remote(t *testing.T) (dir, head string) {
 
 const patch = "@@ -1,3 +1,3 @@\n package a\n \n-func A() int { return 1 }\n+func A() int { return 2 }"
 
-func fakeGitHub(t *testing.T, head, author string) *httptest.Server {
+func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/1/files") {
@@ -73,7 +73,7 @@ func fakeGitHub(t *testing.T, head, author string) *httptest.Server {
 			io.WriteString(w, `{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}`)
 		case strings.Contains(q, "pullRequest("):
 			pr := map[string]any{"id": "PR_1", "number": 1, "title": "Change A", "url": "https://github.com/o/r/pull/1", "state": "OPEN",
-				"updatedAt": time.Now().Format(time.RFC3339), "body": "desc", "headRefOid": head, "headRefName": "pr", "baseRefName": "main",
+				"updatedAt": time.Now().Format(time.RFC3339), "body": "desc", "headRefOid": head.Load().(string), "headRefName": "pr", "baseRefName": "main",
 				"author": map[string]any{"login": author}, "repository": map[string]any{"name": "r", "owner": map[string]any{"login": "o"}},
 				"latestOpinionatedReviews": map[string]any{"nodes": []any{}}, "reviewRequests": map[string]any{"nodes": []any{}}, "commits": map[string]any{"nodes": []any{}}}
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
@@ -153,16 +153,19 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 // ---- harness
 
 type env struct {
-	app  *App
-	h    *fakeHarness
-	ref  github.PRRef
-	head string
+	app    *App
+	h      *fakeHarness
+	ref    github.PRRef
+	head   string
+	ghHead *atomic.Value // the head the fake GitHub reports
 }
 
 func newEnv(t *testing.T, author string) *env {
 	t.Helper()
 	dir, head := remote(t)
-	gh := fakeGitHub(t, head, author)
+	var ghHead atomic.Value
+	ghHead.Store(head)
+	gh := fakeGitHub(t, &ghHead, author)
 	l := paths.Layout{Root: filepath.Join(t.TempDir(), "lgtme")}
 	if err := l.Ensure(); err != nil {
 		t.Fatal(err)
@@ -202,7 +205,7 @@ func newEnv(t *testing.T, author string) *env {
 			}
 		}
 	}()
-	return &env{app: a, h: h, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head}
+	return &env{app: a, h: h, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head, ghHead: &ghHead}
 }
 
 // waitFor polls cond until it's true or the deadline passes.
@@ -250,7 +253,7 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 			seenMu.Unlock()
 		}
 	}()
-	th, err := e.app.CreateThread(ctx, e.ref, &store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}, "Is this right?")
+	th, err := e.app.CreateThread(ctx, e.ref, &store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}, "Is this right?", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +344,7 @@ func TestStopInterruptsAndDropsQueued(t *testing.T) {
 	e.h.block = true
 	ctx := context.Background()
 	e.view(t)
-	th, err := e.app.CreateThread(ctx, e.ref, nil, "first")
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "first", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +388,7 @@ func TestLostSessionIsReplaced(t *testing.T) {
 	e.app.cfg.Store.PutAgentSession(ctx, store.AgentSession{PRKey: e.ref.Key(), Harness: "fake", SessionID: "old", Cwd: home, HeadSHA: e.head})
 	e.h.lostOn.Store(true)
 
-	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello")
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,6 +426,39 @@ func TestSubscribeBeforeView(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the early subscriber got no events")
+	}
+}
+
+// Actions on what the user sees don't wait on GitHub, and are refused if the
+// user is looking at an older head; a refresh that sees a new head says so.
+func TestHeadMoved(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	ch, cancel, _ := e.app.Subscribe(e.ref)
+	defer cancel()
+	e.ghHead.Store(strings.Repeat("b", 40))
+	ps, _ := e.app.byKey(e.ref.Key())
+	ps.mu.Lock()
+	ps.loadedAt = time.Time{} // stale
+	ps.mu.Unlock()
+	// Uses the cached PR (old head) and refreshes in the background.
+	if _, err := e.app.CreateThread(ctx, e.ref, nil, "q", e.head); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for got := false; !got; {
+		select {
+		case ev := <-ch:
+			got = ev.Type == "pr.updated"
+		case <-deadline:
+			t.Fatal("no pr.updated event")
+		}
+	}
+	_, err := e.app.CreateDraft(ctx, e.ref, store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}, "x", "", e.head)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Code != "head_moved" {
+		t.Fatalf("err = %v", err)
 	}
 }
 

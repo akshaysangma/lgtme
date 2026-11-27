@@ -236,11 +236,11 @@ func runOpen(ctx context.Context, args []string) int {
 		return fail(err)
 	}
 	cwd, _ := os.Getwd()
-	key, err := browserKey(ctx, l, info.Port, cwd)
+	key, err := browserKey(ctx, l, info.Port, cwd, ref.String())
 	if err != nil {
 		return fail(err)
 	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/#k=%s&pr=%s/%s/%d", info.Port, key, ref.Owner, ref.Repo, ref.Number)
+	url := fmt.Sprintf("http://127.0.0.1:%d/#k=%s&pr=%s/%s/%d", info.Port, key, strings.ToLower(ref.Owner), strings.ToLower(ref.Repo), ref.Number)
 	if *noBrowser {
 		fmt.Println(url)
 		return 0
@@ -309,12 +309,12 @@ func ensureServer(ctx context.Context, l paths.Layout) (*serverInfo, error) {
 	return nil, fmt.Errorf("LGTMe didn't start; see %s", filepath.Join(l.Logs(), "serve.out"))
 }
 
-func browserKey(ctx context.Context, l paths.Layout, port int, launchDir string) (string, error) {
+func browserKey(ctx context.Context, l paths.Layout, port int, launchDir, pr string) (string, error) {
 	tok, err := os.ReadFile(l.CLIToken())
 	if err != nil {
 		return "", err
 	}
-	body, _ := json.Marshal(map[string]string{"launchDir": launchDir})
+	body, _ := json.Marshal(map[string]string{"launchDir": launchDir, "pr": pr})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/cli/key", port), bytes.NewReader(body))
 	req.Header.Set("X-LGTMe-CLI-Token", strings.TrimSpace(string(tok)))
 	req.Header.Set("Content-Type", "application/json")

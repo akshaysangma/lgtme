@@ -62,24 +62,28 @@ type App struct {
 	perms  map[string]*Permission
 	permN  int64
 
-	launchMu  sync.Mutex
-	launchDir string
+	launchMu   sync.Mutex
+	launchDirs map[string]string // PR key → folder `lgtme open` ran in
 
 	wg sync.WaitGroup // workers and workspace preparation
 }
 
-// SetLaunchDir records the folder `lgtme open` was run from. New sessions
-// use it as the agent's working folder when it's a trusted clone of the PR's repo.
-func (a *App) SetLaunchDir(dir string) {
+// SetLaunchDir records the folder `lgtme open` was run from for a PR. When
+// the PR's agent folder is first resolved, it's used if it's a trusted clone
+// of the PR's repository.
+func (a *App) SetLaunchDir(prKey, dir string) {
 	a.launchMu.Lock()
-	a.launchDir = dir
+	a.launchDirs[prKey] = dir
 	a.launchMu.Unlock()
 }
 
-func (a *App) currentLaunchDir() string {
+func (a *App) launchDirFor(ps *prState) string {
 	a.launchMu.Lock()
 	defer a.launchMu.Unlock()
-	return a.launchDir
+	if d, ok := a.launchDirs[ps.key]; ok {
+		return d
+	}
+	return a.cfg.LaunchDir
 }
 
 func New(ctx context.Context, cfg Config) (*App, error) {
@@ -95,7 +99,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, fmt.Errorf("GitHub login: %w", err)
 	}
 	actx, cancel := context.WithCancel(context.Background())
-	return &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDir: cfg.LaunchDir}, nil
+	return &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDirs: map[string]string{}}, nil
 }
 
 // Close stops running turns and agent processes.
@@ -194,36 +198,96 @@ func (a *App) byKey(key string) (*prState, error) {
 	return ps, nil
 }
 
-// load fetches (or refreshes) a PR from GitHub. Fresh data (< 30 s) is reused.
+const freshFor = 30 * time.Second
+
+// load fetches (or refreshes) a PR from GitHub. Fresh data (< 30 s) is
+// reused. If GitHub fails but LGTMe already has the PR, the cached copy is
+// returned (unless force), so reading and drafting keep working offline.
 func (a *App) load(ctx context.Context, ref github.PRRef, force bool) (*prState, error) {
 	ps := a.state(ref)
 	ps.loadMu.Lock()
 	defer ps.loadMu.Unlock()
 	ps.mu.Lock()
-	fresh := ps.meta != nil && time.Since(ps.loadedAt) < 30*time.Second
+	cached, defBr := ps.meta != nil, ps.defBr
+	fresh := cached && time.Since(ps.loadedAt) < freshFor
 	ps.mu.Unlock()
 	if fresh && !force {
 		return ps, nil
 	}
-	meta, err := a.cfg.GitHub.GetPR(ctx, ref)
-	if err != nil {
+
+	var (
+		wg                sync.WaitGroup
+		meta              *github.PR
+		files             []diff.File
+		errPR, errF, errB error
+	)
+	wg.Add(2)
+	go func() { defer wg.Done(); meta, errPR = a.cfg.GitHub.GetPR(ctx, ref) }()
+	go func() { defer wg.Done(); files, errF = a.cfg.GitHub.PRFiles(ctx, ref) }()
+	if defBr == "" { // the default branch practically never changes
+		wg.Add(1)
+		go func() { defer wg.Done(); defBr, errB = a.defaultBranch(ctx, ref) }()
+	}
+	wg.Wait()
+	if err := errors.Join(errPR, errF, errB); err != nil {
+		var ge *github.GraphQLError
+		var ae *github.APIError
+		if errors.As(err, &ge) && ge.HasType("NOT_FOUND") || errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+			return nil, errf(http.StatusNotFound, "not_found", "%s doesn't exist, or your GitHub login can't see it", ref)
+		}
+		if cached && !force {
+			a.log.Warn("refresh failed; using cached PR", "pr", ps.key, "err", err)
+			return ps, nil
+		}
 		return nil, errf(http.StatusBadGateway, "github", "Couldn't load %s from GitHub: %v", ref, err)
 	}
-	files, err := a.cfg.GitHub.PRFiles(ctx, ref)
-	if err != nil {
-		return nil, errf(http.StatusBadGateway, "github", "Couldn't load the files of %s: %v", ref, err)
-	}
-	defBr, err := a.defaultBranch(ctx, ref)
-	if err != nil {
-		return nil, errf(http.StatusBadGateway, "github", "Couldn't read the default branch of %s/%s: %v", ref.Owner, ref.Repo, err)
-	}
 	ps.mu.Lock()
+	prev := ""
+	if ps.meta != nil {
+		prev = ps.meta.HeadSHA
+	}
 	ps.meta, ps.files, ps.defBr, ps.loadedAt = meta, files, defBr, time.Now()
 	// prepared is "" (never or failed), "starting" (in progress) or the head SHA.
 	needPrep := ps.prepared != "starting" && ps.prepared != meta.HeadSHA
 	ps.mu.Unlock()
+	if prev != "" && prev != meta.HeadSHA {
+		ps.hub.publish("pr.updated", map[string]string{"headSha": meta.HeadSHA, "previousHeadSha": prev})
+	}
 	if needPrep {
 		a.prepare(ps)
+	}
+	return ps, nil
+}
+
+// loaded returns the PR as LGTMe already has it, for actions on what the user
+// is looking at: they must not wait on GitHub. Stale data is refreshed in the
+// background (a new head is announced with pr.updated). If seenHead is set
+// and isn't the current head, the user is looking at old code.
+func (a *App) loaded(ctx context.Context, ref github.PRRef, seenHead string) (*prState, error) {
+	ps, err := a.byKey(ref.Key())
+	if err != nil {
+		if ps, err = a.load(ctx, ref, false); err != nil {
+			return nil, err
+		}
+	} else {
+		ps.mu.Lock()
+		stale := time.Since(ps.loadedAt) >= freshFor
+		ps.mu.Unlock()
+		if stale {
+			a.wg.Add(1)
+			go func() {
+				defer a.wg.Done()
+				rctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+				defer cancel()
+				_, _ = a.load(rctx, ref, false)
+			}()
+		}
+	}
+	ps.mu.Lock()
+	head := ps.meta.HeadSHA
+	ps.mu.Unlock()
+	if seenHead != "" && seenHead != head {
+		return nil, errf(http.StatusConflict, "head_moved", "This PR has new commits since you loaded it. Reload to see them.")
 	}
 	return ps, nil
 }
@@ -248,7 +312,7 @@ func (a *App) prepare(ps *prState) {
 		ps.mu.Unlock()
 		return
 	}
-	meta, defBr := ps.meta, ps.defBr
+	meta, defBr, home := ps.meta, ps.defBr, ps.home
 	ps.wsState, ps.wsMsg, ps.prepared = "preparing", "", "starting"
 	select {
 	case <-ps.wsReady:
@@ -265,10 +329,10 @@ func (a *App) prepare(ps *prState) {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Minute)
 		defer cancel()
 		co, err := a.cfg.Workspace.Prepare(ctx, workspace.PR{Owner: ps.ref.Owner, Repo: ps.ref.Repo, Number: ps.ref.Number, HeadSHA: meta.HeadSHA, BaseRef: meta.BaseRef})
-		var home *workspace.Home
-		if err == nil {
-			instr := prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, co.Dir)
-			home, err = a.cfg.Workspace.ResolveHome(ctx, ps.ref.Owner, ps.ref.Repo, defBr, a.currentLaunchDir(), instr)
+		// The agent's folder is chosen once per PR: changing it would lose
+		// the agent's conversation (sessions are tied to their folder).
+		if err == nil && home == nil {
+			home, err = a.cfg.Workspace.ResolveHome(ctx, ps.ref.Owner, ps.ref.Repo, defBr, a.launchDirFor(ps), prompt.HomeInstructions(ps.ref.Owner, ps.ref.Repo))
 		}
 		ps.mu.Lock()
 		if err != nil {

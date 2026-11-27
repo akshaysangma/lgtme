@@ -108,9 +108,10 @@ func (a *App) UndoProposal(ctx context.Context, id int64) (*store.Proposal, erro
 	return p, nil
 }
 
-// CreateDraft adds the user's own comment on a selection.
-func (a *App) CreateDraft(ctx context.Context, ref github.PRRef, anchor store.Anchor, body, severity string) (*store.Draft, error) {
-	ps, err := a.load(ctx, ref, false)
+// CreateDraft adds the user's own comment on a selection. seenHead is the
+// head the user is looking at ("" to skip the check).
+func (a *App) CreateDraft(ctx context.Context, ref github.PRRef, anchor store.Anchor, body, severity, seenHead string) (*store.Draft, error) {
+	ps, err := a.loaded(ctx, ref, seenHead)
 	if err != nil {
 		return nil, err
 	}

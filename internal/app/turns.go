@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -42,12 +43,13 @@ func checkQuestion(q string) (string, error) {
 }
 
 // CreateThread starts a thread on an anchor (nil = the whole PR) and asks its first question.
-func (a *App) CreateThread(ctx context.Context, ref github.PRRef, anchor *store.Anchor, question string) (*store.Thread, error) {
+// seenHead is the head the user is looking at ("" to skip the check).
+func (a *App) CreateThread(ctx context.Context, ref github.PRRef, anchor *store.Anchor, question, seenHead string) (*store.Thread, error) {
 	question, err := checkQuestion(question)
 	if err != nil {
 		return nil, err
 	}
-	ps, err := a.load(ctx, ref, false)
+	ps, err := a.loaded(ctx, ref, seenHead)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +114,12 @@ func (a *App) ask(ctx context.Context, ps *prState, t *store.Thread, question st
 	}
 	ps.hub.publish("message.upserted", snapshot(am))
 
-	j := &job{threadID: t.ID, prompt: a.questionPrompt(ps, t, question), msg: am}
+	p := a.questionPrompt(ps, t, question)
+	if len(t.Messages) > 0 {
+		// The agent has seen this thread's selection already.
+		p = prompt.FollowUp(threadLabel(t), question)
+	}
+	j := &job{threadID: t.ID, prompt: p, msg: am}
 	ps.mu.Lock()
 	ps.reserved--
 	if ps.jobs == nil {
@@ -180,6 +187,19 @@ func (a *App) questionPrompt(ps *prState, t *store.Thread, question string) stri
 		}
 	}
 	return prompt.Question(sel, question)
+}
+
+// threadLabel names a thread's anchor for the agent, e.g. "a.go lines 3-5".
+func threadLabel(t *store.Thread) string {
+	switch {
+	case t.Anchor == nil:
+		return "the whole PR"
+	case t.Anchor.FileLevel:
+		return "the file " + t.Anchor.Path
+	case t.Anchor.StartLine != 0 && t.Anchor.StartLine != t.Anchor.Line:
+		return fmt.Sprintf("%s lines %d-%d", t.Anchor.Path, t.Anchor.StartLine, t.Anchor.Line)
+	}
+	return fmt.Sprintf("%s line %d", t.Anchor.Path, t.Anchor.Line)
 }
 
 // work runs a PR's queued questions one at a time.
