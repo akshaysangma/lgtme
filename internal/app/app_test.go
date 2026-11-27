@@ -91,6 +91,7 @@ type fakeHarness struct {
 	app    *App
 	opens  atomic.Int32
 	lostOn atomic.Bool // first Ask of a resumed session reports session lost
+	dieOn  atomic.Bool // next Ask reports the process died
 	block  bool        // Ask blocks until cancelled
 	mu     sync.Mutex
 	specs  []agent.Spec
@@ -126,6 +127,9 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 	if s.resumed && s.f.lostOn.CompareAndSwap(true, false) {
 		return agent.Result{}, agent.ErrSessionLost
 	}
+	if s.f.dieOn.CompareAndSwap(true, false) {
+		return agent.Result{IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
+	}
 	if s.f.block {
 		<-ctx.Done()
 		return agent.Result{IsError: true, ErrorKind: "cancelled"}, nil
@@ -151,6 +155,9 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 }
 
 // ---- harness
+
+// The test harness denies permission prompts automatically unless manualPerms is set.
+var autoAllow, manualPerms atomic.Bool
 
 type env struct {
 	app    *App
@@ -192,8 +199,11 @@ func newEnv(t *testing.T, author string) *env {
 		for {
 			a.permMu.Lock()
 			for id := range a.perms {
+				if manualPerms.Load() {
+					break
+				}
 				select {
-				case a.perms[id].answer <- false:
+				case a.perms[id].answer <- autoAllow.Load():
 				default:
 				}
 			}
@@ -459,6 +469,68 @@ func TestHeadMoved(t *testing.T) {
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Code != "head_moved" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A crashed agent process is reopened with the same session and the question retried.
+func TestDeadSessionIsResumed(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	e.h.dieOn.Store(true)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "answer", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && got.Messages[1].Status == "done"
+	})
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.opens.Load() != 2 || e.h.specs[1].ResumeID == "" {
+		t.Fatalf("want a resume of the first session, got specs %+v", e.h.specs)
+	}
+}
+
+func TestAllowForThisPR(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	h := e.app.Bridge()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	cmd := map[string]any{"command": "go test ./...", "description": "run tests"}
+	manualPerms.Store(true)
+	defer manualPerms.Store(false)
+	done := make(chan string, 1)
+	go func() {
+		dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: cmd})
+		done <- dec
+	}()
+	var id string
+	waitFor(t, "prompt", func() bool {
+		e.app.permMu.Lock()
+		defer e.app.permMu.Unlock()
+		for k := range e.app.perms {
+			id = k
+		}
+		return id != ""
+	})
+	if p, err := e.app.AnswerPermission(ctx, id, "always"); err != nil || p.State != "allowed" || !p.Remembered {
+		t.Fatalf("answer = %+v, %v", p, err)
+	}
+	if dec := <-done; !strings.Contains(dec, `"allow"`) {
+		t.Fatalf("decision = %s", dec)
+	}
+	// The same command (with a different description) no longer asks.
+	cmd2 := map[string]any{"command": "go test ./...", "description": "again"}
+	if dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: cmd2}); !strings.Contains(dec, `"allow"`) {
+		t.Fatalf("remembered decision = %s", dec)
+	}
+	// File writes are never remembered.
+	if _, ok := rememberKey("Write", map[string]any{"file_path": "x"}); ok {
+		t.Fatal("writes must not be rememberable")
 	}
 }
 

@@ -336,6 +336,13 @@ func (a *App) run(ps *prState, j *job) {
 		a.forgetSession(ps)
 		res, err = a.turn(ctx, ps, j, m)
 	}
+	if errors.Is(err, agent.ErrSessionDead) && ctx.Err() == nil {
+		// The process died (not because the user stopped it): reopen it,
+		// resuming the conversation, and retry once.
+		a.log.Warn("agent process died; resuming", "pr", ps.key, "err", err)
+		ps.closeSession()
+		res, err = a.turn(ctx, ps, j, m)
+	}
 	if err != nil {
 		// Whatever failed, don't reuse this process: the next question opens
 		// (and resumes) a fresh one.
@@ -343,8 +350,12 @@ func (a *App) run(ps *prState, j *job) {
 	}
 	switch {
 	case err != nil && ctx.Err() == nil:
+		kind := "other"
+		if errors.Is(err, agent.ErrAgentNotFound) {
+			kind = "not_found"
+		}
 		a.setAgentState(ps, "error", err.Error())
-		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), "other", err.Error()), nil)
+		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), kind, err.Error()), nil)
 	case res.ErrorKind == "cancelled" || ctx.Err() != nil:
 		a.setAgentState(ps, "idle", "")
 		a.finish(ps, m, "stopped", "Stopped", &res)
@@ -523,7 +534,7 @@ func friendlyAgentError(agentName, kind, detail string) string {
 	case "overloaded":
 		return agentName + "'s model service is overloaded right now. Try again in a moment."
 	}
-	if strings.Contains(detail, "executable file not found") {
+	if kind == "not_found" || strings.Contains(detail, "executable file not found") {
 		return agentName + " isn't installed or isn't on PATH."
 	}
 	return agentName + " failed: " + detail

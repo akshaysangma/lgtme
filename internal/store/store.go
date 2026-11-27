@@ -134,6 +134,10 @@ var migrations = []string{
 		error TEXT NOT NULL DEFAULT '', PRIMARY KEY (submission_id, draft_id));`,
 	// 2: the agent message a proposal was made during.
 	`ALTER TABLE proposals ADD COLUMN message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL;`,
+	// 3: actions the user allowed for a whole PR ("Allow for this PR").
+	`CREATE TABLE allowed_actions (
+		pr_key TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL,
+		PRIMARY KEY (pr_key, action));`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -238,6 +242,19 @@ func (s *Store) AgentSession(ctx context.Context, prKey, harness string) (*Agent
 		return nil, ErrNotFound
 	}
 	return &a, err
+}
+
+// AllowAction remembers that the user allowed an action for a whole PR.
+func (s *Store) AllowAction(ctx context.Context, prKey, action string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO allowed_actions(pr_key, action, created_at) VALUES(?, ?, ?)`, prKey, action, now())
+	return err
+}
+
+// ActionAllowed reports whether the user allowed an action for the PR.
+func (s *Store) ActionAllowed(ctx context.Context, prKey, action string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM allowed_actions WHERE pr_key = ? AND action = ?`, prKey, action).Scan(&n)
+	return n > 0, err
 }
 
 // DeleteAgentSession forgets a PR's stored session, so the next open starts fresh.

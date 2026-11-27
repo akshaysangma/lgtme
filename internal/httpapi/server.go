@@ -442,11 +442,11 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if req.Decision != "allow" && req.Decision != "deny" {
-		writeError(w, &app.Error{Status: http.StatusBadRequest, Code: "decision", Msg: "decision must be allow or deny"})
+	if req.Decision != "allow" && req.Decision != "always" && req.Decision != "deny" {
+		writeError(w, &app.Error{Status: http.StatusBadRequest, Code: "decision", Msg: "decision must be allow, always or deny"})
 		return
 	}
-	p, err := s.App.AnswerPermission(r.PathValue("id"), req.Decision == "allow")
+	p, err := s.App.AnswerPermission(r.Context(), r.PathValue("id"), req.Decision)
 	if err != nil {
 		writeError(w, err)
 		return
