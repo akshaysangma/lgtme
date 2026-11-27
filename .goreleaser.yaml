@@ -85,3 +85,4 @@ changelog:
     exclude:
       - '^(docs|test|ci|chore)(\([^)]*\))?:'
       - '^Merge (pull request|branch|remote-tracking branch) '
+      - '^release: v[0-9]' # merge commit of a release PR (develop -> main)
