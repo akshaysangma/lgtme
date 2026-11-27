@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/akshaysangma/lgtme/internal/claude"
 )
@@ -30,15 +31,25 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if !resume {
 		id = claude.NewSessionID()
 	}
-	// Attach the PR worktree as a file-access permission, not --add-dir:
-	// --add-dir also loads the folder's skills, commands and agents (tested).
-	settings, err := json.Marshal(map[string]any{"permissions": map[string]any{"additionalDirectories": []string{spec.Worktree}}})
+	settings, err := json.Marshal(map[string]any{
+		// Attach the PR worktree as a file-access permission, not --add-dir:
+		// --add-dir also loads the folder's skills, commands and agents (tested).
+		"permissions": map[string]any{"additionalDirectories": []string{spec.Worktree}},
+		// --strict-mcp-config isn't documented to cover the user's claude.ai
+		// connectors; this turns them off without touching --mcp-config servers
+		// (https://code.claude.com/docs/en/settings-reference#disableclaudeaiconnectors).
+		"disableClaudeAiConnectors": true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	server := map[string]any{"command": spec.Bridge[0], "args": spec.Bridge[1:]}
-	if len(spec.BridgeEnv) > 0 {
-		server["env"] = spec.BridgeEnv
+	server := map[string]any{
+		"command": spec.Bridge[0],
+		"args":    spec.Bridge[1:],
+		// Load LGTMe's tools upfront instead of deferring them behind
+		// ToolSearch, which costs a round trip before each first use
+		// (https://code.claude.com/docs/en/mcp#exempt-a-server-from-deferral).
+		"alwaysLoad": true,
 	}
 	mcpCfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"lgtme": server}})
 	if err != nil {
@@ -51,15 +62,28 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		Resume:             resume,
 		AppendSystemPrompt: spec.Instructions,
 		PermissionPrompts:  "host",
-		AllowedTools:       lgtmeTools,
-		Model:              spec.Model,
-		Logger:             c.Log,
+		// Overrides a user-level defaultMode (acceptEdits, bypassPermissions)
+		// that would skip the approve tool
+		// (https://code.claude.com/docs/en/cli-reference#cli-flags).
+		PermissionMode: "default",
+		AllowedTools:   lgtmeTools,
+		Model:          spec.Model,
+		Logger:         c.Log,
+		// Setting sources are left alone on purpose: the repo's CLAUDE.md and
+		// skills and the user's auth and model settings should apply. That
+		// also means the user's own skills and sub-agents still load.
 		ExtraArgs: []string{
 			"--settings", string(settings),
 			"--mcp-config", string(mcpCfg),
+			// Only LGTMe's server: skip the user's and the repo's MCP servers
+			// (https://code.claude.com/docs/en/mcp, --strict-mcp-config).
+			"--strict-mcp-config",
 			"--permission-prompt-tool", "mcp__lgtme__approve",
 		},
 	})
+	if errors.Is(err, claude.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", ErrAgentNotFound, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -105,6 +129,8 @@ func (cs *claudeSession) Ask(ctx context.Context, prompt string, on func(Event))
 		return Result{IsError: true, ErrorKind: "session_lost"}, ErrSessionLost
 	case errors.Is(err, claude.ErrBusy):
 		return Result{}, ErrBusy
+	case errors.Is(err, claude.ErrClosed):
+		return Result{Text: text.String(), IsError: true, ErrorKind: "session_dead", Error: err.Error()}, fmt.Errorf("%w: %w", ErrSessionDead, err)
 	case errors.Is(err, context.Canceled):
 		return Result{Text: text.String(), CostUSD: res.TotalCostUSD, IsError: true, ErrorKind: "cancelled", Error: "Stopped"}, nil
 	case err != nil:
@@ -130,8 +156,6 @@ func classify(k string) string {
 		return "rate_limit"
 	case "overloaded", "server_error":
 		return "overloaded"
-	case "":
-		return "other"
 	}
 	return "other"
 }
@@ -143,10 +167,13 @@ func ToolSummary(name string, input json.RawMessage) string {
 	str := func(k string) string { s, _ := in[k].(string); return s }
 	short := func(s string, n int) string {
 		s = strings.Join(strings.Fields(s), " ")
-		if len(s) > n {
-			return s[:n] + "…"
+		if len(s) <= n {
+			return s
 		}
-		return s
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		return s[:n] + "…"
 	}
 	switch name {
 	case "Bash":
