@@ -1,0 +1,1048 @@
+//go:build devserver || e2e
+
+// Package devserver serves the built web UI with a fake LGTMe API, so the
+// frontend can be developed and tested without GitHub, an agent or the real
+// server. Answers are scripted: a first question about some lines streams tool
+// steps, asks for a permission (and waits for it), then streams text and two
+// proposals. It follows the contract in docs/design/thin-slice.md.
+package devserver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Wire types (docs/design/thin-slice.md).
+
+type Line struct {
+	K  string `json:"k"`
+	O  int    `json:"o,omitempty"`
+	N  int    `json:"n,omitempty"`
+	T  string `json:"t"`
+	NN bool   `json:"nn,omitempty"`
+}
+
+type Hunk struct {
+	Header string `json:"header"`
+	Lines  []Line `json:"lines"`
+}
+
+type File struct {
+	Path      string `json:"path"`
+	PrevPath  string `json:"prevPath,omitempty"`
+	Status    string `json:"status"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Binary    bool   `json:"binary,omitempty"`
+	TooLarge  bool   `json:"tooLarge,omitempty"`
+	Hunks     []Hunk `json:"hunks"`
+}
+
+type Anchor struct {
+	Path      string `json:"path"`
+	FileLevel bool   `json:"fileLevel,omitempty"`
+	StartSide string `json:"startSide,omitempty"`
+	StartLine int    `json:"startLine,omitempty"`
+	Side      string `json:"side,omitempty"`
+	Line      int    `json:"line,omitempty"`
+}
+
+type Tool struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Summary string `json:"summary"`
+	Status  string `json:"status"`
+}
+
+type Message struct {
+	ID       string  `json:"id"`
+	ThreadID string  `json:"threadId"`
+	Role     string  `json:"role"`
+	Text     string  `json:"text"`
+	Status   string  `json:"status"`
+	Tools    []Tool  `json:"tools"`
+	Error    string  `json:"error,omitempty"`
+	CostUSD  float64 `json:"costUsd,omitempty"`
+}
+
+type Thread struct {
+	ID       string     `json:"id"`
+	Kind     string     `json:"kind"`
+	Anchor   *Anchor    `json:"anchor"`
+	Messages []*Message `json:"messages"`
+	pr       string
+}
+
+type Permission struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
+	Tool      string `json:"tool"`
+	Summary   string `json:"summary"`
+	Reason    string `json:"reason"`
+	State     string `json:"state"`
+	pr        string
+	decided   chan string
+}
+
+type Proposal struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"threadId"`
+	Anchor   Anchor `json:"anchor"`
+	Severity string `json:"severity"`
+	Body     string `json:"body"`
+	Evidence string `json:"evidence"`
+	State    string `json:"state"`
+	DraftID  *int64 `json:"draftId,omitempty"`
+	pr       string
+}
+
+type Draft struct {
+	ID       int64  `json:"id"`
+	Anchor   Anchor `json:"anchor"`
+	Severity string `json:"severity"`
+	Body     string `json:"body"`
+	Source   string `json:"source"`
+	Unedited bool   `json:"unedited"`
+	Outdated bool   `json:"outdated"`
+	pr       string
+	original string
+}
+
+type PRInfo struct {
+	Owner   string `json:"owner"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Author  string `json:"author"`
+	BaseRef string `json:"baseRef"`
+	HeadRef string `json:"headRef"`
+	HeadSha string `json:"headSha"`
+	IsOwn   bool   `json:"isOwn"`
+	Body    string `json:"body"`
+}
+
+type AgentState struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+}
+
+type WorkspaceState struct {
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
+type PRView struct {
+	PR          PRInfo         `json:"pr"`
+	Files       []File         `json:"files"`
+	Threads     []*Thread      `json:"threads"`
+	Proposals   []*Proposal    `json:"proposals"`
+	Drafts      []*Draft       `json:"drafts"`
+	Permissions []*Permission  `json:"permissions"`
+	Agent       AgentState     `json:"agent"`
+	Workspace   WorkspaceState `json:"workspace"`
+	Seq         int64          `json:"seq"`
+}
+
+// SubmitRequest is what the UI posted to /submit (recorded for tests).
+type SubmitRequest struct {
+	Event    string `json:"event"`
+	Body     string `json:"body"`
+	DraftIDs []any  `json:"draftIds"`
+}
+
+// Options tune the fake. Zero values give the defaults used by the dev server.
+type Options struct {
+	Step           time.Duration // pause between scripted steps (default 450ms)
+	Chunk          time.Duration // pause between streamed text chunks (default 25ms)
+	WorkspaceDelay time.Duration // "preparing" → "ready" (default 1.5s)
+	Ping           time.Duration // keep-alive interval (default 15s)
+}
+
+// Server is the fake API plus the static UI.
+type Server struct {
+	opt  Options
+	dist fs.FS
+	mux  *http.ServeMux
+
+	agentMu sync.Mutex // one answer at a time, like a single agent session
+
+	mu          sync.Mutex
+	keys        map[string]bool
+	tokens      map[string]bool
+	seq         int64
+	nextID      int
+	subs        map[chan []byte]bool
+	prs         map[string]*PRInfo
+	files       []File
+	threads     map[string]*Thread
+	threadOrder []string
+	perms       map[string]*Permission
+	props       map[string]*Proposal
+	propOrder   []string
+	drafts      map[int64]*Draft
+	nextDraft   int64
+	cancels     map[string]context.CancelFunc
+	ctxs        map[string]context.Context
+	agent       AgentState
+	workspace   WorkspaceState
+	submits     []SubmitRequest
+	views       int
+}
+
+// New returns a fake server for the UI files in dist.
+func New(dist fs.FS, opt Options) *Server {
+	if opt.Step == 0 {
+		opt.Step = 450 * time.Millisecond
+	}
+	if opt.Chunk == 0 {
+		opt.Chunk = 25 * time.Millisecond
+	}
+	if opt.WorkspaceDelay == 0 {
+		opt.WorkspaceDelay = 1500 * time.Millisecond
+	}
+	if opt.Ping == 0 {
+		opt.Ping = 15 * time.Second
+	}
+	s := &Server{
+		opt: opt, dist: dist,
+		keys: map[string]bool{}, tokens: map[string]bool{}, subs: map[chan []byte]bool{},
+		threads: map[string]*Thread{}, perms: map[string]*Permission{}, props: map[string]*Proposal{},
+		drafts: map[int64]*Draft{}, cancels: map[string]context.CancelFunc{}, ctxs: map[string]context.Context{},
+		agent:     AgentState{Name: "Claude Code", State: "idle"},
+		workspace: WorkspaceState{State: "preparing"},
+		files:     fixtureFiles(),
+		prs:       map[string]*PRInfo{},
+	}
+	for _, p := range []PRInfo{
+		{Owner: "acme", Repo: "payments", Number: 482, Title: "Add retrying HTTP client for upstream fetches", Author: "priya-k", BaseRef: "main", HeadRef: "priya/retrying-fetch", HeadSha: "9c41e7a2b8d4e6f0a13c5b7d9e1f2a3b4c5d6e7f", Body: prBody},
+		{Owner: "acme", Repo: "payments", Number: 479, Title: "Idempotency keys for refund requests", Author: "you", BaseRef: "main", HeadRef: "you/idempotency", HeadSha: "4b1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", IsOwn: true, Body: "Adds idempotency keys."},
+	} {
+		p.URL = fmt.Sprintf("https://github.com/%s/%s/pull/%d", p.Owner, p.Repo, p.Number)
+		s.prs[prKey(p.Owner, p.Repo, p.Number)] = &p
+	}
+	s.seed("acme/payments/482")
+	s.seed("acme/payments/479")
+	time.AfterFunc(opt.WorkspaceDelay, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.workspace = WorkspaceState{State: "ready"}
+		s.emit("workspace.state", s.workspace)
+	})
+	s.routes()
+	return s
+}
+
+func prKey(o, r string, n int) string { return fmt.Sprintf("%s/%s/%d", o, r, n) }
+
+// seed adds an earlier PR-level conversation and two drafts.
+func (s *Server) seed(pr string) {
+	th := &Thread{ID: s.id("t"), Kind: "pr", pr: pr}
+	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: "Give me a quick map of this PR before I dive in.", Status: "done", Tools: []Tool{}}
+	a := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "agent", Text: mapAnswer, Status: "done", CostUSD: 0.21, Tools: []Tool{
+		{ID: s.id("x"), Name: "Bash", Summary: "git diff --stat origin/main...HEAD", Status: "done"},
+		{ID: s.id("x"), Name: "Read", Summary: "internal/fetch/retry.go", Status: "done"},
+		{ID: s.id("x"), Name: "Read", Summary: "internal/fetch/backoff.go", Status: "done"},
+		{ID: s.id("x"), Name: "Grep", Summary: "NewRetryingClient", Status: "done"},
+	}}
+	th.Messages = []*Message{q, a}
+	s.threads[th.ID] = th
+	s.threadOrder = append(s.threadOrder, th.ID)
+	d1 := s.newDraft(pr, Anchor{Path: "internal/fetch/backoff.go", Side: "RIGHT", Line: 19}, "major", randBugBody, "agent")
+	p := &Proposal{ID: s.id("p"), ThreadID: th.ID, Anchor: d1.Anchor, Severity: "major", Body: randBugBody, Evidence: "`rand.Int64N(0)` panics: \"invalid argument to Int64N\".", State: "accepted", DraftID: &d1.ID, pr: pr}
+	s.props[p.ID] = p
+	s.propOrder = append(s.propOrder, p.ID)
+	s.newDraft(pr, Anchor{Path: "internal/fetch/fetch.go", Side: "RIGHT", Line: 51}, "nit", "Consider `dec.DisallowUnknownFields()` here so upstream schema drift fails loudly.", "you")
+}
+
+func (s *Server) id(prefix string) string {
+	s.nextID++
+	return prefix + strconv.Itoa(s.nextID)
+}
+
+func (s *Server) newDraft(pr string, a Anchor, sev, body, source string) *Draft {
+	s.nextDraft++
+	d := &Draft{ID: s.nextDraft, Anchor: a, Severity: sev, Body: body, Source: source, Unedited: source == "agent", pr: pr, original: body}
+	s.drafts[d.ID] = d
+	return d
+}
+
+// NewKey returns a one-time key for POST /api/session (the #k= fragment).
+func (s *Server) NewKey() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	k := hex.EncodeToString(b)
+	s.mu.Lock()
+	s.keys[k] = true
+	s.mu.Unlock()
+	return k
+}
+
+// Submits returns the reviews submitted so far.
+func (s *Server) Submits() []SubmitRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.submits)
+}
+
+// DraftBody returns a draft's body and whether it is still unedited AI text.
+func (s *Server) DraftBody(id int64) (string, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.drafts[id]
+	if !ok {
+		return "", false, false
+	}
+	return d.Body, d.Unedited, true
+}
+
+// Views counts PRView fetches (the UI re-fetches on every reconnect).
+func (s *Server) Views() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.views
+}
+
+// DropStreams ends every open event stream, as a server restart would.
+func (s *Server) DropStreams() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.subs {
+		delete(s.subs, c)
+		close(c)
+	}
+}
+
+// SetWorkspace changes the workspace state and announces it.
+func (s *Server) SetWorkspace(state, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.workspace = WorkspaceState{State: state, Message: message}
+	s.emit("workspace.state", s.workspace)
+}
+
+// SetAgentError puts the agent into the error state (or back to idle with "").
+func (s *Server) SetAgentError(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agent = AgentState{Name: s.agent.Name, State: "idle"}
+	if msg != "" {
+		s.agent.State, s.agent.Error = "error", msg
+	}
+	s.emit("agent.state", s.agent)
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+
+// ---------------------------------------------------------------- plumbing
+
+type apiErr struct {
+	status int
+	code   string
+	msg    string
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, e apiErr) {
+	writeJSON(w, e.status, map[string]string{"error": e.msg, "code": e.code})
+}
+
+// emit records an event; the caller holds s.mu, so data is marshalled consistently.
+func (s *Server) emit(typ string, data any) {
+	s.seq++
+	b, _ := json.Marshal(map[string]any{"seq": s.seq, "type": typ, "data": data})
+	b = append(b, '\n')
+	for c := range s.subs {
+		select {
+		case c <- b:
+		default: // too slow: drop it; the client reconnects and re-fetches
+			delete(s.subs, c)
+			close(c)
+		}
+	}
+}
+
+func (s *Server) routes() {
+	m := http.NewServeMux()
+	static := http.FileServerFS(s.dist)
+	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		static.ServeHTTP(w, r)
+	})
+	m.HandleFunc("POST /api/session", s.session)
+	api := func(pattern string, h func(http.ResponseWriter, *http.Request) (any, *apiErr)) {
+		m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
+			s.mu.Unlock()
+			if !ok {
+				fail(w, apiErr{http.StatusUnauthorized, "unauthorized", "missing or invalid token"})
+				return
+			}
+			v, e := h(w, r)
+			if e != nil {
+				fail(w, *e)
+				return
+			}
+			if v != nil {
+				writeJSON(w, http.StatusOK, v)
+			}
+		})
+	}
+	api("GET /api/prs/{o}/{r}/{n}", s.view)
+	api("GET /api/prs/{o}/{r}/{n}/events", s.events)
+	api("POST /api/prs/{o}/{r}/{n}/threads", s.createThread)
+	api("POST /api/threads/{id}/ask", s.ask)
+	api("POST /api/threads/{id}/stop", s.stop)
+	api("POST /api/permissions/{id}", s.decide)
+	api("POST /api/proposals/{id}/{action}", s.proposalAction)
+	api("POST /api/prs/{o}/{r}/{n}/drafts", s.createDraft)
+	api("PATCH /api/drafts/{id}", s.patchDraft)
+	api("DELETE /api/drafts/{id}", s.deleteDraft)
+	api("POST /api/prs/{o}/{r}/{n}/submit", s.submit)
+	s.mux = m
+}
+
+func decode(r *http.Request, v any) *apiErr {
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil {
+		return &apiErr{http.StatusBadRequest, "bad_request", "invalid JSON: " + err.Error()}
+	}
+	return nil
+}
+
+func (s *Server) pr(r *http.Request) (string, *PRInfo, *apiErr) {
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil {
+		return "", nil, &apiErr{http.StatusBadRequest, "bad_request", "bad PR number"}
+	}
+	k := prKey(r.PathValue("o"), r.PathValue("r"), n)
+	p, ok := s.prs[k]
+	if !ok {
+		return "", nil, &apiErr{http.StatusNotFound, "not_found", "no such pull request"}
+	}
+	return k, p, nil
+}
+
+// ---------------------------------------------------------------- handlers
+
+func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key string `json:"key"`
+	}
+	if e := decode(r, &req); e != nil {
+		fail(w, *e)
+		return
+	}
+	s.mu.Lock()
+	ok := s.keys[req.Key]
+	delete(s.keys, req.Key)
+	var tok string
+	if ok {
+		b := make([]byte, 24)
+		_, _ = rand.Read(b)
+		tok = hex.EncodeToString(b)
+		s.tokens[tok] = true
+	}
+	s.mu.Unlock()
+	if !ok {
+		fail(w, apiErr{http.StatusUnauthorized, "bad_key", "unknown or used key"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
+}
+
+func (s *Server) view(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, p, e := s.pr(r)
+	if e != nil {
+		return nil, e
+	}
+	s.views++
+	v := PRView{PR: *p, Files: s.files, Agent: s.agent, Workspace: s.workspace, Seq: s.seq,
+		Threads: []*Thread{}, Proposals: []*Proposal{}, Drafts: []*Draft{}, Permissions: []*Permission{}}
+	for _, id := range s.threadOrder {
+		if t := s.threads[id]; t.pr == k {
+			v.Threads = append(v.Threads, t)
+		}
+	}
+	for _, id := range s.propOrder {
+		if p := s.props[id]; p.pr == k {
+			v.Proposals = append(v.Proposals, p)
+		}
+	}
+	ids := make([]int64, 0, len(s.drafts))
+	for id := range s.drafts {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if d := s.drafts[id]; d.pr == k {
+			v.Drafts = append(v.Drafts, d)
+		}
+	}
+	for _, p := range s.perms {
+		if p.pr == k {
+			v.Permissions = append(v.Permissions, p)
+		}
+	}
+	// Marshal under the lock: the answer goroutines mutate these objects.
+	b, _ := json.Marshal(v)
+	return json.RawMessage(b), nil
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	s.mu.Lock()
+	_, _, e := s.pr(r)
+	if e != nil {
+		s.mu.Unlock()
+		return nil, e
+	}
+	c := make(chan []byte, 1024)
+	s.subs[c] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.subs[c] {
+			delete(s.subs, c)
+			close(c)
+		}
+		s.mu.Unlock()
+	}()
+	fl, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if fl != nil {
+		fl.Flush()
+	}
+	ping := time.NewTicker(s.opt.Ping)
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return nil, nil
+		case <-ping.C:
+			_, _ = w.Write([]byte("{\"type\":\"ping\"}\n"))
+		case b, ok := <-c:
+			if !ok {
+				return nil, nil
+			}
+			_, _ = w.Write(b)
+		}
+		if fl != nil {
+			fl.Flush()
+		}
+	}
+}
+
+func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Anchor   *Anchor `json:"anchor"`
+		Question string  `json:"question"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	if strings.TrimSpace(req.Question) == "" {
+		return nil, &apiErr{http.StatusBadRequest, "bad_request", "empty question"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, _, e := s.pr(r)
+	if e != nil {
+		return nil, e
+	}
+	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: req.Anchor, pr: k}
+	if req.Anchor != nil {
+		th.Kind = "lines"
+	}
+	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
+	th.Messages = []*Message{q}
+	s.threads[th.ID] = th
+	s.threadOrder = append(s.threadOrder, th.ID)
+	s.emit("thread.upserted", th)
+	s.start(th, q, true)
+	b, _ := json.Marshal(th)
+	return json.RawMessage(b), nil
+}
+
+func (s *Server) ask(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Question string `json:"question"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	th, ok := s.threads[r.PathValue("id")]
+	if !ok {
+		return nil, &apiErr{http.StatusNotFound, "not_found", "no such thread"}
+	}
+	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
+	th.Messages = append(th.Messages, q)
+	s.emit("message.upserted", q)
+	s.start(th, q, false)
+	b, _ := json.Marshal(q)
+	return json.RawMessage(b), nil
+}
+
+func (s *Server) stop(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.cancels[r.PathValue("id")]; c != nil {
+		c()
+	}
+	return map[string]any{}, nil
+}
+
+func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Decision string `json:"decision"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	if req.Decision != "allow" && req.Decision != "deny" {
+		return nil, &apiErr{http.StatusBadRequest, "bad_request", "decision must be allow or deny"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.perms[r.PathValue("id")]
+	if !ok {
+		return nil, &apiErr{http.StatusNotFound, "not_found", "no such permission"}
+	}
+	if p.State == "pending" {
+		p.State = map[string]string{"allow": "allowed", "deny": "denied"}[req.Decision]
+		s.emit("permission.upserted", p)
+		p.decided <- req.Decision
+	}
+	b, _ := json.Marshal(p)
+	return json.RawMessage(b), nil
+}
+
+func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Body *string `json:"body"`
+	}
+	if r.ContentLength != 0 {
+		if e := decode(r, &req); e != nil {
+			return nil, e
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.props[r.PathValue("id")]
+	if !ok {
+		return nil, &apiErr{http.StatusNotFound, "not_found", "no such proposal"}
+	}
+	conflict := &apiErr{http.StatusConflict, "conflict", "the proposal is " + p.State}
+	switch r.PathValue("action") {
+	case "accept":
+		if p.State != "proposed" {
+			return nil, conflict
+		}
+		body := p.Body
+		if req.Body != nil && strings.TrimSpace(*req.Body) != "" {
+			body = *req.Body
+		}
+		d := s.newDraft(p.pr, p.Anchor, p.Severity, body, "agent")
+		d.original = p.Body
+		d.Unedited = body == p.Body
+		p.State = "accepted"
+		p.DraftID = &d.ID
+		s.emit("draft.upserted", d)
+		s.emit("proposal.upserted", p)
+		b, _ := json.Marshal(d)
+		return json.RawMessage(b), nil
+	case "dismiss":
+		if p.State != "proposed" {
+			return nil, conflict
+		}
+		p.State = "dismissed"
+	case "undo":
+		switch p.State {
+		case "accepted":
+			if p.DraftID != nil {
+				delete(s.drafts, *p.DraftID)
+				s.emit("draft.deleted", map[string]int64{"id": *p.DraftID})
+			}
+			p.DraftID = nil
+		case "dismissed":
+		default:
+			return nil, conflict
+		}
+		p.State = "proposed"
+	default:
+		return nil, &apiErr{http.StatusNotFound, "not_found", "unknown action"}
+	}
+	s.emit("proposal.upserted", p)
+	b, _ := json.Marshal(p)
+	return json.RawMessage(b), nil
+}
+
+var severities = map[string]bool{"blocker": true, "major": true, "minor": true, "nit": true}
+
+func (s *Server) createDraft(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Anchor   Anchor `json:"anchor"`
+		Body     string `json:"body"`
+		Severity string `json:"severity"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	if strings.TrimSpace(req.Body) == "" || !severities[req.Severity] || req.Anchor.Path == "" {
+		return nil, &apiErr{http.StatusBadRequest, "bad_request", "anchor, body and severity are required"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, _, e := s.pr(r)
+	if e != nil {
+		return nil, e
+	}
+	d := s.newDraft(k, req.Anchor, req.Severity, req.Body, "you")
+	s.emit("draft.upserted", d)
+	b, _ := json.Marshal(d)
+	return json.RawMessage(b), nil
+}
+
+func (s *Server) draft(r *http.Request) (*Draft, *apiErr) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	d, ok := s.drafts[id]
+	if err != nil || !ok {
+		return nil, &apiErr{http.StatusNotFound, "not_found", "no such draft"}
+	}
+	return d, nil
+}
+
+func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Body     *string `json:"body"`
+		Severity *string `json:"severity"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.draft(r)
+	if e != nil {
+		return nil, e
+	}
+	if req.Severity != nil {
+		if !severities[*req.Severity] {
+			return nil, &apiErr{http.StatusBadRequest, "bad_request", "bad severity"}
+		}
+		d.Severity = *req.Severity
+	}
+	if req.Body != nil {
+		d.Body = *req.Body
+		d.Unedited = d.Source == "agent" && strings.TrimSpace(d.Body) == strings.TrimSpace(d.original)
+	}
+	s.emit("draft.upserted", d)
+	b, _ := json.Marshal(d)
+	return json.RawMessage(b), nil
+}
+
+func (s *Server) deleteDraft(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, e := s.draft(r)
+	if e != nil {
+		return nil, e
+	}
+	delete(s.drafts, d.ID)
+	s.emit("draft.deleted", map[string]int64{"id": d.ID})
+	for _, p := range s.props {
+		if p.DraftID != nil && *p.DraftID == d.ID {
+			p.DraftID = nil
+			p.State = "proposed"
+			s.emit("proposal.upserted", p)
+		}
+	}
+	return map[string]any{}, nil
+}
+
+func (s *Server) inDiff(a Anchor) bool {
+	for _, f := range s.files {
+		if f.Path != a.Path {
+			continue
+		}
+		for _, h := range f.Hunks {
+			for _, l := range h.Lines {
+				if (a.Side == "LEFT" && l.K != "add" && l.O == a.Line) || (a.Side != "LEFT" && l.K != "del" && l.N == a.Line) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) submit(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req SubmitRequest
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, p, e := s.pr(r)
+	if e != nil {
+		return nil, e
+	}
+	switch req.Event {
+	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
+	default:
+		return nil, &apiErr{http.StatusBadRequest, "bad_request", "event must be COMMENT, APPROVE or REQUEST_CHANGES"}
+	}
+	if p.IsOwn && req.Event != "COMMENT" {
+		return nil, &apiErr{http.StatusUnprocessableEntity, "own_pr", "GitHub doesn't allow approving or requesting changes on your own PR"}
+	}
+	if strings.Contains(req.Body, "simulate:head_moved") {
+		return nil, &apiErr{http.StatusConflict, "head_moved", "the PR has new commits since these drafts were written"}
+	}
+	if strings.Contains(req.Body, "simulate:github") {
+		return nil, &apiErr{http.StatusBadGateway, "github", "GitHub returned 502 Bad Gateway"}
+	}
+	var ds []*Draft
+	for _, raw := range req.DraftIDs {
+		id, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64)
+		d, ok := s.drafts[id]
+		if err != nil || !ok || d.pr != k {
+			return nil, &apiErr{http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown draft %v", raw)}
+		}
+		ds = append(ds, d)
+	}
+	s.submits = append(s.submits, req)
+	inline, notes := 0, 0
+	for _, d := range ds {
+		if s.inDiff(d.Anchor) && !d.Outdated {
+			inline++
+		} else {
+			notes++
+		}
+		delete(s.drafts, d.ID)
+		s.emit("draft.deleted", map[string]int64{"id": d.ID})
+		for _, pp := range s.props {
+			if pp.DraftID != nil && *pp.DraftID == d.ID {
+				pp.State = "posted"
+				pp.DraftID = nil
+				s.emit("proposal.upserted", pp)
+			}
+		}
+	}
+	return map[string]any{"url": fmt.Sprintf("%s#pullrequestreview-%d", p.URL, 1000+len(s.submits)), "inline": inline, "bodyNotes": notes}, nil
+}
+
+// ---------------------------------------------------------------- the scripted agent
+
+func (s *Server) start(th *Thread, q *Message, first bool) {
+	// Questions asked while the agent is busy queue behind it; Stop cancels
+	// everything queued on the thread, and the next question starts afresh.
+	ctx := s.ctxs[th.ID]
+	if ctx == nil || ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.Background())
+		s.ctxs[th.ID] = ctx
+		s.cancels[th.ID] = cancel
+	}
+	go s.answer(ctx, th, q, first)
+}
+
+func (s *Server) sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool) {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+
+	s.mu.Lock()
+	if ctx.Err() != nil {
+		q.Status = "stopped"
+		s.emit("message.upserted", q)
+		s.mu.Unlock()
+		return
+	}
+	q.Status = "done"
+	s.emit("message.upserted", q)
+	m := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "agent", Status: "streaming", Tools: []Tool{}}
+	th.Messages = append(th.Messages, m)
+	s.emit("message.upserted", m)
+	s.agent.State = "busy"
+	s.emit("agent.state", s.agent)
+	s.mu.Unlock()
+
+	finish := func(status string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for i := range m.Tools {
+			if m.Tools[i].Status == "running" {
+				m.Tools[i].Status = "error"
+			}
+		}
+		for _, p := range s.perms {
+			if p.MessageID == m.ID && p.State == "pending" {
+				p.State = "denied"
+				s.emit("permission.upserted", p)
+			}
+		}
+		m.Status = status
+		if status == "done" {
+			m.CostUSD = 0.04
+		}
+		s.emit("message.upserted", m)
+		s.agent.State = "idle"
+		s.emit("agent.state", s.agent)
+	}
+
+	tool := func(name, summary string) int {
+		s.mu.Lock()
+		m.Tools = append(m.Tools, Tool{ID: s.id("x"), Name: name, Summary: summary, Status: "running"})
+		i := len(m.Tools) - 1
+		s.emit("message.upserted", m)
+		s.mu.Unlock()
+		return i
+	}
+	toolDone := func(i int, status string) {
+		s.mu.Lock()
+		m.Tools[i].Status = status
+		s.emit("message.upserted", m)
+		s.mu.Unlock()
+	}
+	stream := func(text string) bool {
+		for len(text) > 0 {
+			n := min(len(text), 14)
+			for n < len(text) && text[n]&0xC0 == 0x80 { // keep UTF-8 sequences whole
+				n++
+			}
+			chunk := text[:n]
+			text = text[n:]
+			if !s.sleep(ctx, s.opt.Chunk) {
+				return false
+			}
+			s.mu.Lock()
+			m.Text += chunk
+			s.emit("message.delta", map[string]string{"messageId": m.ID, "text": chunk})
+			s.mu.Unlock()
+		}
+		return true
+	}
+
+	path := ""
+	if th.Anchor != nil {
+		path = th.Anchor.Path
+	}
+	if !s.sleep(ctx, s.opt.Step) {
+		finish("stopped")
+		return
+	}
+	switch {
+	case th.Kind == "pr":
+		i := tool("Bash", "git diff --stat origin/main...HEAD")
+		if !s.sleep(ctx, s.opt.Step) {
+			finish("stopped")
+			return
+		}
+		toolDone(i, "done")
+		if !stream(prAnswer) {
+			finish("stopped")
+			return
+		}
+	case !first:
+		i := tool("Read", path)
+		if !s.sleep(ctx, s.opt.Step) {
+			finish("stopped")
+			return
+		}
+		toolDone(i, "done")
+		if !stream(followupAnswer) {
+			finish("stopped")
+			return
+		}
+	default:
+		for _, t := range [][2]string{{"Grep", "\\.Do\\(  →  2 callers"}, {"Read", path}} {
+			i := tool(t[0], t[1])
+			if !s.sleep(ctx, s.opt.Step) {
+				finish("stopped")
+				return
+			}
+			toolDone(i, "done")
+		}
+		i := tool("Bash", "go test ./internal/fetch/ -run Retry -v")
+		s.mu.Lock()
+		p := &Permission{ID: s.id("perm"), ThreadID: th.ID, MessageID: m.ID, Tool: "Bash", Summary: "go test ./internal/fetch/ -run Retry -v",
+			Reason: "Running tests executes code from this PR. It isn't on the read-only list.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
+		s.perms[p.ID] = p
+		s.emit("permission.upserted", p)
+		s.mu.Unlock()
+		var decision string
+		select {
+		case decision = <-p.decided:
+		case <-ctx.Done():
+			finish("stopped")
+			return
+		}
+		if decision == "allow" {
+			if !s.sleep(ctx, s.opt.Step) {
+				finish("stopped")
+				return
+			}
+			toolDone(i, "done")
+		} else {
+			toolDone(i, "error")
+		}
+		if !stream(linesAnswer) {
+			finish("stopped")
+			return
+		}
+		a := *th.Anchor
+		end := Anchor{Path: a.Path, Side: a.Side, Line: a.Line}
+		for _, pp := range []*Proposal{
+			{Severity: "blocker", Anchor: a, Body: "`req` is reused across attempts, so its body is consumed on the first try. Recreate it per attempt with `req.GetBody()` (and fail fast if it's nil), or only retry idempotent methods.", Evidence: "`cmd/sync/main.go:23` POSTs a JSON body through this client."},
+			{Severity: "major", Anchor: end, Body: "`429 Too Many Requests` is treated as success and `Retry-After` is ignored. Retry 429 too, honouring `Retry-After` capped at `MaxDelay`.", Evidence: "`resp.StatusCode < 500` returns early for every 4xx."},
+		} {
+			if !s.sleep(ctx, s.opt.Step/2) {
+				finish("stopped")
+				return
+			}
+			s.mu.Lock()
+			pp.ID, pp.ThreadID, pp.State, pp.pr = s.id("p"), th.ID, "proposed", th.pr
+			s.props[pp.ID] = pp
+			s.propOrder = append(s.propOrder, pp.ID)
+			s.emit("proposal.upserted", pp)
+			s.mu.Unlock()
+		}
+	}
+	finish("done")
+}

@@ -15,7 +15,7 @@ GOVULNCHECK_VERSION := $(call ci_version,GOVULNCHECK_VERSION)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help fmt fmt-check tidy-check vet test race lint live e2e snapshot hooks check
+.PHONY: help fmt fmt-check tidy-check vet test race lint live web devserver e2e snapshot hooks check
 
 help: ## Show this help
 	@echo "Usage: make <target>"
@@ -35,8 +35,9 @@ fmt-check: ## Fail if any Go file is not gofmt-formatted
 tidy-check: ## Fail if go.mod/go.sum are not tidy
 	@$(GO) mod tidy -diff || { echo "go.mod/go.sum are not tidy: run 'go mod tidy'."; exit 1; }
 
-vet: ## Run go vet
+vet: ## Run go vet (also the devserver and e2e build tags)
 	$(GO) vet ./...
+	$(GO) vet -tags devserver,e2e ./...
 
 test: ## Run the unit tests
 	$(GO) test ./...
@@ -55,8 +56,14 @@ lint: vet ## go vet + staticcheck, gosec and govulncheck (versions pinned in ci.
 live: ## Run the live tests (real GitHub and agent CLIs; needs logins)
 	$(GO) test -tags live -count=1 ./...
 
-e2e: ## Browser end-to-end tests (not yet: they arrive with the web UI)
-	@echo "No end-to-end tests yet: they arrive with the web UI (see PLAN.md)."
+web: ## Rebuild the web UI into web/dist (esbuild via Go; no Node.js needed)
+	$(GO) generate ./web/...
+
+devserver: web ## Serve the web UI with a fake API on 127.0.0.1:8484
+	$(GO) run -tags devserver ./web/devserver/cmd -dist web/dist
+
+e2e: web ## Browser end-to-end tests (needs Chrome; set LGTME_CHROME if it isn't on PATH)
+	$(GO) test -tags e2e -count=1 ./web/e2e/
 
 snapshot: ## Local GoReleaser build into dist/, signed with a throwaway key
 	@command -v $(GORELEASER) >/dev/null 2>&1 || { \
