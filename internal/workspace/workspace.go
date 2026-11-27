@@ -14,12 +14,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/akshaysangma/lgtme/internal/gitenv"
 	"github.com/akshaysangma/lgtme/internal/paths"
 )
 
@@ -69,20 +71,19 @@ func (w *Workspace) repoLock(key string) *sync.Mutex {
 }
 
 // gitEnv authenticates https://github.com/ via an extra header passed in the
-// environment (not argv, so it doesn't show in ps) and makes git
-// non-interactive.
+// environment (not argv, so it doesn't show in ps), makes git
+// non-interactive and adds gitenv.Hardening. The bare cache is therefore
+// always named with --git-dir.
 func (w *Workspace) gitEnv() []string {
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1", "GIT_ASKPASS=", "SSH_ASKPASS=")
+	cfg := gitenv.Hardening
 	if w.Token != nil {
 		if tok := w.Token(); tok != "" {
 			basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + tok))
-			env = append(env,
-				"GIT_CONFIG_COUNT=1",
-				"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-				"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+basic)
+			cfg = append(slices.Clone(cfg), "http.https://github.com/.extraheader", "AUTHORIZATION: basic "+basic)
 		}
 	}
-	return env
+	return gitenv.With(env, cfg...)
 }
 
 func (w *Workspace) git(ctx context.Context, args ...string) (string, error) {
@@ -153,6 +154,13 @@ func (w *Workspace) Prepare(ctx context.Context, pr PR) (*Checkout, error) {
 			return nil, err
 		}
 	}
+	// Check out the PR's symlinks as small files holding the link target:
+	// a link could point anywhere, and the policy checks paths lexically.
+	if v, _ := w.git(ctx, "--git-dir="+cache, "config", "--get", "core.symlinks"); v != "false" {
+		if _, err := w.git(ctx, "--git-dir="+cache, "config", "core.symlinks", "false"); err != nil {
+			return nil, err
+		}
+	}
 	n := strconv.Itoa(pr.Number)
 	head := "refs/lgtme/pr/" + n + "/head"
 	base := "refs/lgtme/pr/" + n + "/base"
@@ -196,11 +204,42 @@ func (w *Workspace) Prepare(ctx context.Context, pr PR) (*Checkout, error) {
 			}
 		}
 	}
+	if err := w.replaceSymlinks(ctx, wt); err != nil {
+		return nil, err
+	}
 	mb, err := w.git(ctx, "-C", wt, "merge-base", "HEAD", base)
 	if err != nil {
 		return nil, err
 	}
 	return &Checkout{Dir: wt, HeadSHA: pr.HeadSHA, MergeBase: mb}, nil
+}
+
+// replaceSymlinks rewrites tracked symlinks left in wt by a checkout made
+// before core.symlinks was turned off.
+func (w *Workspace) replaceSymlinks(ctx context.Context, wt string) error {
+	out, err := w.git(ctx, "-C", wt, "ls-files", "--stage", "-z")
+	if err != nil {
+		return err
+	}
+	var links []string
+	for _, rec := range strings.Split(out, "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t")
+		if !ok || !strings.HasPrefix(meta, "120000 ") {
+			continue
+		}
+		p := filepath.Join(wt, filepath.FromSlash(name))
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(p); err != nil {
+				return err
+			}
+			links = append(links, name)
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	_, err = w.git(ctx, append([]string{"--literal-pathspecs", "-C", wt, "checkout", "--"}, links...)...)
+	return err
 }
 
 // Home is the agent's working folder for a PR.
@@ -210,11 +249,11 @@ type Home struct {
 	Reason string // why the clean folder was used, for the UI
 }
 
-var remoteRe = regexp.MustCompile(`github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?(?:\s|$)`)
+var remoteRe = regexp.MustCompile(`(?:^|\s|@|//)github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?(?:\s|$)`)
 
 // ResolveHome picks the agent working folder: the launch folder when it's a
-// clone of the PR's repository on its default branch, otherwise LGTMe's clean
-// folder containing only LGTMe's instructions.
+// trusted clone of the PR's repository (see isTrustedClone), otherwise LGTMe's
+// clean folder containing only LGTMe's instructions.
 func (w *Workspace) ResolveHome(ctx context.Context, owner, repo, defaultBranch, launchDir, instructions string) (*Home, error) {
 	reason := ""
 	if launchDir != "" {
@@ -236,29 +275,68 @@ func (w *Workspace) ResolveHome(ctx context.Context, owner, repo, defaultBranch,
 	return &Home{Dir: dir, Source: "clean", Reason: reason}, nil
 }
 
+// agentConfig are pathspecs for the files that configure agents (instructions,
+// settings, hooks, MCP servers, skills).
+var agentConfig = []string{
+	":(glob)**/CLAUDE.md", ":(glob)**/AGENTS.md", ":(glob)**/GEMINI.md",
+	":(glob)**/.claude/**", ".mcp.json", "opencode.json", "opencode.jsonc", ".opencode", ".gemini",
+}
+
+// isTrustedClone reports whether dir is a clone of owner/repo whose agent
+// configuration can be trusted: on the default branch, tracking the
+// repository's remote, with agent configuration identical to that remote's
+// default branch and no local changes to it. When dir is a clone of the
+// repository but isn't trusted, the reason says why.
 func (w *Workspace) isTrustedClone(ctx context.Context, dir, owner, repo, defaultBranch string) (bool, string) {
 	top, err := w.git(ctx, "-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return false, ""
 	}
 	remotes, err := w.git(ctx, "-C", top, "remote", "-v")
-	if err != nil {
+	if err != nil || !matchesRepo(remotes, owner, repo) {
 		return false, ""
 	}
-	match := false
-	for _, m := range remoteRe.FindAllStringSubmatch(remotes, -1) {
-		if strings.EqualFold(m[1], owner) && strings.EqualFold(m[2], repo) {
-			match = true
-		}
-	}
-	if !match {
-		return false, ""
+	untrusted := func(format string, a ...any) (bool, string) {
+		return false, fmt.Sprintf("your clone at %s ", top) + fmt.Sprintf(format, a...) + ", so its agent configuration isn't trusted"
 	}
 	branch, _ := w.git(ctx, "-C", top, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if branch != defaultBranch {
-		return false, fmt.Sprintf("your clone at %s is on %q, not %q, so its agent configuration isn't trusted", top, branch, defaultBranch)
+		return untrusted("is on %q, not %q", branch, defaultBranch)
+	}
+	remote, _ := w.git(ctx, "-C", top, "config", "--get", "branch."+branch+".remote")
+	if remote == "" {
+		remote = "origin"
+	}
+	url := ""
+	if refSafe.MatchString(remote) && !strings.HasPrefix(remote, "-") {
+		url, _ = w.git(ctx, "-C", top, "config", "--get", "remote."+remote+".url")
+	}
+	if !matchesRepo(url, owner, repo) {
+		return untrusted("tracks %q, which isn't github.com/%s/%s", remote, owner, repo)
+	}
+	upstream := "refs/remotes/" + remote + "/" + defaultBranch
+	if _, err := w.git(ctx, "-C", top, "rev-parse", "--verify", "--quiet", upstream+"^{commit}"); err != nil {
+		return untrusted("has no %s/%s to compare with", remote, defaultBranch)
+	}
+	if _, err := w.git(ctx, append([]string{"-C", top, "diff", "--quiet", "--no-ext-diff", "--no-textconv", upstream, "HEAD", "--"}, agentConfig...)...); err != nil {
+		return untrusted("has agent configuration that differs from %s/%s", remote, defaultBranch)
+	}
+	changed, err := w.git(ctx, append([]string{"-C", top, "status", "--porcelain", "--untracked-files=all", "--"}, agentConfig...)...)
+	if err != nil || changed != "" {
+		return untrusted("has uncommitted changes to agent configuration")
 	}
 	return true, ""
+}
+
+// matchesRepo reports whether remotes (git remote -v output or a URL) names
+// github.com/owner/repo.
+func matchesRepo(remotes, owner, repo string) bool {
+	for _, m := range remoteRe.FindAllStringSubmatch(remotes, -1) {
+		if strings.EqualFold(m[1], owner) && strings.EqualFold(m[2], repo) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeIfChanged(path, content string) error {

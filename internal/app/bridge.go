@@ -17,6 +17,7 @@ import (
 
 	"github.com/akshaysangma/lgtme/internal/bridge"
 	"github.com/akshaysangma/lgtme/internal/diff"
+	"github.com/akshaysangma/lgtme/internal/gitenv"
 	"github.com/akshaysangma/lgtme/internal/policy"
 	"github.com/akshaysangma/lgtme/internal/store"
 )
@@ -243,6 +244,7 @@ func (h bridgeHandler) PRDiff(ctx context.Context, session string, args bridge.P
 		gitArgs = append(gitArgs, "--", p)
 	}
 	cmd := exec.CommandContext(ctx, "git", gitArgs...) // #nosec G204 -- fixed binary; path validated as local
+	cmd.Env = gitenv.With(os.Environ(), gitenv.Hardening...)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git diff failed: %v", err)
