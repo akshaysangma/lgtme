@@ -118,18 +118,27 @@ type Request struct {
     Worktree string         // absolute path of the PR worktree (read-only inspection allowed)
     Home     string         // agent working folder (reads allowed, writes ask)
 }
-type Verdict struct { Decision Decision; Reason string; Summary string } // Summary: one line for the UI
+type Verdict struct {
+    Decision Decision; Reason string
+    Summary  string // one line for the UI
+    Detail   string // full command / path + content preview / URL / query / input JSON, for approval
+    RunsCode bool   // shell command that isn't read-only: may run code from the PR
+}
 func Evaluate(r Request) Verdict
 ```
-Rules: `mcp__lgtme__*` allow · Read/Grep/Glob/LS allow when paths resolve inside Worktree or
+Rules: `mcp__lgtme__propose_comment|pr_diff|pr_file` allow, `mcp__lgtme__approve` deny (it's only
+the permission prompt tool) · Read/Grep/Glob/LS allow when paths resolve inside Worktree or
 Home, else ask · Bash: parse with `mvdan.cc/sh/v3/syntax`; **allow** only when every simple
 command is on the read-only list (git `show|diff|log|blame|status|ls-files|rev-parse|merge-base|cat-file|grep`,
 `cat`, `head`, `tail`, `wc`, `nl`, `grep`, `rg`, `ls`, `find` without `-exec/-execdir/-ok/-delete/-fprint*`,
-`sed -n` without `w`/`e`), `cd` targets and absolute path arguments are inside Worktree/Home, and there
+`sed -n` without `w`/`e`), `cd` targets and absolute path arguments are inside Worktree/Home, git
+runs in exactly the Worktree or Home root (a PR subfolder can be a bare repo), and there
 are no redirections to files (`2>&1`, `>/dev/null` allowed), command/process substitution,
 background jobs, subshell assignments or env-var prefixes · anything unparsable → ask ·
 Edit/Write/MultiEdit/NotebookEdit → ask (deny if the path is outside Worktree/Home) ·
-WebFetch/WebSearch/other MCP tools → ask.
+WebFetch/WebSearch/other MCP tools → ask. Paths are checked lexically; that is safe because the
+workspace checks PRs out with `core.symlinks=false` (links become files holding the target), and
+every git LGTMe or the agent runs gets `safe.bareRepository=explicit` (`internal/gitenv`).
 
 ## HTTP API (helper A consumes, I implement)
 

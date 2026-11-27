@@ -21,13 +21,17 @@ func (s *scope) bash() Verdict {
 	v, present := s.req.Input["command"]
 	cmd, ok := v.(string)
 	if !present || !ok || strings.TrimSpace(cmd) == "" {
-		return Verdict{Ask, "the command is missing", "Run a shell command"}
+		return verdict(Ask, "the command is missing", "Run a shell command")
 	}
 	sum := oneLine("Run: " + cmd)
 	if err := s.checkShell(cmd); err != nil {
-		return Verdict{Ask, err.Error(), sum}
+		v := verdict(Ask, err.Error(), sum)
+		lax := *s
+		lax.anyPath = true
+		v.RunsCode = lax.checkShell(cmd) != nil
+		return v
 	}
-	return Verdict{Allow, reasonReadOnly, sum}
+	return verdict(Allow, reasonReadOnly, sum)
 }
 
 // maxCommand bounds the size of commands that are analysed at all.
@@ -480,7 +484,7 @@ func (a *analyzer) cd(args []string, in dirs) (ok, anyEnd dirs, err error) {
 	var to dirs
 	for _, d := range in {
 		p := resolve(d, target)
-		if !a.scope.inside(p) {
+		if !a.scope.shellInside(p) {
 			return nil, nil, askf("cd outside the allowed folders: %s", p)
 		}
 		if !slices.Contains(to, p) {

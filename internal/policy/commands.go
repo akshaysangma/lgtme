@@ -120,7 +120,7 @@ func (c *cmdCheck) path(p string) error {
 		if abs == "" {
 			return askf("uses a relative path with no working folder: %s", p)
 		}
-		if !c.scope.inside(abs) {
+		if !c.scope.shellInside(abs) {
 			return askf("uses a path outside the allowed folders: %s", abs)
 		}
 	}
@@ -147,9 +147,11 @@ func set(names ...string) map[string]bool {
 	return m
 }
 
+// Options whose value is optional in some grep (BSD grep's -C and --context)
+// are left out, so with them every argument is checked as a path.
 var grepSpec = grepLike{
 	noValue: "rRniIlLcvwxsqHhoabEFGPUzZTyu",
-	value:   "ABCDdm",
+	value:   "ABDdm",
 	pattern: "ef",
 	longNoValue: set("--recursive", "--dereference-recursive", "--line-number", "--ignore-case",
 		"--no-ignore-case", "--files-with-matches", "--files-without-match", "--count",
@@ -157,7 +159,7 @@ var grepSpec = grepLike{
 		"--with-filename", "--no-filename", "--only-matching", "--text", "--byte-offset",
 		"--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--null",
 		"--null-data", "--initial-tab", "--binary", "--color", "--colour", "--line-buffered"),
-	longValue: set("--after-context", "--before-context", "--context", "--max-count",
+	longValue: set("--after-context", "--before-context", "--max-count",
 		"--devices", "--directories", "--binary-files", "--label", "--group-separator"),
 	longPattern: set("--regexp", "--file"),
 }
@@ -173,7 +175,7 @@ var rgSpec = grepLike{
 		"--multiline", "--follow", "--text", "--json", "--vimgrep", "--column", "--no-messages",
 		"--stats", "--unrestricted", "--null", "--pcre2", "--trim", "--quiet", "--no-config"),
 	longValue: set("--glob", "--iglob", "--type", "--type-not", "--max-count", "--max-depth",
-		"--context", "--after-context", "--before-context", "--max-columns", "--threads", "--sort",
+		"--after-context", "--before-context", "--max-columns", "--threads", "--sort",
 		"--sortr", "--color", "--colors", "--encoding", "--replace", "--max-filesize",
 		"--context-separator"),
 	longPattern: set("--regexp", "--file"),
@@ -354,8 +356,8 @@ var gitDangerous = []string{"--output", "--ext-diff", "--textconv", "--open-file
 // gitRealOptions are real options that happen to be prefixes of dangerous ones.
 var gitRealOptions = set("--text")
 
-// git allows read-only subcommands with -C and --no-pager as the only global
-// options.
+// git allows read-only subcommands run in the worktree or working folder
+// root, with -C and --no-pager as the only global options.
 func (c *cmdCheck) git(args []string) error {
 	gitDirs := c.dirs
 	i := 0
@@ -371,7 +373,7 @@ func (c *cmdCheck) git(args []string) error {
 			var next dirs
 			for _, d := range gitDirs {
 				p := resolve(d, args[i])
-				if !c.scope.inside(p) {
+				if !c.scope.shellInside(p) {
 					return askf("git -C outside the allowed folders: %s", p)
 				}
 				if !slices.Contains(next, p) {
@@ -387,6 +389,14 @@ func (c *cmdCheck) git(args []string) error {
 	}
 	if i >= len(args) {
 		return askError("git has no subcommand")
+	}
+	// A folder in the PR can look like a repository of its own, whose
+	// config runs commands. Git finds the repository from the directory
+	// it runs in, so only the two roots are safe.
+	for _, d := range gitDirs {
+		if !c.scope.isRoot(d) {
+			return askf("git runs in %s, not the worktree or working folder itself, and could use a repository inside the PR", d)
+		}
 	}
 	sub := args[i]
 	if !gitReadOnly[sub] {

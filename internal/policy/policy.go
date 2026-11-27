@@ -3,14 +3,19 @@
 // else asks the user, and writes outside those folders are denied.
 //
 // Evaluate is pure: paths are handled lexically (cleaned and joined, never
-// looked up on disk), so symlinks are not followed.
+// looked up on disk), so symlinks are not followed. That is safe because the
+// PR's symlinks never reach the disk: the workspace checks PRs out with
+// core.symlinks=false, which writes each link as a small file holding its
+// target. Symlinks in the agent's folder are the user's own.
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Decision is what happens to a tool call.
@@ -43,6 +48,17 @@ type Verdict struct {
 	Decision Decision
 	Reason   string
 	Summary  string
+	// Detail is what the user should see before approving: the whole
+	// command, the path and (the start of) the content written, the URL or
+	// query, or the tool's input as JSON.
+	Detail string
+	// RunsCode is set for shell commands that aren't read-only, which may
+	// run code from the PR (tests, builds, scripts).
+	RunsCode bool
+}
+
+func verdict(d Decision, reason, summary string) Verdict {
+	return Verdict{Decision: d, Reason: reason, Summary: summary}
 }
 
 const (
@@ -50,6 +66,7 @@ const (
 	reasonReadInside   = "reads inside the allowed folders"
 	reasonWritesAsk    = "writes need your approval"
 	reasonOwnTool      = "LGTMe's own tool"
+	reasonApproveTool  = "LGTMe's permission check is only for the agent itself"
 	reasonOtherMCP     = "tools from other MCP servers need your approval"
 	reasonNetwork      = "network access needs your approval"
 	reasonSubAgent     = "sub-agents need your approval"
@@ -61,6 +78,12 @@ const (
 
 // Evaluate decides what to do with a tool call.
 func Evaluate(r Request) Verdict {
+	v := evaluate(r)
+	v.Detail = detail(r)
+	return v
+}
+
+func evaluate(r Request) Verdict {
 	s := newScope(r)
 	switch r.Tool {
 	case "Bash":
@@ -70,24 +93,31 @@ func Evaluate(r Request) Verdict {
 	case "Edit", "Write", "MultiEdit", "NotebookEdit":
 		return s.write()
 	case "WebFetch":
-		return Verdict{Ask, reasonNetwork, "Fetch " + oneLine(str(r.Input, "url"))}
+		return verdict(Ask, reasonNetwork, "Fetch "+oneLine(str(r.Input, "url")))
 	case "WebSearch":
-		return Verdict{Ask, reasonNetwork, "Search the web: " + oneLine(str(r.Input, "query"))}
+		return verdict(Ask, reasonNetwork, "Search the web: "+oneLine(str(r.Input, "query")))
 	case "Task", "Agent":
 		sum := "Start a sub-agent"
 		if d := str(r.Input, "description"); d != "" {
 			sum += ": " + oneLine(d)
 		}
-		return Verdict{Ask, reasonSubAgent, sum}
+		return verdict(Ask, reasonSubAgent, sum)
 	}
 	if server, tool, ok := mcpName(r.Tool); ok {
 		sum := oneLine(fmt.Sprintf("Use %s tool %s", server, tool))
 		if server == "lgtme" {
-			return Verdict{Allow, reasonOwnTool, sum}
+			switch tool {
+			case "propose_comment", "pr_diff", "pr_file":
+				return verdict(Allow, reasonOwnTool, sum)
+			case "approve":
+				// Called directly, it would show the user a fake prompt.
+				return verdict(Deny, reasonApproveTool, sum)
+			}
+			return verdict(Ask, reasonUnknownTool, sum)
 		}
-		return Verdict{Ask, reasonOtherMCP, sum}
+		return verdict(Ask, reasonOtherMCP, sum)
 	}
-	return Verdict{Ask, reasonUnknownTool, oneLine("Use " + r.Tool)}
+	return verdict(Ask, reasonUnknownTool, oneLine("Use "+r.Tool))
 }
 
 // mcpName splits mcp__<server>__<tool>.
@@ -108,6 +138,9 @@ type scope struct {
 	req      Request
 	worktree string // cleaned, or "" if unusable
 	home     string // cleaned, or "" if unusable
+	// anyPath makes shell path checks pass, to tell commands that are
+	// read-only but reach outside the folders from ones that run code.
+	anyPath bool
 }
 
 func newScope(r Request) *scope {
@@ -125,6 +158,17 @@ func cleanRoot(p string) string {
 // inside reports whether the cleaned absolute path p is within an allowed folder.
 func (s *scope) inside(p string) bool {
 	return within(s.worktree, p) || within(s.home, p)
+}
+
+// shellInside is inside for paths in shell commands, which anyPath relaxes.
+func (s *scope) shellInside(p string) bool {
+	return s.anyPath || s.inside(p)
+}
+
+// isRoot reports whether the cleaned absolute path p is the worktree or the
+// agent's folder itself.
+func (s *scope) isRoot(p string) bool {
+	return p != "" && (p == s.worktree || p == s.home)
 }
 
 // within reports whether p equals root or lies below it, comparing whole path
@@ -190,17 +234,17 @@ func (s *scope) read() Verdict {
 		}
 		p, ok := v.(string)
 		if !ok {
-			return Verdict{Ask, reasonBadPathInput, s.readSummary("")}
+			return verdict(Ask, reasonBadPathInput, s.readSummary(""))
 		}
 		if p == "" {
 			continue
 		}
 		if strings.HasPrefix(p, "~") {
-			return Verdict{Ask, reasonTilde, s.readSummary(p)}
+			return verdict(Ask, reasonTilde, s.readSummary(p))
 		}
 		abs := resolve(s.home, p)
 		if abs == "" {
-			return Verdict{Ask, reasonMissingPath, s.readSummary(p)}
+			return verdict(Ask, reasonMissingPath, s.readSummary(p))
 		}
 		paths = append(paths, abs)
 		if k == "path" {
@@ -216,15 +260,15 @@ func (s *scope) read() Verdict {
 		if v, present := in["pattern"]; present && v != nil {
 			pat, ok := v.(string)
 			if !ok {
-				return Verdict{Ask, reasonBadPathInput, s.readSummary("")}
+				return verdict(Ask, reasonBadPathInput, s.readSummary(""))
 			}
 			if strings.HasPrefix(pat, "~") {
-				return Verdict{Ask, reasonTilde, s.readSummary(shown)}
+				return verdict(Ask, reasonTilde, s.readSummary(shown))
 			}
 			if pat != "" {
 				abs := resolve(base, pat)
 				if abs == "" {
-					return Verdict{Ask, reasonMissingPath, s.readSummary(pat)}
+					return verdict(Ask, reasonMissingPath, s.readSummary(pat))
 				}
 				paths = append(paths, abs)
 			}
@@ -233,17 +277,17 @@ func (s *scope) read() Verdict {
 	if len(paths) == 0 {
 		// No path means the working folder.
 		if s.home == "" {
-			return Verdict{Ask, reasonMissingPath, s.readSummary("")}
+			return verdict(Ask, reasonMissingPath, s.readSummary(""))
 		}
 		paths = append(paths, s.home)
 	}
 	sum := s.readSummary(shown)
 	for _, p := range paths {
 		if !s.inside(p) {
-			return Verdict{Ask, "reads outside the allowed folders: " + p, sum}
+			return verdict(Ask, "reads outside the allowed folders: "+p, sum)
 		}
 	}
-	return Verdict{Allow, reasonReadInside, sum}
+	return verdict(Allow, reasonReadInside, sum)
 }
 
 func (s *scope) readSummary(shown string) string {
@@ -286,21 +330,21 @@ func (s *scope) write() Verdict {
 	v, present := s.req.Input[key]
 	p, ok := v.(string)
 	if !present || !ok || p == "" {
-		return Verdict{Ask, reasonMissingPath, strings.TrimSpace(verb) + " a file"}
+		return verdict(Ask, reasonMissingPath, strings.TrimSpace(verb)+" a file")
 	}
 	if strings.HasPrefix(p, "~") {
 		// The agent may expand ~ to your home folder, which is outside.
-		return Verdict{Deny, "writes outside the allowed folders are blocked: " + p, oneLine(verb + p)}
+		return verdict(Deny, "writes outside the allowed folders are blocked: "+p, oneLine(verb+p))
 	}
 	abs := resolve(s.home, p)
 	if abs == "" {
-		return Verdict{Ask, reasonMissingPath, oneLine(verb + p)}
+		return verdict(Ask, reasonMissingPath, oneLine(verb+p))
 	}
 	sum := oneLine(verb + s.display(abs))
 	if !s.inside(abs) {
-		return Verdict{Deny, "writes outside the allowed folders are blocked: " + abs, sum}
+		return verdict(Deny, "writes outside the allowed folders are blocked: "+abs, sum)
 	}
-	return Verdict{Ask, reasonWritesAsk, sum}
+	return verdict(Ask, reasonWritesAsk, sum)
 }
 
 // str returns in[key] if it is a string.
@@ -318,4 +362,74 @@ func oneLine(s string) string {
 		s = string(r[:maxSummary-1]) + "…"
 	}
 	return s
+}
+
+const (
+	maxPreview = 2000    // runes of written content in a Detail
+	maxJSON    = 8 << 10 // bytes of tool input in a Detail
+)
+
+// detail renders a tool call in full for the approval prompt.
+func detail(r Request) string {
+	in := r.Input
+	switch r.Tool {
+	case "Bash":
+		return str(in, "command")
+	case "WebFetch":
+		return str(in, "url")
+	case "WebSearch":
+		return str(in, "query")
+	case "Write":
+		return str(in, "file_path") + "\n\n" + preview(str(in, "content"))
+	case "Edit":
+		return str(in, "file_path") + "\n\n" + preview(replacement(in))
+	case "MultiEdit":
+		var b strings.Builder
+		edits, _ := in["edits"].([]any)
+		for i, e := range edits {
+			m, _ := e.(map[string]any)
+			if i > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(replacement(m))
+		}
+		return str(in, "file_path") + "\n\n" + preview(b.String())
+	case "NotebookEdit":
+		head := str(in, "notebook_path")
+		if c := str(in, "cell_id"); c != "" {
+			head += " (cell " + c + ")"
+		}
+		if m := str(in, "edit_mode"); m != "" {
+			head += " [" + m + "]"
+		}
+		return head + "\n\n" + preview(str(in, "new_source"))
+	}
+	if len(in) == 0 {
+		return ""
+	}
+	b, err := json.MarshalIndent(in, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("%v", in)
+	}
+	if len(b) > maxJSON {
+		cut := maxJSON
+		for cut > 0 && !utf8.RuneStart(b[cut]) {
+			cut--
+		}
+		return string(b[:cut]) + fmt.Sprintf("\n… (%d more bytes)", len(b)-cut)
+	}
+	return string(b)
+}
+
+func replacement(in map[string]any) string {
+	return "Replace:\n" + str(in, "old_string") + "\n\nWith:\n" + str(in, "new_string")
+}
+
+// preview returns the start of s, saying how much was left out.
+func preview(s string) string {
+	if utf8.RuneCountInString(s) <= maxPreview {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:maxPreview]) + fmt.Sprintf("\n… (%d more characters)", len(r)-maxPreview)
 }
