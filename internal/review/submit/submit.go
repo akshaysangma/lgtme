@@ -2,6 +2,32 @@
 // viewer's pending review, so that an interrupted submit can resume without
 // duplicating comments. The GitHub behaviour it relies on is recorded in
 // docs/spikes/github-review.md.
+//
+// Reconcile rules. Every draft LGTMe posts ends with a hidden marker
+// `<!-- lgtme:draft:<id> -->`: in its thread's first comment, or in the
+// review body when GitHub couldn't place it on the diff. Before writing
+// anything, Submit reads all of the viewer's reviews and review threads on
+// the PR (every page) and:
+//
+//   - A draft whose marker and text are in one of the viewer's submitted
+//     reviews is already posted (a submit whose response was lost): it isn't
+//     posted again and its item has AlreadyPosted set. The text has to match
+//     too because draft IDs can be reused once a posted draft is deleted. If
+//     every draft is already posted, Submit writes nothing and returns the
+//     most recent of those reviews.
+//   - The viewer's pending review is reused. A thread in it that carries a
+//     requested draft's marker is kept: its body is updated if the draft was
+//     edited, and it's deleted and posted again if its anchor or commit no
+//     longer match. Threads for drafts that aren't requested (deselected,
+//     deleted, already posted elsewhere) or that repeat a draft are deleted.
+//   - Comments in the pending review without a marker were written on
+//     github.com. Submit stops with *ForeignPendingError before writing
+//     anything, unless Request.IncludeForeign is set; then they're published
+//     with the review.
+//
+// Every write is a single mutation that is never retried; a failed or lost
+// write is reconciled by the next call. Calls for the same PR are serialised
+// within the process.
 package submit
 
 import (
@@ -11,6 +37,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/akshaysangma/lgtme/internal/diff"
 	"github.com/akshaysangma/lgtme/internal/github"
@@ -31,19 +59,27 @@ type Request struct {
 	Drafts       []Draft
 	ExpectedHead string // head SHA the drafts were made against
 	OwnPR        bool
+	// IncludeForeign publishes the comments in the viewer's pending review
+	// that weren't written in LGTMe. Without it Submit returns
+	// *ForeignPendingError when there are any.
+	IncludeForeign bool
 }
 
 // ItemResult is the outcome of one draft. Inline is false when GitHub
 // couldn't place it on the diff and it went into the review body instead.
-// Error is set on an inline thread that needs attention (it was anchored to
-// a different commit than the expected head).
+// AlreadyPosted means it was found in a review that is already submitted
+// and wasn't posted again. Error is set on an inline thread GitHub anchored
+// to a different commit than the expected head.
 type ItemResult struct {
-	DraftID  int64
-	ThreadID string
-	Inline   bool
-	Error    string
+	DraftID       int64
+	ThreadID      string
+	Inline        bool
+	AlreadyPosted bool
+	Error         string
 }
 
+// Result describes the submitted review. BodyNotes counts the items that are
+// in a review body rather than inline.
 type Result struct {
 	ReviewID, URL, State string
 	Items                []ItemResult
@@ -66,6 +102,27 @@ var (
 	ErrOwnPRVerdict = errors.New("GitHub doesn't allow approving or requesting changes on your own PR")
 )
 
+// ForeignComment is a comment in the viewer's pending review that wasn't
+// written in LGTMe. Line is 0 for a file-level comment; Body is shortened.
+type ForeignComment struct {
+	Path string
+	Line int
+	Body string
+}
+
+// ForeignPendingError reports that the viewer's pending review holds
+// comments not written in LGTMe, which submitting would publish. Count is
+// the total; Comments lists the first few.
+type ForeignPendingError struct {
+	ReviewURL string
+	Count     int
+	Comments  []ForeignComment
+}
+
+func (e *ForeignPendingError) Error() string {
+	return fmt.Sprintf("your pending review on GitHub has %d comment(s) not written in LGTMe; submitting would publish them", e.Count)
+}
+
 // NotesHeading introduces the drafts that couldn't be placed on the diff in
 // the review body.
 const NotesHeading = "### Comments that couldn't be placed on the diff"
@@ -77,13 +134,35 @@ const (
     reviews(states: [PENDING], first: 10) { nodes { id url viewerDidAuthor } }
   } }
 }`
+	reviewsQuery = `query LgtmeReviews($o: String!, $r: String!, $n: Int!, $after: String) {
+  repository(owner: $o, name: $r) { pullRequest(number: $n) {
+    reviews(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id url state body viewerDidAuthor }
+    }
+  } }
+}`
 	threadsQuery = `query LgtmeReviewThreads($o: String!, $r: String!, $n: Int!, $after: String) {
   repository(owner: $o, name: $r) { pullRequest(number: $n) {
     reviewThreads(first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { id comments(first: 1) { nodes { body commit { oid } pullRequestReview { id } } } }
+      nodes {
+        id path line startLine diffSide startDiffSide subjectType
+        comments(first: 1) { nodes { id body viewerDidAuthor commit { oid } pullRequestReview { id } } }
+      }
     }
   } }
+}`
+	pendingCommentsQuery = `query LgtmePendingComments($id: ID!, $after: String) {
+  node(id: $id) { ... on PullRequestReview {
+    comments(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id body path line }
+    }
+  } }
+}`
+	reviewStateQuery = `query LgtmeReviewState($id: ID!) {
+  node(id: $id) { ... on PullRequestReview { id url state } }
 }`
 	addReviewMutation = `mutation LgtmeAddReview($in: AddPullRequestReviewInput!) {
   addPullRequestReview(input: $in) { pullRequestReview { id url state } }
@@ -91,33 +170,78 @@ const (
 	addThreadMutation = `mutation LgtmeAddThread($in: AddPullRequestReviewThreadInput!) {
   addPullRequestReviewThread(input: $in) { thread { id comments(first: 1) { nodes { id commit { oid } } } } }
 }`
+	updateCommentMutation = `mutation LgtmeUpdateComment($in: UpdatePullRequestReviewCommentInput!) {
+  updatePullRequestReviewComment(input: $in) { pullRequestReviewComment { id } }
+}`
+	deleteCommentMutation = `mutation LgtmeDeleteComment($in: DeletePullRequestReviewCommentInput!) {
+  deletePullRequestReviewComment(input: $in) { pullRequestReview { id } }
+}`
 	submitMutation = `mutation LgtmeSubmitReview($in: SubmitPullRequestReviewInput!) {
   submitPullRequestReview(input: $in) { pullRequestReview { id url state } }
 }`
 )
 
-// maxThreadPages bounds the reconcile scan (100 threads per page).
-const maxThreadPages = 50
+// maxPages bounds each reconcile scan (100 nodes per page). A PR with more
+// is refused rather than reconciled from a partial view.
+const maxPages = 50
+
+// maxForeignListed bounds ForeignPendingError.Comments.
+const maxForeignListed = 20
 
 func marker(id int64) string { return fmt.Sprintf("<!-- lgtme:draft:%d -->", id) }
 
 var markerRE = regexp.MustCompile(`<!-- lgtme:draft:(\d+) -->`)
+
+// draftID returns the draft of a comment body: its last marker, the one
+// LGTMe appended.
+func draftID(body string) (int64, bool) {
+	m := markerRE.FindAllStringSubmatch(body, -1)
+	if len(m) == 0 {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(m[len(m)-1][1], 10, 64)
+	return id, err == nil
+}
+
+func threadBody(d Draft) string {
+	return strings.TrimRight(d.Body, " \t\r\n") + "\n\n" + marker(d.ID)
+}
+
+// normalize makes bodies comparable whatever GitHub did to line endings and
+// outer whitespace.
+func normalize(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
+
+var prLocks sync.Map // PR → chan struct{} of capacity 1
+
+func lockPR(ctx context.Context, ref github.PRRef) (func(), error) {
+	v, _ := prLocks.LoadOrStore(ref.String(), make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // Submit posts req.Drafts as one review and submits it:
 //
 //  1. Re-read the PR head; if it isn't ExpectedHead (or a draft was written
 //     on another commit), return ErrHeadMoved.
 //  2. On the viewer's own PR only COMMENT is allowed (ErrOwnPRVerdict).
-//  3. Reuse the viewer's pending review, skipping drafts whose marker is
-//     already in one of its threads, or create one.
-//  4. Add each remaining draft as a thread. A draft GitHub can't anchor
-//     (thread null, no error) goes into the review body. The journal is
-//     told after the review is known and after every draft.
-//  5. Submit the review with the body and notes.
+//  3. Reconcile with what is already on GitHub (see the package comment).
+//     If every draft is already in a submitted review, return it.
+//  4. Reuse the viewer's pending review, or create one. Delete its stale
+//     threads, update edited ones, and add each remaining draft as a
+//     thread. A draft GitHub can't anchor (thread null, no error) goes into
+//     the review body. The journal is told after the review is known and
+//     after every draft.
+//  5. If GitHub anchored a new thread on another commit, the head moved
+//     while posting: return ErrHeadMoved and leave the review pending.
+//  6. Submit the review with the body and notes.
 //
-// Every write is a single, never-retried mutation. When a write fails, the
-// error is returned with the partial result; calling Submit again reuses the
-// pending review and continues without duplicating threads.
+// When a write fails, the error is returned with the partial result;
+// calling Submit again continues without duplicating anything.
 func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error) {
 	switch req.Event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
@@ -137,99 +261,101 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 		}
 		seen[d.ID] = true
 	}
-
-	// 1. Head check.
-	st, err := readPR(ctx, gh, req.PR)
+	unlock, err := lockPR(ctx, req.PR)
 	if err != nil {
 		return nil, err
 	}
-	if st.head != req.ExpectedHead {
-		return nil, fmt.Errorf("%w (head is %.7s, drafts were written on %.7s)", ErrHeadMoved, st.head, req.ExpectedHead)
-	}
-	for _, d := range req.Drafts {
-		if d.CommitSHA != "" && d.CommitSHA != req.ExpectedHead {
-			return nil, fmt.Errorf("%w (draft %d was written on %.7s, head is %.7s)", ErrHeadMoved, d.ID, d.CommitSHA, st.head)
-		}
-	}
-	if req.PRNodeID != "" && req.PRNodeID != st.id {
-		return nil, fmt.Errorf("submit: PR node id %s doesn't match %s (%s)", req.PRNodeID, req.PR, st.id)
-	}
+	defer unlock()
 
-	// 2. Own-PR verdict.
-	if (req.OwnPR || st.viewerDidAuthor) && req.Event != "COMMENT" {
-		return nil, ErrOwnPRVerdict
-	}
-
-	// 3. Find or create the pending review.
-	res := &Result{}
-	posted := map[int64]existingThread{}
-	if st.pending == nil {
-		rev, err := addReview(ctx, gh, st.id, st.head)
-		if err != nil {
-			// Only one pending review per PR: if one appeared meanwhile, adopt it.
-			again, rerr := readPR(ctx, gh, req.PR)
-			if rerr != nil || again.pending == nil {
-				return nil, fmt.Errorf("creating the pending review: %w", err)
-			}
-			st.pending = again.pending
-		} else {
-			res.ReviewID, res.URL = rev.ID, rev.URL
-		}
-	}
-	if st.pending != nil {
-		res.ReviewID, res.URL = st.pending.ID, st.pending.URL
-		if posted, err = reconcile(ctx, gh, req.PR, res.ReviewID); err != nil {
+	// 1–4: read, reconcile, then find or create the pending review. If
+	// creating it fails because one appeared meanwhile (only one pending
+	// review per PR), read again and adopt it.
+	var (
+		s         *snapshot
+		p         plan
+		res       = &Result{}
+		createErr error
+	)
+	for {
+		if s, err = read(ctx, gh, req); err != nil {
 			return nil, err
 		}
+		p = makePlan(s, req)
+		if len(req.Drafts) > 0 && len(p.posted) == len(req.Drafts) {
+			return alreadySubmitted(s, p, req, j)
+		}
+		if s.pending != nil {
+			break
+		}
+		if createErr != nil {
+			return nil, createErr
+		}
+		rev, err := addReview(ctx, gh, s.prID, s.head)
+		if err == nil {
+			s.pending = &rev
+			break
+		}
+		createErr = fmt.Errorf("creating the pending review: %w", err)
 	}
+	if len(s.foreign) > 0 && !req.IncludeForeign {
+		n := min(len(s.foreign), maxForeignListed)
+		return nil, &ForeignPendingError{ReviewURL: s.pending.URL, Count: len(s.foreign), Comments: s.foreign[:n:n]}
+	}
+	res.ReviewID, res.URL = s.pending.ID, s.pending.URL
 	if err := j.ReviewStarted(res.ReviewID); err != nil {
 		return res, fmt.Errorf("journal: %w", err)
 	}
 
-	// 4. One thread per draft.
+	for _, th := range p.remove {
+		if err := deleteComment(ctx, gh, th.commentID); err != nil {
+			return res, fmt.Errorf("removing a stale comment from the pending review: %w", err)
+		}
+	}
+
 	var notes []string
+	headMoved := false
 	for _, d := range req.Drafts {
 		var item ItemResult
-		if th, ok := posted[d.ID]; ok {
-			item = ItemResult{DraftID: d.ID, ThreadID: th.id, Inline: true, Error: commitMismatch(th.commit, st.head)}
+		if at, ok := p.posted[d.ID]; ok {
+			item = ItemResult{DraftID: d.ID, ThreadID: at.threadID, Inline: at.threadID != "", AlreadyPosted: true}
+		} else if th, ok := p.keep[d.ID]; ok {
+			if body := threadBody(d); normalize(th.body) != normalize(body) {
+				if err := updateComment(ctx, gh, th.commentID, body); err != nil {
+					return res, fmt.Errorf("updating draft %d: %w", d.ID, err)
+				}
+			}
+			item = ItemResult{DraftID: d.ID, ThreadID: th.id, Inline: true}
 		} else {
-			item, err = addThread(ctx, gh, res.ReviewID, d, st.head)
+			item, err = addThread(ctx, gh, res.ReviewID, d, s.head)
 			if err != nil {
 				return res, fmt.Errorf("posting draft %d: %w", d.ID, err)
 			}
+			if !item.Inline {
+				notes = append(notes, note(d))
+			}
 		}
-		if !item.Inline {
-			notes = append(notes, note(d))
-		}
+		headMoved = headMoved || item.Error != ""
 		res.Items = append(res.Items, item)
 		if err := j.ItemDone(item); err != nil {
 			return res, fmt.Errorf("journal: %w", err)
 		}
 	}
-	res.BodyNotes = len(notes)
+	res.BodyNotes = countNotes(res.Items)
+	if headMoved {
+		return res, fmt.Errorf("%w while posting; the review was left pending", ErrHeadMoved)
+	}
 
-	// 5. Submit.
-	var out struct {
-		SubmitPullRequestReview *struct {
-			PullRequestReview struct {
-				ID    string `json:"id"`
-				URL   string `json:"url"`
-				State string `json:"state"`
-			} `json:"pullRequestReview"`
-		} `json:"submitPullRequestReview"`
-	}
-	err = gh.Mutate(ctx, submitMutation, map[string]any{"in": map[string]any{
-		"pullRequestReviewId": res.ReviewID,
-		"event":               req.Event,
-		"body":                reviewBody(req.Body, notes),
-	}}, &out)
+	// 6. Submit.
+	rev, err := submitReview(ctx, gh, res.ReviewID, req.Event, reviewBody(req.Body, notes))
 	if err != nil {
-		return res, fmt.Errorf("submitting the review: %w", err)
+		// The submit may have been applied with the response lost: if the
+		// review is no longer pending, it went through.
+		got, rerr := readReview(ctx, gh, res.ReviewID)
+		if rerr != nil || got.State == "" || got.State == "PENDING" {
+			return res, fmt.Errorf("submitting the review: %w", err)
+		}
+		rev = got
 	}
-	if out.SubmitPullRequestReview == nil {
-		return res, errors.New("submitting the review: GitHub returned no review")
-	}
-	rev := out.SubmitPullRequestReview.PullRequestReview
 	res.State = rev.State
 	if rev.URL != "" {
 		res.URL = rev.URL
@@ -237,18 +363,96 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 	return res, nil
 }
 
-type pendingReview struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
+// alreadySubmitted is the result when every draft is in a submitted review.
+func alreadySubmitted(s *snapshot, p plan, req Request, j Journal) (*Result, error) {
+	rev := s.submitted[p.latest]
+	res := &Result{ReviewID: rev.ID, URL: rev.URL, State: rev.State}
+	if err := j.ReviewStarted(rev.ID); err != nil {
+		return res, fmt.Errorf("journal: %w", err)
+	}
+	for _, d := range req.Drafts {
+		at := p.posted[d.ID]
+		item := ItemResult{DraftID: d.ID, ThreadID: at.threadID, Inline: at.threadID != "", AlreadyPosted: true}
+		res.Items = append(res.Items, item)
+		if err := j.ItemDone(item); err != nil {
+			return res, fmt.Errorf("journal: %w", err)
+		}
+	}
+	res.BodyNotes = countNotes(res.Items)
+	return res, nil
 }
 
-type prState struct {
-	id, head        string
-	viewerDidAuthor bool
-	pending         *pendingReview
+func countNotes(items []ItemResult) int {
+	n := 0
+	for _, it := range items {
+		if !it.Inline {
+			n++
+		}
+	}
+	return n
 }
 
-func readPR(ctx context.Context, gh *github.Client, ref github.PRRef) (prState, error) {
+type review struct {
+	ID    string `json:"id"`
+	URL   string `json:"url"`
+	State string `json:"state"`
+	Body  string `json:"body"`
+}
+
+// thread is one of the viewer's review threads, described by its first
+// comment.
+type thread struct {
+	id, commentID, reviewID, body, commit string
+	path, side, startSide                 string
+	line, startLine                       int
+	fileLevel                             bool
+}
+
+// snapshot is what reconcile works from.
+type snapshot struct {
+	prID, head string
+	pending    *review
+	submitted  []review // the viewer's submitted reviews, oldest first
+	threads    []thread // threads the viewer started, in any review
+	foreign    []ForeignComment
+}
+
+// read loads the PR, checks it against req (head, node id, own-PR verdict)
+// and then reads everything reconcile needs.
+func read(ctx context.Context, gh *github.Client, req Request) (*snapshot, error) {
+	s, viewerDidAuthor, err := readPR(ctx, gh, req.PR)
+	if err != nil {
+		return nil, err
+	}
+	if s.head != req.ExpectedHead {
+		return nil, fmt.Errorf("%w (head is %.7s, drafts were written on %.7s)", ErrHeadMoved, s.head, req.ExpectedHead)
+	}
+	for _, d := range req.Drafts {
+		if d.CommitSHA != "" && d.CommitSHA != req.ExpectedHead {
+			return nil, fmt.Errorf("%w (draft %d was written on %.7s, head is %.7s)", ErrHeadMoved, d.ID, d.CommitSHA, s.head)
+		}
+	}
+	if req.PRNodeID != "" && req.PRNodeID != s.prID {
+		return nil, fmt.Errorf("submit: PR node id %s doesn't match %s (%s)", req.PRNodeID, req.PR, s.prID)
+	}
+	if (req.OwnPR || viewerDidAuthor) && req.Event != "COMMENT" {
+		return nil, ErrOwnPRVerdict
+	}
+	if err := readReviews(ctx, gh, req.PR, s); err != nil {
+		return nil, fmt.Errorf("reading your reviews on %s: %w", req.PR, err)
+	}
+	if err := readThreads(ctx, gh, req.PR, s); err != nil {
+		return nil, fmt.Errorf("reading the review threads on %s: %w", req.PR, err)
+	}
+	if s.pending != nil {
+		if err := readForeign(ctx, gh, s); err != nil {
+			return nil, fmt.Errorf("reading your pending review: %w", err)
+		}
+	}
+	return s, nil
+}
+
+func readPR(ctx context.Context, gh *github.Client, ref github.PRRef) (*snapshot, bool, error) {
 	var out struct {
 		Repository *struct {
 			PullRequest *struct {
@@ -257,7 +461,7 @@ func readPR(ctx context.Context, gh *github.Client, ref github.PRRef) (prState, 
 				ViewerDidAuthor bool   `json:"viewerDidAuthor"`
 				Reviews         struct {
 					Nodes []struct {
-						pendingReview
+						review
 						ViewerDidAuthor bool `json:"viewerDidAuthor"`
 					} `json:"nodes"`
 				} `json:"reviews"`
@@ -265,63 +469,98 @@ func readPR(ctx context.Context, gh *github.Client, ref github.PRRef) (prState, 
 		} `json:"repository"`
 	}
 	if err := gh.GraphQL(ctx, prQuery, map[string]any{"o": ref.Owner, "r": ref.Repo, "n": ref.Number}, &out); err != nil {
-		return prState{}, fmt.Errorf("reading %s: %w", ref, err)
+		return nil, false, fmt.Errorf("reading %s: %w", ref, err)
 	}
 	if out.Repository == nil || out.Repository.PullRequest == nil {
-		return prState{}, fmt.Errorf("%s not found", ref)
+		return nil, false, fmt.Errorf("%s not found", ref)
 	}
 	pr := out.Repository.PullRequest
-	st := prState{id: pr.ID, head: pr.HeadRefOid, viewerDidAuthor: pr.ViewerDidAuthor}
+	s := &snapshot{prID: pr.ID, head: pr.HeadRefOid}
 	for _, r := range pr.Reviews.Nodes {
 		if r.ViewerDidAuthor {
-			st.pending = &pendingReview{ID: r.ID, URL: r.URL}
+			s.pending = &review{ID: r.ID, URL: r.URL, State: "PENDING"}
 			break
 		}
 	}
-	return st, nil
+	return s, pr.ViewerDidAuthor, nil
 }
 
-func addReview(ctx context.Context, gh *github.Client, prID, head string) (pendingReview, error) {
-	var out struct {
-		AddPullRequestReview *struct {
-			PullRequestReview pendingReview `json:"pullRequestReview"`
-		} `json:"addPullRequestReview"`
-	}
-	err := gh.Mutate(ctx, addReviewMutation, map[string]any{"in": map[string]any{
-		"pullRequestId": prID,
-		"commitOID":     head,
-	}}, &out)
-	if err != nil {
-		return pendingReview{}, err
-	}
-	if out.AddPullRequestReview == nil || out.AddPullRequestReview.PullRequestReview.ID == "" {
-		return pendingReview{}, errors.New("GitHub returned no review")
-	}
-	return out.AddPullRequestReview.PullRequestReview, nil
+type pageInfo struct {
+	HasNextPage bool   `json:"hasNextPage"`
+	EndCursor   string `json:"endCursor"`
 }
 
-type existingThread struct{ id, commit string }
+var errTooManyPages = fmt.Errorf("more than %d pages; too many to reconcile safely", maxPages)
 
-// reconcile maps the draft markers found in the pending review's threads to
-// those threads.
-func reconcile(ctx context.Context, gh *github.Client, ref github.PRRef, reviewID string) (map[int64]existingThread, error) {
-	found := map[int64]existingThread{}
+// paginate calls page with the cursor until it reports no next page.
+func paginate(page func(after any) (pageInfo, error)) error {
 	var after any
-	for range maxThreadPages {
+	for range maxPages {
+		pi, err := page(after)
+		if err != nil {
+			return err
+		}
+		if !pi.HasNextPage {
+			return nil
+		}
+		after = pi.EndCursor
+	}
+	return errTooManyPages
+}
+
+func readReviews(ctx context.Context, gh *github.Client, ref github.PRRef, s *snapshot) error {
+	return paginate(func(after any) (pageInfo, error) {
+		var out struct {
+			Repository *struct {
+				PullRequest *struct {
+					Reviews struct {
+						PageInfo pageInfo `json:"pageInfo"`
+						Nodes    []struct {
+							review
+							ViewerDidAuthor bool `json:"viewerDidAuthor"`
+						} `json:"nodes"`
+					} `json:"reviews"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		}
+		vars := map[string]any{"o": ref.Owner, "r": ref.Repo, "n": ref.Number, "after": after}
+		if err := gh.GraphQL(ctx, reviewsQuery, vars, &out); err != nil {
+			return pageInfo{}, err
+		}
+		if out.Repository == nil || out.Repository.PullRequest == nil {
+			return pageInfo{}, fmt.Errorf("%s not found", ref)
+		}
+		rs := out.Repository.PullRequest.Reviews
+		for _, r := range rs.Nodes {
+			if r.ViewerDidAuthor && r.State != "PENDING" {
+				s.submitted = append(s.submitted, r.review)
+			}
+		}
+		return rs.PageInfo, nil
+	})
+}
+
+func readThreads(ctx context.Context, gh *github.Client, ref github.PRRef, s *snapshot) error {
+	return paginate(func(after any) (pageInfo, error) {
 		var out struct {
 			Repository *struct {
 				PullRequest *struct {
 					ReviewThreads struct {
-						PageInfo struct {
-							HasNextPage bool   `json:"hasNextPage"`
-							EndCursor   string `json:"endCursor"`
-						} `json:"pageInfo"`
-						Nodes []struct {
-							ID       string `json:"id"`
-							Comments struct {
+						PageInfo pageInfo `json:"pageInfo"`
+						Nodes    []struct {
+							ID            string `json:"id"`
+							Path          string `json:"path"`
+							Line          *int   `json:"line"`
+							StartLine     *int   `json:"startLine"`
+							DiffSide      string `json:"diffSide"`
+							StartDiffSide string `json:"startDiffSide"`
+							SubjectType   string `json:"subjectType"`
+							Comments      struct {
 								Nodes []struct {
-									Body   string `json:"body"`
-									Commit *struct {
+									ID              string `json:"id"`
+									Body            string `json:"body"`
+									ViewerDidAuthor bool   `json:"viewerDidAuthor"`
+									Commit          *struct {
 										Oid string `json:"oid"`
 									} `json:"commit"`
 									PullRequestReview *struct {
@@ -336,36 +575,269 @@ func reconcile(ctx context.Context, gh *github.Client, ref github.PRRef, reviewI
 		}
 		vars := map[string]any{"o": ref.Owner, "r": ref.Repo, "n": ref.Number, "after": after}
 		if err := gh.GraphQL(ctx, threadsQuery, vars, &out); err != nil {
-			return nil, fmt.Errorf("reading the pending review's threads: %w", err)
+			return pageInfo{}, err
 		}
 		if out.Repository == nil || out.Repository.PullRequest == nil {
-			return nil, fmt.Errorf("%s not found", ref)
+			return pageInfo{}, fmt.Errorf("%s not found", ref)
 		}
 		rt := out.Repository.PullRequest.ReviewThreads
-		for _, th := range rt.Nodes {
-			if len(th.Comments.Nodes) == 0 {
+		for _, n := range rt.Nodes {
+			if len(n.Comments.Nodes) == 0 {
 				continue
 			}
-			c := th.Comments.Nodes[0]
-			if c.PullRequestReview == nil || c.PullRequestReview.ID != reviewID {
+			c := n.Comments.Nodes[0]
+			if !c.ViewerDidAuthor || c.PullRequestReview == nil {
 				continue
 			}
-			commit := ""
+			th := thread{
+				id: n.ID, commentID: c.ID, reviewID: c.PullRequestReview.ID, body: c.Body,
+				path: n.Path, side: n.DiffSide, startSide: n.StartDiffSide, fileLevel: n.SubjectType == "FILE",
+			}
 			if c.Commit != nil {
-				commit = c.Commit.Oid
+				th.commit = c.Commit.Oid
 			}
-			for _, m := range markerRE.FindAllStringSubmatch(c.Body, -1) {
-				if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-					found[id] = existingThread{id: th.ID, commit: commit}
-				}
+			if n.Line != nil {
+				th.line = *n.Line
 			}
+			if n.StartLine != nil {
+				th.startLine = *n.StartLine
+			}
+			s.threads = append(s.threads, th)
 		}
-		if !rt.PageInfo.HasNextPage {
-			return found, nil
+		return rt.PageInfo, nil
+	})
+}
+
+// readForeign lists the comments of the pending review that carry no marker
+// (threads and replies started on github.com).
+func readForeign(ctx context.Context, gh *github.Client, s *snapshot) error {
+	return paginate(func(after any) (pageInfo, error) {
+		var out struct {
+			Node *struct {
+				Comments *struct {
+					PageInfo pageInfo `json:"pageInfo"`
+					Nodes    []struct {
+						Body string `json:"body"`
+						Path string `json:"path"`
+						Line *int   `json:"line"`
+					} `json:"nodes"`
+				} `json:"comments"`
+			} `json:"node"`
 		}
-		after = rt.PageInfo.EndCursor
+		if err := gh.GraphQL(ctx, pendingCommentsQuery, map[string]any{"id": s.pending.ID, "after": after}, &out); err != nil {
+			return pageInfo{}, err
+		}
+		if out.Node == nil || out.Node.Comments == nil {
+			return pageInfo{}, fmt.Errorf("review %s not found", s.pending.ID)
+		}
+		for _, c := range out.Node.Comments.Nodes {
+			if _, ok := draftID(c.Body); ok {
+				continue
+			}
+			fc := ForeignComment{Path: c.Path, Body: excerpt(c.Body)}
+			if c.Line != nil {
+				fc.Line = *c.Line
+			}
+			s.foreign = append(s.foreign, fc)
+		}
+		return out.Node.Comments.PageInfo, nil
+	})
+}
+
+func excerpt(s string) string {
+	const limit = 140
+	s = strings.Join(strings.Fields(s), " ")
+	if utf8.RuneCountInString(s) <= limit {
+		return s
 	}
-	return found, nil
+	return string([]rune(s)[:limit-1]) + "…"
+}
+
+func readReview(ctx context.Context, gh *github.Client, id string) (review, error) {
+	var out struct {
+		Node *review `json:"node"`
+	}
+	if err := gh.GraphQL(ctx, reviewStateQuery, map[string]any{"id": id}, &out); err != nil {
+		return review{}, err
+	}
+	if out.Node == nil {
+		return review{}, fmt.Errorf("review %s not found", id)
+	}
+	return *out.Node, nil
+}
+
+// postedAt locates a draft in a submitted review: its thread, or "" when it
+// is a note in the review body.
+type postedAt struct {
+	threadID string
+	review   int // index in snapshot.submitted
+}
+
+type plan struct {
+	posted map[int64]postedAt // in a submitted review
+	keep   map[int64]thread   // pending threads still matching their draft (body aside)
+	remove []thread           // pending threads to delete
+	latest int                // the most recent submitted review holding a posted draft
+}
+
+func makePlan(s *snapshot, req Request) plan {
+	p := plan{posted: map[int64]postedAt{}, keep: map[int64]thread{}, latest: -1}
+	reviewIdx := map[string]int{}
+	for i, r := range s.submitted {
+		reviewIdx[r.ID] = i
+	}
+	drafts := map[int64]Draft{}
+	for _, d := range req.Drafts {
+		drafts[d.ID] = d
+		at, ok := findPosted(s, reviewIdx, d)
+		if !ok {
+			continue
+		}
+		p.posted[d.ID] = at
+		p.latest = max(p.latest, at.review)
+	}
+	if s.pending == nil {
+		return p
+	}
+	for _, th := range s.threads {
+		if th.reviewID != s.pending.ID {
+			continue
+		}
+		id, ok := draftID(th.body)
+		if !ok {
+			continue // foreign: reported from the review's comments
+		}
+		d, wanted := drafts[id]
+		_, posted := p.posted[id]
+		_, dup := p.keep[id]
+		if !wanted || posted || dup || th.commit != s.head || !sameAnchor(th, d.Anchor) {
+			p.remove = append(p.remove, th)
+			continue
+		}
+		p.keep[id] = th
+	}
+	return p
+}
+
+func findPosted(s *snapshot, reviewIdx map[string]int, d Draft) (postedAt, bool) {
+	body := normalize(threadBody(d))
+	for _, th := range s.threads {
+		if i, ok := reviewIdx[th.reviewID]; ok && normalize(th.body) == body {
+			return postedAt{threadID: th.id, review: i}, true
+		}
+	}
+	n := normalize(note(d))
+	for i := len(s.submitted) - 1; i >= 0; i-- {
+		if strings.Contains(normalize(s.submitted[i].Body), n) {
+			return postedAt{review: i}, true
+		}
+	}
+	return postedAt{}, false
+}
+
+// sameAnchor reports whether a thread is where the draft would be posted.
+// A single-line thread may report startLine equal to line and no start side.
+func sameAnchor(th thread, a diff.Anchor) bool {
+	if th.path != a.Path || th.fileLevel != a.FileLevel {
+		return false
+	}
+	if a.FileLevel {
+		return true
+	}
+	side := func(s string) string {
+		if s == "" {
+			return string(diff.Right)
+		}
+		return s
+	}
+	start, sSide := a.Line, string(a.Side)
+	if a.StartLine != 0 {
+		start, sSide = a.StartLine, string(startSide(a))
+	}
+	thStart, thSSide := th.line, th.side
+	if th.startLine != 0 {
+		thStart = th.startLine
+	}
+	if th.startSide != "" {
+		thSSide = th.startSide
+	}
+	return th.line == a.Line && side(th.side) == side(string(a.Side)) &&
+		thStart == start && side(thSSide) == side(sSide)
+}
+
+func addReview(ctx context.Context, gh *github.Client, prID, head string) (review, error) {
+	var out struct {
+		AddPullRequestReview *struct {
+			PullRequestReview review `json:"pullRequestReview"`
+		} `json:"addPullRequestReview"`
+	}
+	err := gh.Mutate(ctx, addReviewMutation, map[string]any{"in": map[string]any{
+		"pullRequestId": prID,
+		"commitOID":     head,
+	}}, &out)
+	if err != nil {
+		return review{}, err
+	}
+	if out.AddPullRequestReview == nil || out.AddPullRequestReview.PullRequestReview.ID == "" {
+		return review{}, errors.New("GitHub returned no review")
+	}
+	return out.AddPullRequestReview.PullRequestReview, nil
+}
+
+func submitReview(ctx context.Context, gh *github.Client, reviewID, event, body string) (review, error) {
+	var out struct {
+		SubmitPullRequestReview *struct {
+			PullRequestReview review `json:"pullRequestReview"`
+		} `json:"submitPullRequestReview"`
+	}
+	err := gh.Mutate(ctx, submitMutation, map[string]any{"in": map[string]any{
+		"pullRequestReviewId": reviewID,
+		"event":               event,
+		"body":                body,
+	}}, &out)
+	if err != nil {
+		return review{}, err
+	}
+	if out.SubmitPullRequestReview == nil {
+		return review{}, errors.New("GitHub returned no review")
+	}
+	return out.SubmitPullRequestReview.PullRequestReview, nil
+}
+
+func updateComment(ctx context.Context, gh *github.Client, commentID, body string) error {
+	var out struct {
+		UpdatePullRequestReviewComment *struct {
+			PullRequestReviewComment *struct {
+				ID string `json:"id"`
+			} `json:"pullRequestReviewComment"`
+		} `json:"updatePullRequestReviewComment"`
+	}
+	err := gh.Mutate(ctx, updateCommentMutation, map[string]any{"in": map[string]any{
+		"pullRequestReviewCommentId": commentID,
+		"body":                       body,
+	}}, &out)
+	if err != nil {
+		return err
+	}
+	if out.UpdatePullRequestReviewComment == nil || out.UpdatePullRequestReviewComment.PullRequestReviewComment == nil {
+		return errors.New("GitHub returned no comment")
+	}
+	return nil
+}
+
+// deleteComment deletes a pending thread through its only LGTMe comment. A
+// comment that is already gone (NOT_FOUND) counts as deleted: deleted nodes
+// can still be listed for a few seconds.
+func deleteComment(ctx context.Context, gh *github.Client, commentID string) error {
+	var out struct {
+		DeletePullRequestReviewComment *struct{} `json:"deletePullRequestReviewComment"`
+	}
+	err := gh.Mutate(ctx, deleteCommentMutation, map[string]any{"in": map[string]any{"id": commentID}}, &out)
+	var gqlErr *github.GraphQLError
+	if errors.As(err, &gqlErr) && gqlErr.HasType("NOT_FOUND") {
+		return nil
+	}
+	return err
 }
 
 func addThread(ctx context.Context, gh *github.Client, reviewID string, d Draft, head string) (ItemResult, error) {
@@ -373,7 +845,7 @@ func addThread(ctx context.Context, gh *github.Client, reviewID string, d Draft,
 	in := map[string]any{
 		"pullRequestReviewId": reviewID,
 		"path":                a.Path,
-		"body":                strings.TrimRight(d.Body, " \t\r\n") + "\n\n" + marker(d.ID),
+		"body":                threadBody(d),
 	}
 	if a.FileLevel {
 		in["subjectType"] = "FILE"

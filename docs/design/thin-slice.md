@@ -84,29 +84,56 @@ type Request struct {
     Drafts       []Draft
     ExpectedHead string // head SHA the drafts were made against
     OwnPR        bool
+    IncludeForeign bool // publish comments in the pending review not written in LGTMe
 }
-type ItemResult struct { DraftID int64; ThreadID string; Inline bool; Error string }
-type Result struct { ReviewID, URL, State string; Items []ItemResult; BodyNotes int }
+type ItemResult struct {
+    DraftID       int64
+    ThreadID      string
+    Inline        bool   // false: in a review body (GitHub couldn't place it on the diff)
+    AlreadyPosted bool   // found in an already-submitted review; not posted again
+    Error         string // the thread was anchored on another commit than ExpectedHead
+}
+type Result struct { ReviewID, URL, State string; Items []ItemResult; BodyNotes int } // BodyNotes: items not inline
 type Journal interface {                       // persisted by the caller, so a crash can resume
     ReviewStarted(reviewID string) error
     ItemDone(r ItemResult) error
 }
 var ErrHeadMoved = errors.New("the PR has new commits since these drafts were written")
 var ErrOwnPRVerdict = errors.New("GitHub doesn't allow approving or requesting changes on your own PR")
+type ForeignComment struct { Path string; Line int; Body string } // Body shortened; Line 0 = file-level
+type ForeignPendingError struct { ReviewURL string; Count int; Comments []ForeignComment } // first 20
 func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error)
 ```
-Behaviour (from `docs/spikes/github-review.md`):
+Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are serialised in-process.
 1. Re-read the PR head; if it ≠ `ExpectedHead` → `ErrHeadMoved` (mapping comes in M5).
 2. Own PR and Event ≠ COMMENT → `ErrOwnPRVerdict`.
-3. Find the viewer's PENDING review (`reviews(states:[PENDING])`); reuse it and **reconcile**
-   (skip drafts whose `<!-- lgtme:draft:<id> -->` marker is already in one of its threads,
-   read via `pullRequest.reviewThreads`). Otherwise `addPullRequestReview{pullRequestId, commitOID}`.
+3. **Reconcile** before writing anything. Every posted draft carries `<!-- lgtme:draft:<id> -->`
+   (thread body, or its note in the review body). Read **all** of the viewer's reviews
+   (`pullRequest.reviews`, every page) and threads (`pullRequest.reviewThreads`, every page):
+   - A draft whose marker **and text** are in a submitted review (a submit whose response was
+     lost) is not posted again: its item has `AlreadyPosted`. The text must match because
+     draft IDs can be reused after a posted draft is deleted. If **every** draft is already
+     posted, return that review (URL, state) without writing anything.
+   - Reuse the viewer's PENDING review (`reviews(states:[PENDING])`). A thread carrying a
+     requested draft's marker is kept: `updatePullRequestReviewComment` if the draft's text
+     changed; deleted and re-added if its anchor or commit no longer match. Threads for drafts
+     not in the request (deselected, deleted, already posted) or duplicates are deleted with
+     `deletePullRequestReviewComment` (`NOT_FOUND` counts as deleted).
+   - Pending comments **without** a marker (threads or replies written on github.com) →
+     `*ForeignPendingError`, before any write, unless `IncludeForeign`.
+   - No pending review → `addPullRequestReview{pullRequestId, commitOID}`; if that fails because
+     one appeared meanwhile, read again and adopt it.
 4. Each remaining draft: `addPullRequestReviewThread{pullRequestReviewId, path, line, side,
    startLine?, startSide?, subjectType LINE|FILE, body + "\n\n<!-- lgtme:draft:<id> -->"}`.
    `thread == null` (no error) → not inline: add `path:Lx–Ly` + body to the review body notes.
-   Call `Journal.ItemDone` after every item.
-5. `submitPullRequestReview{pullRequestReviewId, event, body (+ notes)}`; return URL.
-All writes use `Client.Mutate` (never retried).
+   Call `Journal.ItemDone` after every item (already-posted ones too).
+5. If a new thread's `commit.oid` ≠ head (the head moved while posting) → `ErrHeadMoved` with the
+   partial result; the review stays pending and the next call reconciles it.
+6. `submitPullRequestReview{pullRequestReviewId, event, body (+ notes)}`; return URL. If it fails,
+   read the review back: not PENDING any more means it went through (lost response) → success.
+All writes use `Client.Mutate` (never retried); every failed or lost write is reconciled by the
+next call. A body-only review (no drafts) has nothing to reconcile, so a lost submit of one can be
+posted twice.
 
 ### `internal/policy` (helper B)
 ```go
