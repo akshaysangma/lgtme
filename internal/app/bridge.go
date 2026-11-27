@@ -103,9 +103,9 @@ func (h bridgeHandler) Approve(ctx context.Context, session string, args bridge.
 		Summary: v.Summary, Reason: v.Reason, State: "pending", answer: make(chan bool, 1)}
 	a.perms[p.ID] = p
 	snap := *p
-	a.permMu.Unlock()
+	// Permission.State is guarded by permMu, so prune under it too (ps.mu
+	// inside permMu; nothing takes them the other way round).
 	ps.mu.Lock()
-	// Keep pending requests and the most recent answered ones.
 	kept := ps.permList[:0]
 	for i, q := range ps.permList {
 		if q.pending() || len(ps.permList)-i <= maxPermHistory {
@@ -114,6 +114,7 @@ func (h bridgeHandler) Approve(ctx context.Context, session string, args bridge.
 	}
 	ps.permList = append(kept, p)
 	ps.mu.Unlock()
+	a.permMu.Unlock()
 	ps.hub.publish("permission.upserted", snap)
 
 	allow := false

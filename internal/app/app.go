@@ -127,6 +127,7 @@ type prState struct {
 	hub *hub
 
 	loadMu   sync.Mutex // serializes GitHub refreshes
+	submitMu sync.Mutex // one submit at a time per PR
 	mu       sync.Mutex
 	meta     *github.PR
 	files    []diff.File
@@ -142,6 +143,7 @@ type prState struct {
 
 	agentState string // idle | starting | busy | error
 	agentErr   string
+	sessMu     sync.Mutex // held while opening or closing the agent process
 	sess       agent.Session
 	sessHead   string // head the session was last told about
 
@@ -149,10 +151,13 @@ type prState struct {
 	worker   bool
 	current  *job
 	queued   []*job
+	reserved int // queue slots taken by questions being stored
 	permList []*Permission
 }
 
 func (ps *prState) closeSession() {
+	ps.sessMu.Lock()
+	defer ps.sessMu.Unlock()
 	ps.mu.Lock()
 	s := ps.sess
 	ps.sess = nil
@@ -363,11 +368,12 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	// Take seq and the streaming message (whose text is saved only
 	// periodically) together; everything else is re-read from the store, and
 	// events after seq are idempotent upserts or deltas to that message.
-	ps.mu.Lock()
-	cur := ps.current
-	ps.mu.Unlock()
+	// Lock order: hub before ps.mu (nothing publishes while holding ps.mu).
 	var live *store.Message
 	seq := ps.hub.read(func() {
+		ps.mu.Lock()
+		cur := ps.current
+		ps.mu.Unlock()
 		if cur != nil {
 			c := snapshot(cur.msg)
 			live = &c

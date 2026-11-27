@@ -15,19 +15,38 @@ import (
 	"github.com/akshaysangma/lgtme/internal/store"
 )
 
-const maxQuestion = 8000
+const (
+	maxQuestion = 8000
+	maxQueued   = 256 // questions waiting per PR
+	idleTimeout = 15 * time.Minute
+)
 
 type job struct {
 	threadID int64
-	question string // user's text
 	prompt   string // message sent to the agent
 	msg      *store.Message
+	text     strings.Builder // streamed answer; msg.Text mirrors it
 	cancel   context.CancelFunc
 	stopped  bool
 }
 
+func checkQuestion(q string) (string, error) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return "", errf(http.StatusBadRequest, "empty", "Type a question first")
+	}
+	if utf8.RuneCountInString(q) > maxQuestion {
+		return "", errf(http.StatusBadRequest, "too_long", "Questions are limited to %d characters", maxQuestion)
+	}
+	return q, nil
+}
+
 // CreateThread starts a thread on an anchor (nil = the whole PR) and asks its first question.
 func (a *App) CreateThread(ctx context.Context, ref github.PRRef, anchor *store.Anchor, question string) (*store.Thread, error) {
+	question, err := checkQuestion(question)
+	if err != nil {
+		return nil, err
+	}
 	ps, err := a.load(ctx, ref, false)
 	if err != nil {
 		return nil, err
@@ -63,35 +82,43 @@ func (a *App) Ask(ctx context.Context, threadID int64, question string) (*store.
 }
 
 func (a *App) ask(ctx context.Context, ps *prState, t *store.Thread, question string) (*store.Message, error) {
-	question = strings.TrimSpace(question)
-	if question == "" {
-		return nil, errf(http.StatusBadRequest, "empty", "Type a question first")
+	question, err := checkQuestion(question)
+	if err != nil {
+		return nil, err
 	}
-	if utf8.RuneCountInString(question) > maxQuestion {
-		return nil, errf(http.StatusBadRequest, "too_long", "Questions are limited to %d characters", maxQuestion)
+	// Reserve a queue slot before storing anything, so a full queue leaves no orphans.
+	ps.mu.Lock()
+	if len(ps.queued)+ps.reserved >= maxQueued {
+		ps.mu.Unlock()
+		return nil, errf(http.StatusTooManyRequests, "queue_full", "Too many questions are waiting; wait for the agent to catch up")
+	}
+	ps.reserved++
+	ps.mu.Unlock()
+	release := func() {
+		ps.mu.Lock()
+		ps.reserved--
+		ps.mu.Unlock()
 	}
 	um, err := a.cfg.Store.AddMessage(ctx, store.Message{ThreadID: t.ID, Role: "user", Text: question, Status: "done"})
 	if err != nil {
+		release()
 		return nil, err
 	}
 	ps.hub.publish("message.upserted", snapshot(um))
 	am, err := a.cfg.Store.AddMessage(ctx, store.Message{ThreadID: t.ID, Role: "agent", Status: "queued"})
 	if err != nil {
+		release()
 		return nil, err
 	}
 	ps.hub.publish("message.upserted", snapshot(am))
 
-	j := &job{threadID: t.ID, question: question, prompt: a.questionPrompt(ps, t, question), msg: am}
+	j := &job{threadID: t.ID, prompt: a.questionPrompt(ps, t, question), msg: am}
 	ps.mu.Lock()
+	ps.reserved--
 	if ps.jobs == nil {
-		ps.jobs = make(chan *job, 256)
+		ps.jobs = make(chan *job, maxQueued)
 	}
-	select {
-	case ps.jobs <- j:
-	default:
-		ps.mu.Unlock()
-		return nil, errf(http.StatusTooManyRequests, "queue_full", "Too many questions are waiting; wait for the agent to catch up")
-	}
+	ps.jobs <- j // can't block: the reservation guarantees room
 	ps.queued = append(ps.queued, j)
 	if !ps.worker {
 		ps.worker = true
@@ -104,19 +131,25 @@ func (a *App) ask(ctx context.Context, ps *prState, t *store.Thread, question st
 
 // questionPrompt includes the selected code so the agent sees exactly what the user sees.
 func (a *App) questionPrompt(ps *prState, t *store.Thread, question string) string {
-	if t.Anchor == nil || t.Anchor.FileLevel {
-		if t.Anchor != nil {
-			return "Question about the file " + t.Anchor.Path + ":\n" + question
-		}
+	if t.Anchor == nil {
 		return prompt.Question(nil, question)
+	}
+	if t.Anchor.FileLevel {
+		return "Question about the file " + t.Anchor.Path + ":\n" + question
 	}
 	ps.mu.Lock()
 	files := ps.files
 	ps.mu.Unlock()
 	an := *t.Anchor
-	start := an.StartLine
+	startSide, start := an.StartSide, an.StartLine
 	if start == 0 {
-		start = an.Line
+		startSide, start = an.Side, an.Line
+	}
+	at := func(l diff.Line, side string, n int) bool {
+		if side == string(diff.Left) {
+			return l.Kind != diff.Add && l.Old == n
+		}
+		return l.Kind != diff.Del && l.New == n
 	}
 	sel := &prompt.Selection{Path: an.Path, Side: an.Side, StartLine: start, EndLine: an.Line}
 	for _, f := range files {
@@ -126,25 +159,23 @@ func (a *App) questionPrompt(ps *prState, t *store.Thread, question string) stri
 		for _, h := range f.Hunks {
 			in := false
 			for _, l := range h.Lines {
-				num := l.New
-				if an.Side == string(diff.Side("LEFT")) {
-					num = l.Old
-				}
-				if l.Kind == "del" && an.Side == "RIGHT" || l.Kind == "add" && an.Side == "LEFT" {
-					if in {
-						sel.Lines = append(sel.Lines, prompt.Line{Kind: string(l.Kind), Text: l.Text})
-					}
-					continue
-				}
-				if num == start {
+				if !in && at(l, startSide, start) {
 					in = true
 				}
-				if in {
-					sel.Lines = append(sel.Lines, prompt.Line{Number: num, Kind: string(l.Kind), Text: l.Text})
+				if !in {
+					continue
 				}
-				if num == an.Line {
-					in = false
+				num := l.New
+				if l.Kind == diff.Del {
+					num = l.Old
 				}
+				sel.Lines = append(sel.Lines, prompt.Line{Number: num, Kind: string(l.Kind), Text: l.Text})
+				if at(l, an.Side, an.Line) {
+					break
+				}
+			}
+			if in {
+				break
 			}
 		}
 	}
@@ -154,7 +185,7 @@ func (a *App) questionPrompt(ps *prState, t *store.Thread, question string) stri
 // work runs a PR's queued questions one at a time.
 func (a *App) work(ps *prState) {
 	defer a.wg.Done()
-	idle := time.NewTimer(15 * time.Minute)
+	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
 	for {
 		var j *job
@@ -164,12 +195,14 @@ func (a *App) work(ps *prState) {
 			return
 		case <-idle.C:
 			// Idle: stop the agent process; it resumes on the next question.
-			// Retiring and taking the session happen under one lock, so a
-			// question arriving now starts a new worker with a new session.
+			// sessMu is taken first, so a new worker can't open (resume) the
+			// same session until this one has fully exited.
+			ps.sessMu.Lock()
 			ps.mu.Lock()
-			if len(ps.queued) > 0 {
+			if len(ps.queued)+ps.reserved > 0 {
 				ps.mu.Unlock()
-				idle.Reset(15 * time.Minute)
+				ps.sessMu.Unlock()
+				idle.Reset(idleTimeout)
 				continue
 			}
 			ps.worker = false
@@ -178,8 +211,9 @@ func (a *App) work(ps *prState) {
 			ps.mu.Unlock()
 			if sess != nil {
 				_ = sess.Close()
+				a.setAgentState(ps, "idle", "")
 			}
-			a.setAgentState(ps, "idle", "")
+			ps.sessMu.Unlock()
 			return
 		}
 		ps.mu.Lock()
@@ -194,7 +228,7 @@ func (a *App) work(ps *prState) {
 		if !stopped {
 			a.run(ps, j)
 		}
-		idle.Reset(15 * time.Minute)
+		idle.Reset(idleTimeout)
 	}
 }
 
@@ -219,25 +253,26 @@ func (ps *prState) change(m *store.Message, f func()) store.Message {
 }
 
 // finish ends an answer. res, when set, supplies the cost and the final text
-// (used only if nothing streamed).
+// (used only if nothing streamed). The final state is saved before it's
+// published, so a View taken in between never shows an older state for good.
 func (a *App) finish(ps *prState, m *store.Message, status, errText string, res *agent.Result) {
-	c := ps.change(m, func() {
-		m.Status, m.Error = status, errText
-		if res != nil {
-			m.CostUSD = res.CostUSD
-			if strings.TrimSpace(m.Text) == "" && status == "done" {
-				m.Text = res.Text
-			}
+	c := snapshot(m)
+	c.Status, c.Error = status, errText
+	if res != nil {
+		c.CostUSD = res.CostUSD
+		if strings.TrimSpace(c.Text) == "" && status == "done" {
+			c.Text = res.Text
 		}
-		for i := range m.Tools {
-			if m.Tools[i].Status == "running" {
-				m.Tools[i].Status = "error"
-			}
+	}
+	for i := range c.Tools {
+		if c.Tools[i].Status == "running" {
+			c.Tools[i].Status = "error"
 		}
-	})
+	}
 	if err := a.cfg.Store.UpdateMessage(context.Background(), c); err != nil {
 		a.log.Warn("save message", "err", err)
 	}
+	ps.change(m, func() { *m = c })
 }
 
 func (a *App) run(ps *prState, j *job) {
@@ -281,6 +316,11 @@ func (a *App) run(ps *prState, j *job) {
 		a.forgetSession(ps)
 		res, err = a.turn(ctx, ps, j, m)
 	}
+	if err != nil {
+		// Whatever failed, don't reuse this process: the next question opens
+		// (and resumes) a fresh one.
+		ps.closeSession()
+	}
 	switch {
 	case err != nil && ctx.Err() == nil:
 		a.setAgentState(ps, "error", err.Error())
@@ -299,7 +339,7 @@ func (a *App) run(ps *prState, j *job) {
 
 // turn makes sure a session exists, adds PR context when needed, and asks.
 func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
-	sess, contextMsg, err := a.session(ctx, ps)
+	sess, contextMsg, toldHead, err := a.session(ctx, ps)
 	if err != nil {
 		return agent.Result{}, err
 	}
@@ -309,11 +349,14 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		p = contextMsg + "\n\n" + p
 	}
 	lastSave := time.Now()
+	j.text.Reset()
+	j.text.WriteString(m.Text)
 	res, err := sess.Ask(ctx, p, func(ev agent.Event) {
 		switch ev.Kind {
 		case agent.TextDelta:
 			ps.hub.update(func() (string, any) {
-				m.Text += ev.Text
+				j.text.WriteString(ev.Text)
+				m.Text = j.text.String()
 				return "message.delta", map[string]any{"messageId": m.ID, "text": ev.Text}
 			})
 			// This goroutine is the only writer, so reading m here is safe.
@@ -342,20 +385,24 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 			a.log.Info("agent notice", "pr", ps.key, "text", ev.Text)
 		}
 	})
-	if err == nil && !res.IsError {
+	if err == nil && !res.IsError && toldHead != "" {
+		// Record the head the agent was told about, not the current one: if the
+		// head moved during the turn, the next question announces it.
 		ps.mu.Lock()
-		head := ps.meta.HeadSHA
-		ps.sessHead = head
+		ps.sessHead = toldHead
 		home := ps.home
 		ps.mu.Unlock()
-		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: head})
+		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
 	}
 	return res, err
 }
 
-// session returns the PR's live agent session (opening or resuming it) and
-// the PR-context message to prepend, if the agent hasn't seen the current head.
-func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, error) {
+// session returns the PR's live agent session (opening or resuming it), the
+// PR-context message to prepend if the agent hasn't seen the current head, and
+// the head that message describes ("" when no context is sent).
+func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, string, error) {
+	ps.sessMu.Lock()
+	defer ps.sessMu.Unlock()
 	ps.mu.Lock()
 	sess, home, co, meta, files, sessHead := ps.sess, ps.home, ps.checkout, ps.meta, ps.files, ps.sessHead
 	ps.mu.Unlock()
@@ -365,7 +412,7 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		stored, err := a.cfg.Store.AgentSession(ctx, ps.key, a.cfg.Harness.ID())
 		resumeID := ""
 		sessHead = ""
-		if err == nil && stored.Cwd == home.Dir {
+		if err == nil && stored.Cwd == home.Dir && stored.SessionID != "" {
 			resumeID, sessHead = stored.SessionID, stored.HeadSHA
 		}
 		sess, err = a.cfg.Harness.Open(ctx, agent.Spec{
@@ -379,14 +426,17 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		})
 		if err != nil {
 			a.setAgentState(ps, "error", err.Error())
-			return nil, "", err
+			return nil, "", "", err
 		}
+		// Save the id now, so the conversation survives a stop or restart
+		// before the first answer completes.
+		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: sessHead})
 		ps.mu.Lock()
 		ps.sess, ps.sessHead = sess, sessHead
 		ps.mu.Unlock()
 	}
 	if sessHead == meta.HeadSHA {
-		return sess, "", nil
+		return sess, "", "", nil
 	}
 	names := make([]string, len(files))
 	for i, f := range files {
@@ -395,16 +445,14 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 	return sess, prompt.PRContext{
 		Title: meta.Title, Body: meta.Body, Author: meta.Author, BaseRef: meta.BaseRef, HeadRef: meta.HeadRef,
 		HeadSHA: meta.HeadSHA, MergeBase: co.MergeBase, Files: names, PreviousHead: sessHead,
-	}.Message(), nil
+	}.Message(), meta.HeadSHA, nil
 }
 
 func (a *App) forgetSession(ps *prState) {
 	ps.mu.Lock()
 	ps.sessHead = ""
-	home := ps.home
 	ps.mu.Unlock()
-	// Store an empty session so the next open starts fresh.
-	_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: "", Cwd: home.Dir + "\x00lost"})
+	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, a.cfg.Harness.ID())
 }
 
 // Stop interrupts a thread's running question and drops its queued ones.

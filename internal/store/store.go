@@ -240,6 +240,12 @@ func (s *Store) AgentSession(ctx context.Context, prKey, harness string) (*Agent
 	return &a, err
 }
 
+// DeleteAgentSession forgets a PR's stored session, so the next open starts fresh.
+func (s *Store) DeleteAgentSession(ctx context.Context, prKey, harness string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_sessions WHERE pr_key = ? AND harness = ?`, prKey, harness)
+	return err
+}
+
 func (s *Store) PutAgentSession(ctx context.Context, a AgentSession) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO agent_sessions(pr_key, harness, session_id, cwd, head_sha, created_at, last_used_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -455,6 +461,52 @@ func (s *Store) SetProposalState(ctx context.Context, id int64, state string, dr
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// ErrStateChanged means a proposal wasn't in the state the caller expected.
+var ErrStateChanged = errors.New("the proposal's state changed")
+
+// AcceptProposal atomically moves a proposal from "proposed" to "accepted"
+// and creates its draft, so concurrent accepts can't create two drafts.
+func (s *Store) AcceptProposal(ctx context.Context, id int64, d Draft) (*Draft, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE proposals SET state = 'accepted' WHERE id = ? AND state = 'proposed'`, id)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrStateChanged
+	}
+	res, err = tx.ExecContext(ctx, `INSERT INTO drafts(pr_key, anchor, severity, body, original_body, source, commit_sha, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.PRKey, toJSON(d.Anchor), d.Severity, d.Body, d.OriginalBody, d.Source, d.CommitSHA, now())
+	if err != nil {
+		return nil, err
+	}
+	d.ID, _ = res.LastInsertId()
+	if _, err := tx.ExecContext(ctx, `UPDATE proposals SET draft_id = ? WHERE id = ?`, d.ID, id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	d.Unedited = d.OriginalBody != nil && *d.OriginalBody == d.Body
+	return &d, nil
+}
+
+// MoveProposal changes a proposal's state only if it is currently from.
+func (s *Store) MoveProposal(ctx context.Context, id int64, from, to string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE proposals SET state = ? WHERE id = ? AND state = ?`, to, id, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrStateChanged
 	}
 	return nil
 }

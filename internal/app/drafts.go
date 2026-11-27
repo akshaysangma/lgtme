@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/akshaysangma/lgtme/internal/diff"
 	"github.com/akshaysangma/lgtme/internal/github"
@@ -44,11 +45,11 @@ func (a *App) AcceptProposal(ctx context.Context, id int64, body *string) (*stor
 		}
 	}
 	orig := p.Body
-	d, err := a.cfg.Store.AddDraft(ctx, store.Draft{PRKey: p.PRKey, Anchor: p.Anchor, Severity: p.Severity, Body: text, OriginalBody: &orig, Source: "agent", CommitSHA: p.CommitSHA})
-	if err != nil {
-		return nil, err
+	d, err := a.cfg.Store.AcceptProposal(ctx, id, store.Draft{PRKey: p.PRKey, Anchor: p.Anchor, Severity: p.Severity, Body: text, OriginalBody: &orig, Source: "agent", CommitSHA: p.CommitSHA})
+	if errors.Is(err, store.ErrStateChanged) {
+		return nil, errf(http.StatusConflict, "state", "This proposal was already handled")
 	}
-	if err := a.cfg.Store.SetProposalState(ctx, id, "accepted", &d.ID); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	p.State, p.DraftID = "accepted", &d.ID
@@ -65,7 +66,9 @@ func (a *App) DismissProposal(ctx context.Context, id int64) (*store.Proposal, e
 	if p.State != "proposed" {
 		return nil, errf(http.StatusConflict, "state", "This proposal is already %s", p.State)
 	}
-	if err := a.cfg.Store.SetProposalState(ctx, id, "dismissed", nil); err != nil {
+	if err := a.cfg.Store.MoveProposal(ctx, id, "proposed", "dismissed"); errors.Is(err, store.ErrStateChanged) {
+		return nil, errf(http.StatusConflict, "state", "This proposal was already handled")
+	} else if err != nil {
 		return nil, err
 	}
 	p.State = "dismissed"
@@ -81,6 +84,7 @@ func (a *App) UndoProposal(ctx context.Context, id int64) (*store.Proposal, erro
 	}
 	switch p.State {
 	case "accepted":
+		// Deleting the draft also returns its proposal to "proposed".
 		if p.DraftID != nil {
 			if err := a.cfg.Store.DeleteDraft(ctx, *p.DraftID); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return nil, err
@@ -91,7 +95,9 @@ func (a *App) UndoProposal(ctx context.Context, id int64) (*store.Proposal, erro
 			return nil, err
 		}
 	case "dismissed":
-		if err := a.cfg.Store.SetProposalState(ctx, id, "proposed", nil); err != nil {
+		if err := a.cfg.Store.MoveProposal(ctx, id, "dismissed", "proposed"); errors.Is(err, store.ErrStateChanged) {
+			return nil, errf(http.StatusConflict, "state", "This proposal was already handled")
+		} else if err != nil {
 			return nil, err
 		}
 	default:
@@ -217,11 +223,19 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 	default:
 		return nil, errf(http.StatusBadRequest, "event", "Choose Comment, Approve or Request changes")
 	}
+	// A review that GitHub has published must be recorded even if the
+	// browser goes away, so don't let the request's cancellation stop us.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
 	// Always check the head against GitHub right before posting.
 	ps, err := a.load(ctx, ref, true)
 	if err != nil {
 		return nil, err
 	}
+	if !ps.submitMu.TryLock() {
+		return nil, errf(http.StatusConflict, "submitting", "This review is already being submitted")
+	}
+	defer ps.submitMu.Unlock()
 	ps.mu.Lock()
 	meta, files := ps.meta, ps.files
 	ps.mu.Unlock()
