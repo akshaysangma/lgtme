@@ -65,7 +65,14 @@ func newHarness(t *testing.T, name string) *harness {
 	})
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
+	h := newBrowser(t, name, 90*time.Second)
+	h.srv, h.base = srv, hs.URL
+	return h
+}
 
+// newBrowser starts a headless Chrome with console-error capture.
+func newBrowser(t *testing.T, name string, timeout time.Duration) *harness {
+	t.Helper()
 	shots := os.Getenv("LGTME_E2E_SHOTS")
 	if shots == "" {
 		shots = t.TempDir()
@@ -90,10 +97,10 @@ func newHarness(t *testing.T, name string) *harness {
 		}
 	}))
 	t.Cleanup(cancel)
-	ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel = context.WithTimeout(ctx, timeout)
 	t.Cleanup(cancel)
 
-	h := &harness{t: t, ctx: ctx, srv: srv, base: hs.URL, shots: filepath.Join(shots, name)}
+	h := &harness{t: t, ctx: ctx, shots: filepath.Join(shots, name)}
 	chromedp.ListenTarget(ctx, func(ev any) {
 		var msg string
 		switch e := ev.(type) {
@@ -137,7 +144,12 @@ func (h *harness) eval(js string, out any) {
 // waitJS polls a JavaScript expression until it is truthy.
 func (h *harness) waitJS(what, js string) {
 	h.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	h.waitJSFor(what, js, 20*time.Second)
+}
+
+func (h *harness) waitJSFor(what, js string, d time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(d)
 	for {
 		var ok bool
 		if err := chromedp.Run(h.ctx, chromedp.Evaluate("!!("+js+")", &ok)); err != nil {

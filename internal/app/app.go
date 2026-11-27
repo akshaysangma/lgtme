@@ -176,8 +176,13 @@ func (a *App) state(ref github.PRRef) *prState {
 
 func (a *App) byKey(key string) (*prState, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	ps, ok := a.prs[key]
+	a.mu.Unlock()
+	if ok {
+		ps.mu.Lock()
+		ok = ps.meta != nil // a subscriber alone doesn't load the PR
+		ps.mu.Unlock()
+	}
 	if !ok {
 		return nil, fmt.Errorf("LGTMe doesn't have %s open", key)
 	}
@@ -428,13 +433,10 @@ func (a *App) drafts(ctx context.Context, ps *prState) ([]store.Draft, error) {
 	return ds, nil
 }
 
-// Subscribe streams a PR's events. The PR must have been viewed first.
+// Subscribe streams a PR's events. Clients subscribe before fetching the
+// View, so this works for a PR that hasn't been loaded yet.
 func (a *App) Subscribe(ref github.PRRef) (<-chan Event, func(), error) {
-	ps, err := a.byKey(ref.Key())
-	if err != nil {
-		return nil, nil, errf(http.StatusNotFound, "not_loaded", "Open the PR first")
-	}
-	ch, cancel := ps.hub.subscribe()
+	ch, cancel := a.state(ref).hub.subscribe()
 	return ch, cancel, nil
 }
 

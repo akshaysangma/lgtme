@@ -403,6 +403,29 @@ func TestLostSessionIsReplaced(t *testing.T) {
 	}
 }
 
+// The UI subscribes before it fetches the view; a subscriber alone must not
+// make the PR count as loaded.
+func TestSubscribeBeforeView(t *testing.T) {
+	e := newEnv(t, "someone")
+	ch, cancel, err := e.app.Subscribe(e.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if _, err := e.app.byKey(e.ref.Key()); err == nil {
+		t.Fatal("a subscribed but unloaded PR must not be usable")
+	}
+	e.view(t)
+	select {
+	case ev := <-ch:
+		if ev.Type != "workspace.state" {
+			t.Fatalf("first event %s", ev.Type)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the early subscriber got no events")
+	}
+}
+
 func TestOwnPRCanOnlyComment(t *testing.T) {
 	e := newEnv(t, "me")
 	e.view(t)
