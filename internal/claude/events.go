@@ -99,6 +99,22 @@ type Block struct {
 	Name    string          `json:"name,omitempty"`
 	Input   json.RawMessage `json:"input,omitempty"`
 	IsError bool            `json:"is_error,omitempty"`
+	// ToolUseID links a tool_result block to its tool_use.
+	ToolUseID string `json:"tool_use_id,omitempty"`
+}
+
+// ToolResults returns the tool_result blocks of a user message (tool outputs).
+func (e Event) ToolResults() []Block {
+	if e.Type != "user" || e.Message == nil {
+		return nil
+	}
+	var out []Block
+	for _, b := range e.Message.Content {
+		if b.Type == "tool_result" {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // StreamEvent is the raw Anthropic streaming event carried by type=stream_event

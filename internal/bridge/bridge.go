@@ -1,0 +1,242 @@
+// Package bridge connects agents to LGTMe. The agent starts `lgtme
+// mcp-bridge` as a stdio MCP server; each tool call is forwarded over a
+// private unix socket to the running `lgtme serve`, which applies policy,
+// validates findings and talks to the user.
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const tokenHeader = "X-LGTMe-Bridge-Token"
+
+// ApproveArgs is what Claude Code sends to the permission prompt tool.
+type ApproveArgs struct {
+	ToolName  string         `json:"tool_name" jsonschema:"the tool the agent wants to use"`
+	Input     map[string]any `json:"input" jsonschema:"the tool's input"`
+	ToolUseID string         `json:"tool_use_id,omitempty"`
+}
+
+// ProposeArgs is a review comment proposed by the agent.
+type ProposeArgs struct {
+	Path       string `json:"path" jsonschema:"file path in the PR, relative to the repository root"`
+	Side       string `json:"side" jsonschema:"RIGHT for new or unchanged lines (new line numbers), LEFT for removed lines (old line numbers)"`
+	StartLine  int    `json:"start_line" jsonschema:"first line of the range (same as end_line for one line)"`
+	EndLine    int    `json:"end_line" jsonschema:"last line of the range; the comment is anchored here"`
+	QuotedLine string `json:"quoted_line" jsonschema:"exact text of end_line, used to check the anchor"`
+	Severity   string `json:"severity" jsonschema:"blocker, major, minor or nit"`
+	Body       string `json:"body" jsonschema:"the review comment in Markdown, written to the PR author"`
+	Evidence   string `json:"evidence" jsonschema:"the code, test output or reasoning that shows the problem"`
+}
+
+type PRDiffArgs struct {
+	Path string `json:"path,omitempty" jsonschema:"optional file path to limit the diff to"`
+}
+
+type PRFileArgs struct {
+	Path      string `json:"path" jsonschema:"file path relative to the repository root"`
+	StartLine int    `json:"start_line,omitempty" jsonschema:"optional first line (1-based)"`
+	EndLine   int    `json:"end_line,omitempty" jsonschema:"optional last line"`
+}
+
+// Handler is implemented by lgtme serve. Every method returns the text shown
+// to the agent; errors are reported to the agent as tool errors.
+type Handler interface {
+	Approve(ctx context.Context, session string, a ApproveArgs) (string, error)
+	Propose(ctx context.Context, session string, a ProposeArgs) (string, error)
+	PRDiff(ctx context.Context, session string, a PRDiffArgs) (string, error)
+	PRFile(ctx context.Context, session string, a PRFileArgs) (string, error)
+}
+
+type request struct {
+	Session string          `json:"session"`
+	Args    json.RawMessage `json:"args"`
+}
+
+type response struct {
+	Text  string `json:"text"`
+	Error string `json:"error,omitempty"`
+}
+
+// Serve listens on a unix socket (mode 0600) and dispatches bridge calls.
+func Serve(ctx context.Context, socketPath, token string, h Handler) error {
+	_ = os.Remove(socketPath)
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		ln.Close()
+		return err
+	}
+	mux := http.NewServeMux()
+	route := func(name string, call func(ctx context.Context, session string, raw json.RawMessage) (string, error)) {
+		mux.HandleFunc("POST /bridge/"+name, func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get(tokenHeader)), []byte(token)) != 1 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			var req request
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			text, err := call(r.Context(), req.Session, req.Args)
+			resp := response{Text: text}
+			if err != nil {
+				resp.Error = err.Error()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		})
+	}
+	route("approve", decode(h.Approve))
+	route("propose_comment", decode(h.Propose))
+	route("pr_diff", decode(h.PRDiff))
+	route("pr_file", decode(h.PRFile))
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func decode[T any](f func(context.Context, string, T) (string, error)) func(context.Context, string, json.RawMessage) (string, error) {
+	return func(ctx context.Context, session string, raw json.RawMessage) (string, error) {
+		var a T
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		return f(ctx, session, a)
+	}
+}
+
+// ---- MCP side (runs inside the agent's process tree)
+
+type client struct {
+	http    *http.Client
+	token   string
+	session string
+}
+
+func (c *client) call(ctx context.Context, name string, args any) (string, error) {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	body, _ := json.Marshal(request{Session: c.session, Args: raw})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://lgtme/bridge/"+name, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set(tokenHeader, c.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("LGTMe isn't reachable (is `lgtme serve` running?): %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("LGTMe rejected the call: %s", resp.Status)
+	}
+	var out response
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&out); err != nil {
+		return "", err
+	}
+	if out.Error != "" {
+		return "", errors.New(out.Error)
+	}
+	return out.Text, nil
+}
+
+func textResult(s string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
+}
+
+func errResult(err error) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
+}
+
+// RunMCP serves the LGTMe tools over stdio until the agent closes the stream.
+func RunMCP(ctx context.Context, socketPath, tokenFile, session string) error {
+	tok, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return fmt.Errorf("read bridge token: %w", err)
+	}
+	return newMCPServer(newClient(socketPath, strings.TrimSpace(string(tok)), session)).Run(ctx, &mcp.StdioTransport{})
+}
+
+func newClient(socketPath, token, session string) *client {
+	return &client{
+		token:   token,
+		session: session,
+		http: &http.Client{
+			// Approvals wait for the user, so allow long calls.
+			Timeout: 30 * time.Minute,
+			Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socketPath)
+			}},
+		},
+	}
+}
+
+func newMCPServer(c *client) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "lgtme", Version: "1"}, nil)
+	mcp.AddTool(s, &mcp.Tool{Name: "approve", Description: "LGTMe's permission check for tool calls. Not for direct use."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a ApproveArgs) (*mcp.CallToolResult, any, error) {
+			text, err := c.call(ctx, "approve", a)
+			if err != nil {
+				// Fail closed: deny when LGTMe can't decide.
+				b, _ := json.Marshal(map[string]any{"behavior": "deny", "message": "LGTMe couldn't check this action: " + err.Error()})
+				return textResult(string(b)), nil, nil
+			}
+			return textResult(text), nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "propose_comment", Description: "Propose a review comment on the PR under review. " +
+		"Use only for issues worth raising with the author (correctness, security, data, clear simplifications), not style nits unless asked. " +
+		"The user decides whether to post it. Anchor it to lines in the PR's diff; quoted_line must be the exact text of end_line."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a ProposeArgs) (*mcp.CallToolResult, any, error) {
+			text, err := c.call(ctx, "propose_comment", a)
+			if err != nil {
+				return errResult(err), nil, nil
+			}
+			return textResult(text), nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "pr_diff", Description: "Show the PR's changes (merge base to head), optionally for one file. Read-only."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a PRDiffArgs) (*mcp.CallToolResult, any, error) {
+			text, err := c.call(ctx, "pr_diff", a)
+			if err != nil {
+				return errResult(err), nil, nil
+			}
+			return textResult(text), nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "pr_file", Description: "Read a file as it is in the PR's head commit, with line numbers. Read-only."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a PRFileArgs) (*mcp.CallToolResult, any, error) {
+			text, err := c.call(ctx, "pr_file", a)
+			if err != nil {
+				return errResult(err), nil, nil
+			}
+			return textResult(text), nil, nil
+		})
+	return s
+}

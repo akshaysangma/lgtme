@@ -1,0 +1,175 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/akshaysangma/lgtme/internal/claude"
+)
+
+// Claude drives Claude Code through `claude -p` stream-json.
+type Claude struct {
+	Binary string // default "claude"
+	Log    *slog.Logger
+}
+
+func (c *Claude) Name() string { return "Claude Code" }
+func (c *Claude) ID() string   { return "claude-code" }
+
+// The LGTMe MCP tools are pre-allowed; everything else goes through the
+// approve tool (LGTMe's policy engine, then the user).
+var lgtmeTools = []string{"mcp__lgtme__propose_comment", "mcp__lgtme__pr_diff", "mcp__lgtme__pr_file"}
+
+func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
+	id := spec.ResumeID
+	resume := id != ""
+	if !resume {
+		id = claude.NewSessionID()
+	}
+	// Attach the PR worktree as a file-access permission, not --add-dir:
+	// --add-dir also loads the folder's skills, commands and agents (tested).
+	settings, err := json.Marshal(map[string]any{"permissions": map[string]any{"additionalDirectories": []string{spec.Worktree}}})
+	if err != nil {
+		return nil, err
+	}
+	server := map[string]any{"command": spec.Bridge[0], "args": spec.Bridge[1:]}
+	if len(spec.BridgeEnv) > 0 {
+		server["env"] = spec.BridgeEnv
+	}
+	mcpCfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"lgtme": server}})
+	if err != nil {
+		return nil, err
+	}
+	s, err := claude.Start(claude.Options{
+		Binary:             c.Binary,
+		Dir:                spec.Cwd,
+		SessionID:          id,
+		Resume:             resume,
+		AppendSystemPrompt: spec.Instructions,
+		PermissionPrompts:  "host",
+		AllowedTools:       lgtmeTools,
+		Model:              spec.Model,
+		Logger:             c.Log,
+		ExtraArgs: []string{
+			"--settings", string(settings),
+			"--mcp-config", string(mcpCfg),
+			"--permission-prompt-tool", "mcp__lgtme__approve",
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &claudeSession{s: s}, nil
+}
+
+type claudeSession struct {
+	s *claude.Session
+}
+
+func (cs *claudeSession) ID() string   { return cs.s.ID() }
+func (cs *claudeSession) Close() error { return cs.s.Close() }
+
+func (cs *claudeSession) Ask(ctx context.Context, prompt string, on func(Event)) (Result, error) {
+	var text strings.Builder
+	var lastErrKind string
+	res, err := cs.s.Turn(ctx, prompt, func(ev claude.Event) {
+		if !ev.IsTopLevel() {
+			return // subagent internals stay hidden in the thin slice
+		}
+		if d, ok := ev.TextDelta(); ok {
+			text.WriteString(d)
+			on(Event{Kind: TextDelta, Text: d})
+			return
+		}
+		for _, tu := range ev.ToolUses() {
+			on(Event{Kind: ToolStart, ToolID: tu.ID, ToolName: tu.Name, Summary: ToolSummary(tu.Name, tu.Input)})
+		}
+		for _, tr := range ev.ToolResults() {
+			on(Event{Kind: ToolEnd, ToolID: tr.ToolUseID, Failed: tr.IsError})
+		}
+		if ev.Type == "assistant" {
+			if k := ev.ErrorString(); k != "" {
+				lastErrKind = k
+			}
+		}
+		if ev.Type == "system" && ev.Subtype == "api_retry" {
+			on(Event{Kind: Notice, Text: fmt.Sprintf("The model API is busy; retrying (attempt %d)…", ev.Attempt)})
+		}
+	})
+	switch {
+	case errors.Is(err, claude.ErrSessionNotFound):
+		return Result{IsError: true, ErrorKind: "session_lost"}, ErrSessionLost
+	case errors.Is(err, claude.ErrBusy):
+		return Result{}, ErrBusy
+	case errors.Is(err, context.Canceled):
+		return Result{Text: text.String(), CostUSD: res.TotalCostUSD, IsError: true, ErrorKind: "cancelled", Error: "Stopped"}, nil
+	case err != nil:
+		return Result{Text: text.String(), IsError: true, ErrorKind: "other", Error: err.Error()}, err
+	}
+	out := Result{Text: text.String(), CostUSD: res.TotalCostUSD}
+	if out.Text == "" {
+		out.Text = res.Result
+	}
+	if res.IsError {
+		out.IsError = true
+		out.Error = res.Result
+		out.ErrorKind = classify(lastErrKind)
+	}
+	return out, nil
+}
+
+func classify(k string) string {
+	switch k {
+	case "authentication_failed", "oauth_org_not_allowed":
+		return "auth"
+	case "rate_limit", "billing_error":
+		return "rate_limit"
+	case "overloaded", "server_error":
+		return "overloaded"
+	case "":
+		return "other"
+	}
+	return "other"
+}
+
+// ToolSummary renders a tool call as one line for the UI.
+func ToolSummary(name string, input json.RawMessage) string {
+	var in map[string]any
+	_ = json.Unmarshal(input, &in)
+	str := func(k string) string { s, _ := in[k].(string); return s }
+	short := func(s string, n int) string {
+		s = strings.Join(strings.Fields(s), " ")
+		if len(s) > n {
+			return s[:n] + "…"
+		}
+		return s
+	}
+	switch name {
+	case "Bash":
+		return short(str("command"), 160)
+	case "Read":
+		return str("file_path")
+	case "Grep":
+		return short(str("pattern"), 80) + " " + str("path")
+	case "Glob":
+		return str("pattern")
+	case "WebFetch":
+		return str("url")
+	case "WebSearch":
+		return short(str("query"), 80)
+	case "mcp__lgtme__pr_diff":
+		if p := str("path"); p != "" {
+			return "PR diff of " + p
+		}
+		return "PR diff"
+	case "mcp__lgtme__pr_file":
+		return "PR file " + str("path")
+	case "mcp__lgtme__propose_comment":
+		return fmt.Sprintf("Proposed a comment on %s:%v", str("path"), in["end_line"])
+	}
+	return ""
+}
