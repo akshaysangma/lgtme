@@ -163,6 +163,38 @@ environment must exclude GitHub tokens (today `session.go` passes `os.Environ()`
 
 ---
 
+## 0.1 Product principles, and ideas adopted from Anthropic (Nov 27)
+
+**Principles** (every feature is checked against these):
+1. **You stay the reviewer.** The agent is a partner that answers you, not a bot acting for you.
+2. **Local and yours:** your agent CLI, your setup, your subscription, your machine.
+3. **Trust is earned.** Nothing goes out unread, claims come with evidence, and automation comes only after measured accuracy.
+4. **Spend human attention where it matters:** intent and risky code, not more noise.
+5. **It learns your taste** (phase 2, opt-in).
+
+**Adopted from Anthropic's Code Review, Claude Ship and the Scion/Antique post**
+(sources: code.claude.com/docs/en/code-review; claude.com "Introducing Claude Ship",
+2026-11-23; anthropic.com/research/redesigning-source-control, 2026-10-13):
+
+| Idea | In LGTMe | Phase / milestone |
+|---|---|---|
+| Find → **verify** → rank | `propose_comment` requires `quoted_line` **and** `evidence` (the code or tool output that shows the problem). LGTMe validates the anchor, merges duplicate proposals across threads, and orders by severity | Phase 1, M4–M5 |
+| Correctness first, quiet by default | Default instructions: report what would break correctness, security or data; no style or formatting nitpicks unless asked. Configurable per repo | Phase 1, M4 |
+| Intent-first review | **Intent summary** pinned at the top of each PR: what the change tries to do, risky areas, where to look first, with links to the code | Phase 1, thin slice |
+| Resolves its own threads once fixed | Re-review: "**Were my comments addressed?**" The agent checks each of your earlier threads against the new commits and **proposes** resolve or follow-up; you decide | Phase 1, M6 |
+| "No findings isn't a guarantee" | Shown whenever the agent reports nothing | Phase 1, M4 |
+| Steward's change notes and undo | Author mode: every agent change is shown as a diff, with undo and stop | Phase 1, M7 |
+| `REVIEW.md` read from the base or default branch only | LGTMe feeds the default branch's `REVIEW.md` (if present) to the agent as review guidance | Phase 1, M4 |
+| Approval policy with observe mode first | Automation levels start in **observe mode** (show what would have happened, no action) until the accuracy threshold is met | Phase 2 |
+| Review levels and spend limits | Quick/Standard/Deep plus a daily budget, for background pre-review only | Phase 2 |
+
+**Deliberately not adopted:**
+- automatic posting, auto-approve or policy merges (they conflict with principles 1 and 3; only phase 2 opt-in automation, behind observe mode)
+- multi-agent fan-out by default and cloud execution (principle 2; possible later as an opt-in "Deep" level)
+- review levels in phase 1 (premature)
+
+---
+
 ## 1. Product
 
 **LGTMe** ("LGTM" + "me") is a local, one-on-one PR review partner. You review a

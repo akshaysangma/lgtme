@@ -80,6 +80,15 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 ## 6b. Added after mockup review (user decisions)
 | Feature | Priority |
 |---|---|
+| **Intent summary** pinned at the top of each PR (what it tries to do, risky areas, where to look first) | MVP |
+| Proposals need **evidence** (quoted line plus proof); duplicates merged; ordered by severity | MVP |
+| **Correctness-first, quiet by default** agent instructions (no style nitpicks unless asked), configurable per repo | MVP |
+| Reads the repo's **`REVIEW.md`** (default branch only) as review guidance | MVP |
+| "**Were my comments addressed?**" on re-review: the agent proposes resolve or follow-up for each of your earlier threads | MVP |
+| "No findings isn't a guarantee" shown when the agent reports nothing | MVP |
+| Author mode: each agent change shown as a diff with undo and stop | MVP |
+| Automation starts in **observe mode** until accuracy is proven | Phase 2 |
+| Review depth (Quick/Standard/Deep) and a daily budget for background pre-review | Phase 2 |
 | **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | MVP |
 | **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | MVP |
 | **Author mode:** on your own PRs, Claude helps address reviewers' comments (edit, test and push from the PR worktree, each step with your approval) | MVP |
