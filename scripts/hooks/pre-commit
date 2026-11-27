@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Git pre-commit hook (install with `make hooks`):
+#   1. staged .go files must be gofmt-formatted (the staged content is checked,
+#      not the working tree);
+#   2. `gitleaks protect --staged` when gitleaks is installed.
+# Skip once with `git commit --no-verify`.
+#
+# Must stay compatible with bash 3.2 and BSD tools (macOS).
+set -euo pipefail
+
+gofmt_bin=""
+if command -v gofmt >/dev/null 2>&1; then
+	gofmt_bin="gofmt"
+elif command -v go >/dev/null 2>&1 && [ -x "$(go env GOROOT)/bin/gofmt" ]; then
+	gofmt_bin="$(go env GOROOT)/bin/gofmt"
+fi
+
+unformatted=""
+while IFS= read -r -d '' file; do
+	if [ -z "$gofmt_bin" ]; then
+		echo "pre-commit: gofmt not found (install Go or put gofmt on PATH)." >&2
+		exit 1
+	fi
+	if ! out="$(git show ":$file" | "$gofmt_bin" -l 2>&1)"; then
+		echo "pre-commit: gofmt failed on $file:" >&2
+		echo "$out" >&2
+		exit 1
+	fi
+	if [ -n "$out" ]; then
+		unformatted="${unformatted}  ${file}
+"
+	fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.go')
+
+if [ -n "$unformatted" ]; then
+	echo "pre-commit: these staged files are not gofmt-formatted:" >&2
+	printf '%s' "$unformatted" >&2
+	echo "Run 'make fmt' (or gofmt -w <file>), then 'git add' them again." >&2
+	exit 1
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+	if ! gitleaks protect --staged --redact --verbose --no-banner --log-level warn; then
+		echo "pre-commit: gitleaks found a possible secret in the staged changes." >&2
+		exit 1
+	fi
+else
+	echo "pre-commit: gitleaks not installed; skipping the secret scan (https://github.com/gitleaks/gitleaks)." >&2
+fi
