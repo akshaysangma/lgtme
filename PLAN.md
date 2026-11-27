@@ -163,6 +163,54 @@ environment must exclude GitHub tokens (today `session.go` passes `os.Environ()`
 
 ---
 
+## 0.4 M1.5 spike results (Nov 27): these override sections 0 and 4 where they differ
+
+Evidence: `docs/spikes/agents.md` and `docs/spikes/github-review.md`; reproducible
+with `go test -tags spike ./internal/spikes/...`.
+
+**Agents**
+- ✅ Claude Code permission prompts work through LGTMe's MCP **`approve`** tool
+  (`--permission-prompts host --permission-prompt-tool mcp__lgtme__approve`). It receives
+  `{tool_name, input, tool_use_id}`; answer `{"behavior":"allow","updatedInput":…}` or
+  `{"behavior":"deny","message":…}`. This replaces the stdio `can_use_tool` idea.
+- ✅ The MCP round trip (`propose_comment` with typed arguments, result back to the agent)
+  works on **Claude Code and OpenCode (ACP)**. LGTMe's own tools are pre-allowed.
+- ✅ Both agents read the attached PR worktree. ⚠ Claude prefers `cd <wt> && git show …`
+  via Bash, so **`approve` is a policy engine**:
+  - auto-allow read-only inspection scoped to the PR worktree (`git show/diff/log/blame/status`, `cat`, `head`, `grep`/`rg`, `ls`, `find` without `-exec`/`-delete`; compound commands only if every part is read-only)
+  - ask the user for everything else
+  - deny writes outside the worktree
+  
+  The instructions steer reads to `pr_diff`/`pr_file`/`pr_grep`.
+- ⚠ **OpenCode's default policy is allow-all** (it ran shell commands without asking). The
+  OpenCode adapter injects LGTMe's rules with **`OPENCODE_CONFIG_CONTENT`** (verified in
+  V2): `shell`, `edit` and `external_directory` → ask; `lgtme_*` → allow; plus the
+  read-only list. Every ACP profile's conformance test includes "doesn't act without asking".
+
+**GitHub review flow**
+- ⚠ `addPullRequestReviewThread` returns **`thread: null` with no error** for bad
+  anchors (outside the diff, past the end of the file, unknown file, a range starting outside
+  the diff). Treat null as "couldn't anchor" and move the draft into the review body.
+- ⚠ **A review's `commitOID` doesn't pin threads added later**: they anchor to the
+  *current* head. Before posting: re-check the head; if it moved, map drafts to it
+  (or mark them outdated); after posting, verify each new thread's `commit.oid` equals that head.
+- GitHub accepts ranges across two hunks, so LGTMe enforces "one hunk" itself.
+- Only one pending review per PR. Find-or-create = query `reviews(states:[PENDING])`
+  first; always pass `pullRequestReviewId` (otherwise a thread silently creates or
+  joins one).
+- **Replies go inside the pending review** (with `pullRequestReviewId`); without it, a
+  reply is published immediately as its own review.
+- Reconcile markers through `pullRequest.reviewThreads` (REST pending comments have no line info).
+- Own PR: APPROVE and REQUEST_CHANGES fail with `UNPROCESSABLE`, the pending review stays,
+  COMMENT works. A second submit fails with "Could not comment…", which detects a lost response.
+- "You" chip on your own PRs: use `viewerLatestReview` (your own reviews are absent from
+  `latestReviews`); pending reviews come only from `reviews(states:[PENDING])`.
+- Outdated rule matches GitHub's: a thread is outdated when its **anchor (end) line** changes.
+- `internal/github` must return structured GraphQL errors (`type`, `path`, message) and keep partial data.
+- Open (needs a second GitHub account): pending-review privacy; how github.com shows
+  cross-hunk and old-commit threads; whether the marker shows in email notifications;
+  paging beyond 100 threads or 3,000 files.
+
 ## 0.1 Product principles, and ideas adopted from Anthropic (Nov 27)
 
 **Principles** (every feature is checked against these):
