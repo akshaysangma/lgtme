@@ -87,6 +87,7 @@ type Reviewer struct {
 // PR is the dashboard/summary view of a pull request.
 type PR struct {
 	PRRef
+	NodeID         string     `json:"node_id"` // GraphQL id, needed by mutations
 	Title          string     `json:"title"`
 	URL            string     `json:"url"`
 	Author         string     `json:"author"`
@@ -108,7 +109,7 @@ type PR struct {
 }
 
 const prFields = `
-  number title url isDraft state updatedAt body
+  id number title url isDraft state updatedAt body
   additions deletions changedFiles mergeable reviewDecision
   headRefOid headRefName baseRefName
   author { login }
@@ -130,6 +131,7 @@ const prFields = `
 `
 
 type gqlPR struct {
+	ID             string    `json:"id"`
 	Number         int       `json:"number"`
 	Title          string    `json:"title"`
 	URL            string    `json:"url"`
@@ -196,6 +198,7 @@ type gqlPR struct {
 func (g gqlPR) toPR() PR {
 	pr := PR{
 		PRRef:          PRRef{Owner: g.Repository.Owner.Login, Repo: g.Repository.Name, Number: g.Number},
+		NodeID:         g.ID,
 		Title:          g.Title,
 		URL:            g.URL,
 		IsDraft:        g.IsDraft,
