@@ -309,7 +309,9 @@ func (c *acpClient) call(method string, params any, timeout time.Duration) json.
 // LGTMe's permission rules, injected without touching the user's config files.
 const lgtmePermissions = `{"permissions":[{"action":"shell","resource":"*","effect":"ask"},{"action":"edit","resource":"*","effect":"ask"},{"action":"external_directory","resource":"*","effect":"ask"}]}`
 
-func TestOpenCodeACPPermissionsInjected(t *testing.T) { runOpenCode(t, "OPENCODE_CONFIG_CONTENT="+lgtmePermissions) }
+func TestOpenCodeACPPermissionsInjected(t *testing.T) {
+	runOpenCode(t, "OPENCODE_CONFIG_CONTENT="+lgtmePermissions)
+}
 
 func TestOpenCodeACPMCPPermissionAndPRRead(t *testing.T) { runOpenCode(t) }
 
