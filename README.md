@@ -69,7 +69,12 @@ lgtme update --rollback       # put the previous binary back
 | `develop` | tests, then release                   | tag `vX.Y.Z-rc.N` + GitHub pre-release |
 | `main`    | tests, then release                   | tag `vX.Y.Z` + GitHub release (latest) |
 
-Work merges into `develop`. To ship, merge `develop` into `main`. A push to a
+Work is squash-merged into `develop`, with the PR title (a Conventional
+Commit) as the commit message. A bot keeps a `release: vX.Y.Z` PR from
+`develop` to `main` up to date; to ship, merge it with a merge commit. After
+each release, an upgrade test updates the previous release to the new one on
+Linux and macOS. Broken releases can be yanked so `lgtme update` skips them.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the details. A push to a
 commit that is already tagged is skipped: on `main`, when a stable tag points
 at it; on `develop`, when any `v*` tag does. Releases are built with
 GoReleaser for darwin/linux × amd64/arm64 (`CGO_ENABLED=0`).
@@ -101,11 +106,13 @@ Every PR and every release build runs a `security` CI job alongside the tests:
 | `gosec` | Insecure patterns; fails on medium severity and up. Each `#nosec` carries a justification |
 | `gitleaks` | Secrets in the full git history (pinned release binary, checksum-verified) |
 | `zizmor` | Insecure GitHub Actions workflows and Dependabot config |
+| Go fuzzing (nightly) | Panics and broken invariants in version parsing, PR references and agent stream decoding |
 
 All tool versions are pinned. Third-party actions are pinned to full commit
 SHAs, and checkouts don't keep credentials, except in the release job, which
 pushes the tag. Workflow token permissions are read-only, except for
-`contents: write` in the release job. Dependabot opens weekly grouped update
+`contents: write` in the release job and `pull-requests: write` in the job
+that maintains the release PR. Dependabot opens weekly grouped update
 PRs against `develop`. Each release ships an SPDX SBOM per archive
 (`*.sbom.json`), listed in the signed `checksums.txt`.
 
@@ -118,7 +125,12 @@ the same time.
 ## Development
 
 ```sh
-go vet ./...
-go test ./...                 # tests tagged `live` hit real services and are opt-in
+make check                    # gofmt, go mod tidy, go vet, tests
+make lint                     # staticcheck, gosec, govulncheck (CI's pinned versions)
+make hooks                    # gofmt + gitleaks pre-commit, Conventional Commit messages
+make live                     # tests tagged `live` hit real services and are opt-in
 goreleaser check
 ```
+
+Run `make` for all targets, and see [CONTRIBUTING.md](CONTRIBUTING.md) for the
+branch model, commit types and the release flow.
