@@ -44,9 +44,15 @@ type Client struct {
 }
 
 func New(token string) *Client {
+	return NewWithBaseURL(token, "https://api.github.com")
+}
+
+// NewWithBaseURL returns a client for another API root, such as a test
+// server. GraphQL requests go to baseURL + "/graphql".
+func NewWithBaseURL(token, baseURL string) *Client {
 	return &Client{
 		token:   token,
-		baseURL: "https://api.github.com",
+		baseURL: strings.TrimRight(baseURL, "/"),
 		http:    &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -137,35 +143,77 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any,
 	return lastErr
 }
 
+// GraphQLError is the `errors` list of a GraphQL response. Type is GitHub's
+// error class (e.g. UNPROCESSABLE, NOT_FOUND, FORBIDDEN, RATE_LIMITED) and
+// Path the response field it belongs to.
+type GraphQLError struct {
+	Errors []GraphQLErrorItem
+}
+
+type GraphQLErrorItem struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Path    []any  `json:"path"`
+}
+
+func (e *GraphQLError) Error() string {
+	msgs := make([]string, len(e.Errors))
+	for i, it := range e.Errors {
+		msgs[i] = it.Message
+		if it.Type != "" {
+			msgs[i] += " (" + it.Type + ")"
+		}
+	}
+	return "github graphql: " + strings.Join(msgs, "; ")
+}
+
+// HasType reports whether any of the errors has the given type.
+func (e *GraphQLError) HasType(typ string) bool {
+	for _, it := range e.Errors {
+		if it.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
 // GraphQL runs a read-only query; transient failures are retried.
+//
+// When the response has `errors`, the error is a *GraphQLError and any
+// partial `data` has still been decoded into out.
 func (c *Client) GraphQL(ctx context.Context, query string, vars map[string]any, out any) error {
 	return c.graphql(ctx, query, vars, out, true)
 }
 
 // Mutate runs a GraphQL mutation. It is never retried, so a timeout can't
-// cause a duplicate write; callers reconcile instead.
+// cause a duplicate write; callers reconcile instead. Errors and partial
+// data are reported as for GraphQL.
 func (c *Client) Mutate(ctx context.Context, query string, vars map[string]any, out any) error {
 	return c.graphql(ctx, query, vars, out, false)
 }
 
 func (c *Client) graphql(ctx context.Context, query string, vars map[string]any, out any, retry bool) error {
 	var resp struct {
-		Data   json.RawMessage `json:"data"`
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
+		Data   json.RawMessage    `json:"data"`
+		Errors []GraphQLErrorItem `json:"errors"`
 	}
 	if err := c.do(ctx, http.MethodPost, "/graphql", map[string]any{"query": query, "variables": vars}, &resp, retry); err != nil {
 		return err
 	}
-	if len(resp.Errors) > 0 {
-		msgs := make([]string, len(resp.Errors))
-		for i, e := range resp.Errors {
-			msgs[i] = e.Message
-		}
-		return fmt.Errorf("github graphql: %s", strings.Join(msgs, "; "))
+	var decodeErr error
+	if len(resp.Data) > 0 && string(resp.Data) != "null" && out != nil {
+		decodeErr = json.Unmarshal(resp.Data, out)
 	}
-	return json.Unmarshal(resp.Data, out)
+	if len(resp.Errors) > 0 {
+		return &GraphQLError{Errors: resp.Errors}
+	}
+	if decodeErr != nil {
+		return fmt.Errorf("github graphql: decoding data: %w", decodeErr)
+	}
+	if len(resp.Data) == 0 || string(resp.Data) == "null" {
+		return errors.New("github graphql: response has no data")
+	}
+	return nil
 }
 
 // Viewer returns the authenticated user's login.
