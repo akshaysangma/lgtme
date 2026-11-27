@@ -73,10 +73,18 @@ type Release struct {
 	Draft      bool    `json:"draft"`
 	Prerelease bool    `json:"prerelease"`
 	HTMLURL    string  `json:"html_url"`
+	Body       string  `json:"body"`
 	Assets     []Asset `json:"assets"`
 
 	Version Version `json:"-"`
 }
+
+// YankedMarker in a release body marks the release as yanked: the updater
+// never offers it. scripts/yank.sh and scripts/unyank.sh add and remove it.
+const YankedMarker = "<!-- lgtme:yanked -->"
+
+// Yanked reports whether the release has been withdrawn.
+func (r *Release) Yanked() bool { return strings.Contains(r.Body, YankedMarker) }
 
 // Asset is a release asset. URL is the API URL, which serves the bytes when
 // requested with Accept: application/octet-stream (works for private repos).
@@ -169,8 +177,8 @@ func (u *Updater) get(ctx context.Context, url, accept string, limit int64) ([]b
 	return data, nil
 }
 
-// Latest returns the newest release on the channel. Tags that aren't
-// vX.Y.Z[-rc.N] are ignored.
+// Latest returns the newest release on the channel. Drafts, yanked releases
+// and tags that aren't vX.Y.Z[-rc.N] are ignored.
 func (u *Updater) Latest(ctx context.Context, channel Channel) (*Release, error) {
 	if _, err := ParseChannel(string(channel)); err != nil {
 		return nil, err
@@ -194,7 +202,7 @@ func (u *Updater) Latest(ctx context.Context, channel Channel) (*Release, error)
 	var best *Release
 	for i := range all {
 		r := &all[i]
-		if r.Draft {
+		if r.Draft || r.Yanked() {
 			continue
 		}
 		v, err := ParseVersion(r.TagName)

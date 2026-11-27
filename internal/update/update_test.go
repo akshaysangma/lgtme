@@ -153,6 +153,17 @@ func (f *fixture) addRelease(tag string, draft, prerelease bool, assetNames ...s
 	})
 }
 
+// yank marks an existing release the way scripts/yank.sh does.
+func (f *fixture) yank(tag string) {
+	for _, r := range f.releases {
+		if r["tag_name"] == tag {
+			r["body"] = "**⚠ Yanked:** broken\n" + YankedMarker + "\n\n## Changelog\n"
+			return
+		}
+	}
+	f.t.Fatalf("no release %s to yank", tag)
+}
+
 // publish adds a fully signed release whose binary prints binVersion.
 func (f *fixture) publish(tag, binVersion string) {
 	archive := ArchiveName(tag, testOS, testArch)
@@ -254,6 +265,56 @@ func TestLatestPerChannel(t *testing.T) {
 	u.Current = "v0.2.1"
 	if _, newer, err := u.Check(context.Background(), RC); err != nil || newer {
 		t.Errorf("Check at latest: newer=%v err=%v", newer, err)
+	}
+}
+
+func TestLatestSkipsYanked(t *testing.T) {
+	f := newFixture(t)
+	f.addRelease("v0.1.0", false, false)
+	f.addRelease("v0.2.0", false, false)
+	f.addRelease("v0.2.1-rc.1", false, true)
+	f.addRelease("v0.2.1-rc.2", false, true)
+	f.yank("v0.2.0")
+	f.yank("v0.2.1-rc.2")
+
+	if got := f.latest(Stable).TagName; got != "v0.1.0" {
+		t.Errorf("stable latest = %s, want v0.1.0", got)
+	}
+	if got := f.latest(RC).TagName; got != "v0.2.1-rc.1" {
+		t.Errorf("rc latest = %s, want v0.2.1-rc.1", got)
+	}
+
+	// --check: a yanked release is never reported as an update.
+	if rel, newer, err := f.updater().Check(context.Background(), Stable); err != nil || newer || rel.TagName != "v0.1.0" {
+		t.Errorf("Check = %v, %v, %v; want v0.1.0, not newer", rel, newer, err)
+	}
+
+	// A body that only mentions the word "yanked" doesn't count.
+	f.releases = nil
+	f.addRelease("v0.3.0", false, false)
+	f.releases[0]["body"] = "Fixes the bug that got v0.2.0 yanked."
+	if got := f.latest(Stable).TagName; got != "v0.3.0" {
+		t.Errorf("stable latest = %s, want v0.3.0", got)
+	}
+
+	f.yank("v0.3.0")
+	if _, err := f.updater().Latest(context.Background(), Stable); err == nil {
+		t.Error("want error when every release is yanked")
+	}
+}
+
+func TestBackgroundCheckSkipsYanked(t *testing.T) {
+	f := newFixture(t)
+	f.publish("v0.2.0", "v0.2.0")
+	f.yank("v0.2.0")
+	c := &backgroundCheck{
+		current:    "v0.1.0",
+		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
+		now:        time.Now,
+		newUpdater: func(context.Context) *Updater { return f.updater() },
+	}
+	if got := c.start(context.Background(), 3*time.Second)(); got != "" {
+		t.Fatalf("notice for a yanked release: %q", got)
 	}
 }
 
