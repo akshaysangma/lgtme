@@ -51,6 +51,11 @@ sboms:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  # The installer is listed too, so the signed checksums.txt covers every
+  # file users download from a release.
+  extra_files:
+    - glob: ./scripts/install.sh
+      name_template: install.sh
 
 # checksums.txt is signed with our own ed25519 key; `lgtme update` verifies
 # the signature before trusting any checksum.
@@ -70,6 +75,12 @@ release:
     owner: akshaysangma
     name: lgtme
   prerelease: auto
+  # Every release carries the one-line installer, so
+  # https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh
+  # always serves the one from the latest stable release.
+  extra_files:
+    - glob: ./scripts/install.sh
+      name_template: install.sh
 
 changelog:
   use: git

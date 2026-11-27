@@ -7,7 +7,45 @@ single static binary.
 
 ## Install
 
-**From a release (macOS and Linux, amd64 and arm64):** download
+macOS and Linux, amd64 and arm64:
+
+```sh
+curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
+```
+
+Release candidates, or one exact version:
+
+```sh
+curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh -s -- --channel rc
+curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh -s -- --version v0.2.0
+```
+
+- **Where it goes:** `~/.local/bin/lgtme`. Choose another directory with
+  `--dir <path>` (or `LGTME_INSTALL_DIR`). The installer creates the directory
+  if needed, never uses `sudo`, and prints the line to add to your shell
+  config if the directory isn't on your `PATH`. `--help` lists every option.
+- **Verification:** the installer checks the archive's SHA-256 against the
+  release's `checksums.txt`, and the `checksums.txt` ed25519 signature against
+  the LGTMe key embedded in the script. Signature checks need OpenSSL 3. If
+  your `openssl` can't check ed25519 signatures (macOS ships LibreSSL), the
+  installer says so and relies on the checksum alone. After that, `lgtme
+  update` always checks signatures. If any check fails, nothing is installed.
+- **Updates:** run `lgtme update` (see [Updating](#updating)).
+- **Uninstall:** `rm ~/.local/bin/lgtme`, and `rm -rf ~/.lgtme` to delete
+  LGTMe's data too.
+
+**While the repository is private,** anonymous downloads get a 404, so you
+need GitHub access: run `gh auth login` first (or set `GH_TOKEN`). The
+installer uses `GH_TOKEN`/`GITHUB_TOKEN` or `gh auth token`, and never prints
+the token. To fetch the script itself, use `gh`:
+
+```sh
+gh release download --repo akshaysangma/lgtme --pattern install.sh --output - | sh
+# Until the first stable release exists, take the script from develop:
+gh api -H 'Accept: application/vnd.github.raw' 'repos/akshaysangma/lgtme/contents/scripts/install.sh?ref=develop' | sh -s -- --channel rc
+```
+
+**Manually from a release:** download
 `lgtme_<version>_<os>_<arch>.tar.gz` from
 [Releases](https://github.com/akshaysangma/lgtme/releases), then:
 
