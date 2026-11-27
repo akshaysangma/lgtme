@@ -29,7 +29,23 @@ jobs:
 
       # Live tests are behind the `live` build tag and never run in CI.
       - name: Test
-        run: go test -race ./...
+        run: go test -race -coverprofile=coverage.out ./...
+
+      - name: Coverage summary
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          total="$(go tool cover -func=coverage.out | awk '/^total:/ { print $NF }')"
+          echo "Total coverage ($OS): $total"
+          echo "### Coverage ($OS): $total" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.os }}
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Cross-compile
         if: runner.os == 'Linux'
@@ -41,6 +57,43 @@ jobs:
             GOOS="${target%/*}" GOARCH="${target#*/}" \
               go build -trimpath -ldflags "-s -w" -o /dev/null ./cmd/lgtme
           done
+
+  hygiene:
+    name: hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error title=gofmt::These files are not gofmt-formatted (run 'make fmt'):"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go mod tidy
+        run: |
+          if ! go mod tidy -diff; then
+            echo "::error title=go mod tidy::go.mod/go.sum are not tidy; run 'go mod tidy' and commit the result."
+            exit 1
+          fi
+
+      - name: check-generated
+        run: |
+          go generate ./...
+          if ! git diff --exit-code || [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "::error title=Generated files out of date::Run 'go generate ./...' and commit the result."
+            exit 1
+          fi
 
   security:
     name: security
