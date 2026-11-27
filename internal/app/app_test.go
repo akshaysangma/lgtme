@@ -537,7 +537,7 @@ func TestAllowForThisPR(t *testing.T) {
 func TestOwnPRCanOnlyComment(t *testing.T) {
 	e := newEnv(t, "me")
 	e.view(t)
-	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil)
+	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false)
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Code != "own_pr" {
 		t.Fatalf("err = %v", err)

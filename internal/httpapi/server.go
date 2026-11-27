@@ -216,7 +216,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeError(w http.ResponseWriter, err error) {
 	var ae *app.Error
 	if errors.As(err, &ae) {
-		writeJSON(w, ae.Status, map[string]string{"error": ae.Msg, "code": ae.Code})
+		body := map[string]any{"error": ae.Msg, "code": ae.Code}
+		if ae.Details != nil {
+			body["details"] = ae.Details
+		}
+		writeJSON(w, ae.Status, body)
 		return
 	}
 	var mbe *http.MaxBytesError
@@ -560,15 +564,16 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Event    string  `json:"event"`
-		Body     string  `json:"body"`
-		DraftIDs []int64 `json:"draftIds"`
+		Event          string  `json:"event"`
+		Body           string  `json:"body"`
+		DraftIDs       []int64 `json:"draftIds"`
+		IncludeForeign bool    `json:"includeForeign"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	res, err := s.App.Submit(r.Context(), ref, req.Event, req.Body, req.DraftIDs)
+	res, err := s.App.Submit(r.Context(), ref, req.Event, req.Body, req.DraftIDs, req.IncludeForeign)
 	if err != nil {
 		writeError(w, err)
 		return

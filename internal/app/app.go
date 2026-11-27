@@ -23,9 +23,10 @@ import (
 
 // Error is an error with an HTTP status and a stable code for the UI.
 type Error struct {
-	Status int
-	Code   string
-	Msg    string
+	Status  int
+	Code    string
+	Msg     string
+	Details any // optional structured details for the UI
 }
 
 func (e *Error) Error() string { return e.Msg }

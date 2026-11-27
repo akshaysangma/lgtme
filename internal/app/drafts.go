@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -218,7 +219,9 @@ func (j journal) ItemDone(r submit.ItemResult) error {
 }
 
 // Submit posts the chosen drafts as one GitHub review.
-func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, draftIDs []int64) (*SubmitResult, error) {
+// includeForeign publishes comments the user started on github.com in the
+// same pending review (they're refused, with details, otherwise).
+func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, draftIDs []int64, includeForeign bool) (*SubmitResult, error) {
 	switch event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
@@ -279,10 +282,16 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 	}
 	res, err := submit.Submit(ctx, a.cfg.GitHub, submit.Request{
 		PR: ref, PRNodeID: meta.NodeID, Event: event, Body: body, Drafts: drafts, ExpectedHead: meta.HeadSHA, OwnPR: own,
+		IncludeForeign: includeForeign,
 	}, journal{a: a, id: subID})
 	if err != nil {
 		_ = a.cfg.Store.FinishSubmission(context.Background(), subID, "failed", "")
+		var fe *submit.ForeignPendingError
 		switch {
+		case errors.As(err, &fe):
+			return nil, &Error{Status: http.StatusConflict, Code: "foreign_pending", Msg: fmt.Sprintf(
+				"Your pending review on GitHub already has %d comment(s) you wrote there. Submit again including them, or remove them on GitHub first.", fe.Count),
+				Details: foreignDetails(fe)}
 		case errors.Is(err, submit.ErrHeadMoved):
 			return nil, errf(http.StatusConflict, "head_moved", "The PR has new commits since these drafts were written. Reload and re-check them.")
 		case errors.Is(err, submit.ErrOwnPRVerdict):
@@ -296,7 +305,8 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		ids[i] = d.ID
 	}
 	props, _ := a.cfg.Store.Proposals(ctx, ps.key)
-	if err := a.cfg.Store.MarkPosted(ctx, ids); err != nil {
+	// The review is public now: record it even if the browser went away.
+	if err := a.cfg.Store.MarkPosted(context.Background(), ids); err != nil {
 		a.log.Warn("mark posted", "err", err)
 	}
 	for _, id := range ids {
@@ -315,4 +325,18 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		}
 	}
 	return &SubmitResult{URL: res.URL, Inline: inline, BodyNotes: res.BodyNotes}, nil
+}
+
+type foreignComment struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Body string `json:"body"`
+}
+
+func foreignDetails(fe *submit.ForeignPendingError) map[string]any {
+	cs := make([]foreignComment, len(fe.Comments))
+	for i, c := range fe.Comments {
+		cs[i] = foreignComment{Path: c.Path, Line: c.Line, Body: c.Body}
+	}
+	return map[string]any{"reviewUrl": fe.ReviewURL, "count": fe.Count, "comments": cs}
 }

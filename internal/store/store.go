@@ -138,6 +138,9 @@ var migrations = []string{
 	`CREATE TABLE allowed_actions (
 		pr_key TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL,
 		PRIMARY KEY (pr_key, action));`,
+	// 4: posted drafts are kept (marked) rather than deleted, so their ids
+	// (used in GitHub markers) are never reused for new drafts.
+	`ALTER TABLE drafts ADD COLUMN posted_at INTEGER;`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -561,7 +564,7 @@ func scanDraft(r scanner) (*Draft, error) {
 }
 
 func (s *Store) Draft(ctx context.Context, id int64) (*Draft, error) {
-	d, err := scanDraft(s.db.QueryRowContext(ctx, `SELECT `+draftCols+` FROM drafts WHERE id = ?`, id))
+	d, err := scanDraft(s.db.QueryRowContext(ctx, `SELECT `+draftCols+` FROM drafts WHERE id = ? AND posted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -569,7 +572,7 @@ func (s *Store) Draft(ctx context.Context, id int64) (*Draft, error) {
 }
 
 func (s *Store) Drafts(ctx context.Context, prKey string) ([]Draft, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+draftCols+` FROM drafts WHERE pr_key = ? ORDER BY id`, prKey)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+draftCols+` FROM drafts WHERE pr_key = ? AND posted_at IS NULL ORDER BY id`, prKey)
 	if err != nil {
 		return nil, err
 	}
@@ -586,7 +589,7 @@ func (s *Store) Drafts(ctx context.Context, prKey string) ([]Draft, error) {
 }
 
 func (s *Store) UpdateDraft(ctx context.Context, id int64, body, severity string) (*Draft, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE drafts SET body = ?, severity = ? WHERE id = ?`, body, severity, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE drafts SET body = ?, severity = ? WHERE id = ? AND posted_at IS NULL`, body, severity, id)
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +609,7 @@ func (s *Store) DeleteDraft(ctx context.Context, id int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE proposals SET state = 'proposed', draft_id = NULL WHERE draft_id = ?`, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM drafts WHERE id = ? AND posted_at IS NULL`, id)
 	if err != nil {
 		return err
 	}
@@ -655,7 +658,7 @@ func (s *Store) MarkPosted(ctx context.Context, draftIDs []int64) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE proposals SET state = 'posted', draft_id = NULL WHERE draft_id = ?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE drafts SET posted_at = ? WHERE id = ?`, now(), id); err != nil {
 			return err
 		}
 	}

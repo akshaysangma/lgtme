@@ -29,6 +29,8 @@ type Permission struct {
 	MessageID int64  `json:"messageId"`
 	Tool      string `json:"tool"`
 	Summary   string `json:"summary"`
+	Detail    string `json:"detail,omitempty"`   // everything being approved, untruncated
+	RunsCode  bool   `json:"runsCode,omitempty"` // runs code from the PR (tests, builds)
 	Reason    string `json:"reason"`
 	State     string `json:"state"` // pending | allowed | denied | cancelled
 	// CanRemember: the card may offer "Allow for this PR".
@@ -137,7 +139,7 @@ func (h bridgeHandler) Approve(ctx context.Context, session string, args bridge.
 	a.permMu.Lock()
 	a.permN++
 	p := &Permission{ID: "perm-" + strconv.FormatInt(a.permN, 10), ThreadID: threadID, MessageID: msgID, Tool: friendlyTool(args.ToolName),
-		Summary: v.Summary, Reason: v.Reason, State: "pending", CanRemember: canRemember,
+		Summary: v.Summary, Detail: v.Detail, RunsCode: v.RunsCode, Reason: v.Reason, State: "pending", CanRemember: canRemember,
 		prKey: ps.key, action: action, answer: make(chan bool, 1)}
 	a.perms[p.ID] = p
 	snap := *p
