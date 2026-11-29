@@ -72,13 +72,13 @@ func TestCodeColours(t *testing.T) {
 
 	// The setting: off is plain, remembered; on again colours.
 	h.click(`[data-act="colours"]`)
-	h.waitJS("plain", `!document.querySelector('#diff td.code span')`)
+	h.waitJS("plain", `!document.querySelector('#diff td.code span:not(.ch)')`)
 	if v := h.str(`document.querySelector('[data-act="colours"]').getAttribute('aria-pressed')`); v != "false" {
 		t.Errorf("aria-pressed %q", v)
 	}
 	h.open("acme/payments/482")
 	time.Sleep(500 * time.Millisecond)
-	if n := h.count(`#diff td.code span`); n != 0 {
+	if n := h.count(`#diff td.code span:not(.ch)`); n != 0 {
 		t.Errorf("colours came back after a reload with the setting off (%d spans)", n)
 	}
 	h.click(`[data-act="colours"]`)

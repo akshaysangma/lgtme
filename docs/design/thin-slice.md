@@ -663,6 +663,16 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   Lines build `<span class="tk|ts|tc|tn|tt|tf|ta">` from the runs (no HTML from the server); a line
   whose runs don't fit its text stays plain. The header's Colours button turns them off
   (`localStorage` `lgtme.codeColours`).
+- Changed parts within a line (`intraline.ts`): within a hunk, each run of removed lines and the
+  added lines after it are paired in order when the counts are close (they differ by at most
+  one, or a quarter of the longer run). Each pair is compared by tokens (words, whitespace, single
+  other characters; longest common subsequence after the common ends); the differing tokens become
+  ranges, a lone space between two of them joins them, and an indentation change alone isn't
+  marked. No marks when more than half of a line's non-space text changed; a token-count bound
+  checks that before the comparison runs. A file spends at most 3M comparison cells in all
+  (`FILE_CELLS`; one pair at most 250k); lines after that get no marks. Computed once per file
+  model when the file is open; lines get their ranges as a prop and `codeText` layers them over the
+  colour runs as `ch` spans (`tk ch` when a coloured word changed).
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with
   http/https only).
