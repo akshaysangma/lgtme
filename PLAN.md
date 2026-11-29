@@ -33,6 +33,39 @@ is allowed silently, anything else asks inline, with "Allow once", "Allow for
 this PR" (remembered for that exact action) and "Deny". `LGTME_ALWAYS_ASK=1`
 forces asking regardless of the user's mode.
 
+## Release plan (Nov 29, user decision)
+
+Get the basic goals out first: you can install LGTMe, open any PR, review it
+with your own agent safely and reliably, and post one review.
+
+**Release 1 (v0.1.0)**
+- Done: the core loop (open, ask, stream, propose, drafts, submit with
+  reconciliation), permissions (policy, Allow once / for this PR, your own
+  agent mode respected), Claude Code, split view, rendered Markdown, design
+  view, curl installer and signed updates, three security/UX/e2e reviews.
+- Merging: OpenCode + Gemini CLI (#18), Codex (#19), hiding tests/docs/config/
+  generated files (#22).
+- To do: dogfood fixes (remembered permission re-prompting, brace expansion,
+  trusted clone on a feature branch, anchor from quoted text, answered
+  permission buttons); a simple home page (recent PRs, review requested, paste
+  a link); model picker; final Fable security and code review of everything
+  since the last review; Mac (Apple Silicon) validation by the maintainer;
+  Gemini/Codex live tests where logged in, else marked experimental; go public
+  (SECURITY.md checklist, logo trademark check); merge the release PR.
+
+**Phase 2: smarter review, still led by you.** Claim checking and the GitHub
+conversation (absorbs M6 re-review: threads, reply/resolve, Verify author
+replies, Double-check agent claims); check against intent; test sanity check;
+reading aids (syntax highlighting, expand context, intra-line highlights,
+images, rendered Markdown beside source); suggested changes (from M5); side
+remark to finding; fresh-context second opinion; "Why did CI fail?"; usage
+limits; re-anchoring UI; full dashboard.
+
+**Phase 3: opt-in learning, background and automation.** Learning your review
+style (playbook, skill export, insights); background pre-review; automation
+(observe, level 2, level 3); author mode (from M7: the agent edits and pushes
+only with approval, a change of stance from read-only review).
+
 ---
 
 ## 0. Changes from verification round 2 (Fable 5.2, Nov 27): these override anything below
