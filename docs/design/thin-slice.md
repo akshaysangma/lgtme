@@ -181,8 +181,12 @@ where `codex login` has been done.
   servers still load (unlike Claude's `--strict-mcp-config`).
 - **Permissions:** unless your Codex config sets `approval_policy = "never"` or
   `sandbox_mode = "danger-full-access"` (then LGTMe passes your settings through and the UI
-  shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (only Codex's known-safe
-  read-only commands run without asking) and `sandbox: "read-only"`. `LGTME_ALWAYS_ASK=1` always
+  shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (every command asks, unless one of the user's
+  own exec-policy rules in `~/.codex/rules` allows it) and `sandbox: "read-only"`, and refuses a
+  Codex older than 0.149.0 (from `initialize`'s `userAgent`), whose `untrusted` still ran its
+  known-safe list (`cat`, `rg`, `git show`…) silently. The read-only sandbox reads the whole disk;
+  restricting readable roots needs Codex's experimental permission profiles
+  (`thread/start.permissions`), which LGTMe doesn't use yet. `LGTME_ALWAYS_ASK=1` always
   pins them. Approval requests go to `Spec.Approve` (LGTMe's policy, remembered actions, then
   you): `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
   wrapper is unwrapped; another folder becomes `cd <dir> && …`; network prompts → `WebFetch`),

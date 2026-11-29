@@ -146,8 +146,10 @@ and goes through the same approvals:
 - **Codex:** LGTMe talks to it through `codex app-server`, Codex's own
   protocol, so you need a Codex CLI that has it (I built against 0.172.0).
   It runs with a read-only sandbox: it can read the PR but can't change
-  anything, and anything beyond Codex's own list of safe read-only commands
-  asks you first. If your `~/.codex/config.toml` sets `approval_policy =
+  anything, and every command asks you first (LGTMe needs Codex 0.149.0 or
+  later; older ones run their own list of "safe" commands without asking).
+  Codex's sandbox can't limit what it reads: a command you allow, or one your
+  own Codex rules (`~/.codex/rules`) allow, can read any file your user can. If your `~/.codex/config.toml` sets `approval_policy =
   "never"` or `sandbox_mode = "danger-full-access"`, LGTMe keeps your setting.
   When you deny something, Codex is only told it was declined, not why. It's
   wired up and tested against a fake app-server, but I haven't tried it

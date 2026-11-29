@@ -37,9 +37,13 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   gives its sessions rules under which every action except reading the PR and
   using LGTMe's own tools goes through the same approvals.
   Codex runs with its read-only sandbox (it can read the PR but write nothing)
-  and its `untrusted` approval policy, so every command outside Codex's own
-  list of safe read-only commands, every file change, network request and
-  extra permission it asks for goes through the same approvals. LGTMe answers
+  and its `untrusted` approval policy, so every command, file change, network
+  request and extra permission it asks for goes through the same approvals.
+  LGTMe needs Codex 0.149.0 or later for this: older versions run Codex's own
+  list of "safe" commands (`cat`, `rg`, `git show`…) without asking. Codex's
+  read-only sandbox can read any file your user can, so a command allowed by
+  one of your own Codex rules (`~/.codex/rules`), which runs without asking,
+  can read outside the PR too. LGTMe answers
   each request once and never grants it "for the session"; only the
   permissions you allow are granted. If your own Codex config never asks or
   gives full access, LGTMe keeps that, as it does for Claude Code's mode. For
