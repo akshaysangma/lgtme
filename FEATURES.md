@@ -63,7 +63,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Stop button (interrupts Claude cleanly) | MVP |
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
-| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). "Always allow" rules are stored by LGTMe | MVP |
+| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). Read-only inspection, including simple brace lists like `a/{b,c}.go`, runs without asking. "Always allow" rules are stored by LGTMe | MVP |
 | Model and effort picker per PR | v1 |
 | "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
 | Channels mode (interactive Claude session) as an alternative to streaming mode | Later |

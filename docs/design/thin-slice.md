@@ -295,7 +295,9 @@ command is on the read-only list (git `show|diff|log|blame|status|ls-files|rev-p
 `sed -n` without `w`/`e`), `cd` targets and absolute path arguments are inside Worktree/Home, git
 runs in exactly the Worktree or Home root (a PR subfolder can be a bare repo), and there
 are no redirections to files (`2>&1`, `>/dev/null` allowed), command/process substitution,
-background jobs, subshell assignments or env-var prefixes · anything unparsable → ask ·
+background jobs, subshell assignments or env-var prefixes · simple brace groups are expanded
+first, so each resulting path is checked (`wc -l a/{b,c}.go`: unquoted comma lists of plain
+words, not nested, no `..`, at most 64 words); other brace expansion asks · anything unparsable → ask ·
 Edit/Write/MultiEdit/NotebookEdit → ask (deny if the path is outside Worktree/Home) ·
 WebFetch/WebSearch/other MCP tools → ask. Paths are checked lexically; that is safe because the
 workspace checks PRs out with `core.symlinks=false` (links become files holding the target), and
