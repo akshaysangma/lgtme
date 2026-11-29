@@ -1310,3 +1310,45 @@ func TestInstallScriptLint(t *testing.T) {
 		t.Errorf("last line is %q, want main \"$@\"", last)
 	}
 }
+
+// --agent and --mode (or their variables) are saved through the installed
+// lgtme; without them and without a terminal nothing is asked or saved.
+func TestInstallAgentChoice(t *testing.T) {
+	t.Parallel()
+	recorder := func(goos, goarch string) []tarEntry {
+		body := "#!/bin/sh\nif [ \"$1\" = agent ]; then echo \"$*\" >> \"$HOME/agent-args\"; echo saved; exit 0; fi\n" +
+			fmt.Sprintf("echo \"lgtme v0.2.0 (abc1234, 2026-11-27T00:00:00Z) %s/%s\"\n", goos, goarch)
+		return []tarEntry{{name: "lgtme", body: body, mode: 0o755}}
+	}
+	for name, c := range map[string]struct {
+		opts installOpts
+		want string
+	}{
+		"flags":       {installOpts{args: []string{"--agent", "claude", "--mode", "auto"}}, "agent claude --mode auto\n"},
+		"variables":   {installOpts{env: []string{"LGTME_INSTALL_AGENT=codex", "LGTME_INSTALL_MODE=settings"}}, "agent codex --mode settings\n"},
+		"agent only":  {installOpts{args: []string{"--agent=claude"}}, "agent claude\n"},
+		"no terminal": {installOpts{}, ""},
+		"yes":         {installOpts{args: []string{"--yes"}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeGitHub(t)
+			f.addRelease(newRelease(t, f.key, "v0.2.0", recorder))
+			c.opts.token = fakeToken
+			r := f.install(t, c.opts).ok(t)
+			got, _ := os.ReadFile(filepath.Join(r.home, "agent-args")) // #nosec G304 -- test temp file
+			if string(got) != c.want {
+				t.Errorf("lgtme agent calls %q, want %q\n%s", got, c.want, r.out)
+			}
+			if c.want != "" && !strings.Contains(r.out, "agent     saved") {
+				t.Errorf("output lacks the saved choice:\n%s", r.out)
+			}
+			if strings.Contains(r.out, "Which agent") {
+				t.Errorf("asked without a terminal:\n%s", r.out)
+			}
+		})
+	}
+	f := newFakeGitHub(t)
+	f.release("v0.2.0")
+	f.install(t, installOpts{token: fakeToken, args: []string{"--mode", "auto"}}).fails(t, "--mode needs --agent")
+}

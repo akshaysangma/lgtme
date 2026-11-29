@@ -18,7 +18,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 ## 2. PR dashboard
 | Feature | Priority |
 |---|---|
-| **Home page** (`lgtme open` without a PR, or the logo on a PR page): paste a PR link or `owner/repo#N` to open it; **Review requested from you** (yours or a team's), **Your pull requests**, **Recent in LGTMe** with your unsent drafts and AI threads; draft, team and merged hints; GitHub results cached for a minute and refreshed quietly, with a clear message when offline, rate-limited or the token is refused; keyboard: `/` paste, `j`/`k` move, Enter open, `r` refresh | Done |
+| **Home page** (`lgtme open` without a PR, or the logo on a PR page): paste a PR link or `owner/repo#N` to open it; **Review requested from you** (yours or a team's), **Your pull requests**, **Recent in LGTMe** with your unsent drafts and AI threads; draft, team and merged hints; GitHub results cached for a minute and refreshed quietly, with a clear message when offline, rate-limited or the token is refused; an **Agent** card with the agent, the permission mode it reported and the default model to change; keyboard: `/` paste, `j`/`k` move, Enter open, `r` refresh | Done |
 | Three lists: **Needs your review**, **Your PRs**, **Reviewed by you** | MVP |
 | CI status per PR (passing, failing, running, none) with a hover list of each check and a link to its logs | MVP |
 | Approval status: review decision plus each reviewer's latest state (approved, changes requested, commented, pending) | MVP |
@@ -50,7 +50,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | **Code colours:** syntax highlighting in the diff, always on; whole files are tokenized on the server (Chroma) so multi-line comments and strings come out right; plain text shows first and colours arrive in the background, files on screen first; a muted palette of seven roles that avoids the diff's green and red and the AI's indigo; generated, minified and very large files and very long lines stay plain | Done |
 | **Changed part within a line:** a removed line and the added line that replaces it (paired in order within a hunk, when the runs of lines are about as long) mark the words that differ with a stronger tint and an underline, over the code colours, in the unified and split views; no marks when more than half of a line changed | Done |
 | **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted (headings, lists, task lists, tables, quotes, images from the PR), changed blocks marked, removed text where it was; select a block to ask or comment on its lines | Done |
-| **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads, drafts and requests in them show in a banner above the diff; agent instructions and skills, files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (`*.config.js`, `conftest.py`, `Makefile`…), CI, CODEOWNERS, licences, manifests, deploy files, API contracts and translations are never hidden; a "runs code" permission card and the submit dialog name the hidden files you haven't opened | Done |
+| **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads, drafts and requests in them show in a banner above the diff; agent instructions and skills, files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (`*.config.js`, `conftest.py`, `Makefile`…), CI, CODEOWNERS, licences, manifests, deploy files, API contracts and translations are never hidden; the submit dialog names the hidden files you haven't opened | Done |
 | Rendered Markdown side by side with its source; rendered old version | Later |
 
 ## 4. Asking Claude (the core)
@@ -65,7 +65,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Stop button (interrupts Claude cleanly) | MVP |
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
-| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). Read-only inspection, including simple brace lists like `a/{b,c}.go`, runs without asking. "Always allow" rules are stored by LGTMe | MVP |
+| Permissions: the agent runs with your own CLI permission settings and full environment, like a session in your terminal; whenever it would ask you, the request shows in the thread with the full command or input, to allow once or deny. LGTMe adds no rules of its own | MVP |
 | Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode and Codex report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
 | Effort picker per PR | v1 |
 | On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |

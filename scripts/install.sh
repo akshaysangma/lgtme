@@ -43,13 +43,20 @@ Options:
                        installs the newest release of either kind
   --version vX.Y.Z     install this exact release (e.g. v0.2.0 or v0.2.0-rc.1)
   --dir PATH           install directory (default: \$HOME/.local/bin)
-  -y, --yes            accepted for scripts (as is LGTME_INSTALL_YES); the
-                       installer never prompts
+  --agent NAME         the agent CLI LGTMe uses: claude, opencode or codex
+  --mode MODE          its permission mode (\`lgtme agent NAME -modes\` lists
+                       them; "settings" leaves it to the CLI's own settings)
+  -y, --yes            don't ask which agent and mode to use
   -h, --help           show this help
 
+In a terminal, without --agent or --yes, the installer asks which installed
+agent LGTMe uses and its permission mode. Change them later with
+\`lgtme agent\` or on LGTMe's home page.
+
 Environment:
-  LGTME_INSTALL_CHANNEL, LGTME_INSTALL_VERSION and LGTME_INSTALL_DIR set
-  the same options (flags win).
+  LGTME_INSTALL_CHANNEL, LGTME_INSTALL_VERSION, LGTME_INSTALL_DIR,
+  LGTME_INSTALL_AGENT, LGTME_INSTALL_MODE and LGTME_INSTALL_YES set the same
+  options (flags win).
   GH_TOKEN or GITHUB_TOKEN  GitHub token to use; otherwise \`gh auth token\`
                             is tried, then anonymous access.
   NO_COLOR                  disable colours.
@@ -107,29 +114,40 @@ parse_args() {
 	CHANNEL="${LGTME_INSTALL_CHANNEL:-stable}"
 	VERSION="${LGTME_INSTALL_VERSION:-}"
 	INSTALL_DIR="${LGTME_INSTALL_DIR:-}"
+	AGENT="${LGTME_INSTALL_AGENT:-}"
+	MODE="${LGTME_INSTALL_MODE:-}"
+	YES="${LGTME_INSTALL_YES:-}"
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		-h | --help)
 			usage
 			exit 0
 			;;
-		-y | --yes) ;; # nothing to confirm: the installer never prompts
-		--channel | --version | --dir)
+		-y | --yes) YES=1 ;;
+		--channel | --version | --dir | --agent | --mode)
 			[ $# -ge 2 ] || usage_error "$1 needs a value"
 			case "$1" in
 			--channel) CHANNEL=$2 ;;
 			--version) VERSION=$2 ;;
 			--dir) INSTALL_DIR=$2 ;;
+			--agent) AGENT=$2 ;;
+			--mode) MODE=$2 ;;
 			esac
 			shift
 			;;
 		--channel=*) CHANNEL=${1#*=} ;;
 		--version=*) VERSION=${1#*=} ;;
 		--dir=*) INSTALL_DIR=${1#*=} ;;
+		--agent=*) AGENT=${1#*=} ;;
+		--mode=*) MODE=${1#*=} ;;
 		*) usage_error "unknown option: $1" ;;
 		esac
 		shift
 	done
+
+	if [ -n "$MODE" ] && [ -z "$AGENT" ]; then
+		usage_error "--mode needs --agent"
+	fi
 
 	case "$CHANNEL" in
 	stable | rc) ;;
@@ -684,6 +702,69 @@ smoke_test() {
 	say "${BOLD}${st_out}${RESET}"
 }
 
+# pick QUESTION FIRST CHOICES asks on the terminal for one of CHOICES (one
+# per line) and prints it; FIRST, unless "", is an extra first option printed
+# as "settings". Enter picks the first option.
+pick() {
+	pk_n=0
+	printf '\n%s\n' "$1" >/dev/tty
+	if [ -n "$2" ]; then
+		pk_n=1
+		printf '  1) %s\n' "$2" >/dev/tty
+	fi
+	for pk_c in $3; do
+		pk_n=$((pk_n + 1))
+		printf '  %s) %s\n' "$pk_n" "$pk_c" >/dev/tty
+	done
+	while :; do
+		printf 'Choose 1-%s [1]: ' "$pk_n" >/dev/tty
+		read -r pk_a </dev/tty || return 1
+		[ -n "$pk_a" ] || pk_a=1
+		case "$pk_a" in
+		*[!0-9]* | 0*) continue ;;
+		esac
+		[ "$pk_a" -le "$pk_n" ] && break
+	done
+	if [ -n "$2" ]; then
+		[ "$pk_a" -eq 1 ] && {
+			echo settings
+			return 0
+		}
+		pk_a=$((pk_a - 1))
+	fi
+	printf '%s\n' "$3" | sed -n "${pk_a}p"
+}
+
+# choose_agent saves the agent and permission mode LGTMe uses: --agent and
+# --mode, else the answers to two questions on the terminal.
+choose_agent() {
+	if [ -z "$AGENT" ]; then
+		[ -z "$YES" ] && [ -t 1 ] && { : </dev/tty; } 2>/dev/null || return 0
+		ca_agents=$("$DEST" agent -list 2>/dev/null </dev/null) || return 0
+		if [ -z "$ca_agents" ]; then
+			say ""
+			say "No agent CLI found: install Claude Code, OpenCode or Codex, then run ${BOLD}lgtme agent <name>${RESET}."
+			return 0
+		fi
+		AGENT=$(pick "Which agent should LGTMe use?" "" "$ca_agents") || return 0
+		ca_modes=$("$DEST" agent "$AGENT" -modes 2>/dev/null </dev/null)
+		MODE=settings
+		if [ -n "$ca_modes" ]; then
+			MODE=$(pick "Which permission mode should it run in?" "your own $AGENT settings" "$ca_modes") || return 0
+		fi
+	fi
+	if [ -n "$MODE" ]; then
+		ca_out=$("$DEST" agent "$AGENT" --mode "$MODE" 2>&1 </dev/null)
+	else
+		ca_out=$("$DEST" agent "$AGENT" 2>&1 </dev/null)
+	fi || {
+		warn "couldn't save the agent: $ca_out"
+		return 0
+	}
+	say ""
+	detail agent "$ca_out"
+}
+
 path_hint() {
 	case ":${PATH:-}:" in
 	*":$INSTALL_DIR:"*)
@@ -745,6 +826,7 @@ main() {
 	extract
 	install_binary
 	smoke_test
+	choose_agent
 	path_hint
 
 	say ""

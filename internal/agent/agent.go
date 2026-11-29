@@ -122,19 +122,21 @@ type ModelSetter interface {
 
 // Spec describes the session to open.
 type Spec struct {
-	Key          string   // stable per (PR, harness), used for display names
-	ResumeID     string   // "" starts a new session
-	Cwd          string   // agent working folder (your clone or LGTMe's clean folder)
-	Worktree     string   // PR worktree, attached for reading (never the cwd)
-	Instructions string   // stable system instructions
-	Model        string   // the model to use; "" = the agent's own default
-	Bridge       []string // command + args that start LGTMe's MCP bridge for this session
+	Key          string // stable per (PR, harness), used for display names
+	ResumeID     string // "" starts a new session
+	Cwd          string // agent working folder (your clone or LGTMe's clean folder)
+	Worktree     string // PR worktree, attached for reading (never the cwd)
+	Instructions string // stable system instructions
+	Model        string // the model to use; "" = the agent's own default
+	// PermissionMode is the mode chosen in LGTMe, one of the harness's
+	// PermissionModes; "" leaves it to the CLI's own settings.
+	PermissionMode string
+	Bridge         []string // command + args that start LGTMe's MCP bridge for this session
 
-	// Approve asks LGTMe whether the agent may run a tool call (policy, remembered
-	// "Allow for this PR" actions, then the user). tool uses LGTMe's policy vocabulary
-	// (Bash, Read, Edit, Write, WebFetch, …); input follows Claude Code's shapes
-	// (Bash: {"command": …}, Edit/Write: {"file_path": …, …}). message explains a denial
-	// to the agent.
+	// Approve asks the user whether the agent may run a tool call its CLI asks
+	// about. tool uses Claude Code's names (Bash, Read, Edit, Write, WebFetch, …);
+	// input follows Claude Code's shapes (Bash: {"command": …}, Edit/Write:
+	// {"file_path": …, …}). message explains a denial to the agent.
 	Approve func(ctx context.Context, tool string, input map[string]any) (allow bool, message string)
 }
 
@@ -146,9 +148,9 @@ type Session interface {
 	Close() error
 }
 
-// ModeReporter is implemented by sessions that know their permission mode
-// ("default" asks before actions; others, e.g. "acceptEdits" or
-// "bypassPermissions", ask less or never).
+// ModeReporter is implemented by sessions that know their permission mode,
+// as the agent CLI reports it (Claude Code: "default", "acceptEdits"…;
+// Codex: its approval policy and sandbox; OpenCode: its agent).
 type ModeReporter interface {
 	PermissionMode() string
 }
@@ -157,4 +159,10 @@ type Harness interface {
 	Name() string // display name, e.g. "Claude Code"
 	ID() string   // stable id, e.g. "claude-code"
 	Open(ctx context.Context, spec Spec) (Session, error)
+}
+
+// ModeLister is implemented by harnesses whose CLI takes a permission mode
+// from LGTMe (Spec.PermissionMode). nil means none could be read.
+type ModeLister interface {
+	PermissionModes(ctx context.Context) []string
 }

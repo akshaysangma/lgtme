@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError } from "./api";
 import { Icon, SevChip, Spinner, Sr } from "./bits";
 import { Composer } from "./composer";
-import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
 import { clock } from "./agentinfo";
 import { prefs, setThreadCollapsed } from "./prefs";
@@ -287,7 +286,7 @@ function wants(tool: string): string {
     case "Grep":
     case "Glob":
     case "LS":
-      return "read outside the PR";
+      return "read files";
     case "Edit":
     case "MultiEdit":
     case "Write":
@@ -304,7 +303,7 @@ function wants(tool: string): string {
 function PermissionCard({ p }: { p: Permission }) {
   const [busy, setBusy] = useState(false);
   // The card shows the answer (and drops its buttons) as soon as it's given.
-  const decide = async (d: "allow" | "always" | "deny") => {
+  const decide = async (d: "allow" | "deny") => {
     if (busy) return;
     setBusy(true);
     const undo = answerPermission(p, d);
@@ -320,7 +319,7 @@ function PermissionCard({ p }: { p: Permission }) {
   };
   const detail = p.detail && p.detail.trim() !== p.summary.trim() ? p.detail : "";
   if (p.state !== "pending") {
-    const outcome = { allowed: p.remembered ? "allowed for this PR" : "allowed once", denied: "denied", cancelled: "cancelled" }[p.state];
+    const outcome = { allowed: "allowed once", denied: "denied", cancelled: "cancelled" }[p.state];
     return (
       <div class={`perm done ${p.state}`} data-perm={key(p.id)}>
         <Icon name={p.state === "allowed" ? "check" : "x"} /> <b>{p.tool}</b>{" "}
@@ -338,35 +337,18 @@ function PermissionCard({ p }: { p: Permission }) {
         <span>
           The agent wants to {wants(p.tool)} <span class="mono tool-name">({p.tool})</span>
         </span>
-        {p.runsCode && (
-          <span class="runs-code" data-flag="runs-code">
-            Runs code from this PR
-          </span>
-        )}
       </div>
       {p.summary && <pre class="perm-sum">{p.summary}</pre>}
-      {p.unseen && (
-        <div class="perm-unseen" data-flag="unseen">
-          LGTMe can't see what this call will send or do: the agent didn't share its input. Allow it only if you trust what the agent is doing; it will ask again next time.
-        </div>
-      )}
       {detail && (
         <details class="perm-detail">
           <summary>Show everything it will {p.tool === "Bash" ? "run" : "do"}</summary>
           <pre>{detail}</pre>
         </details>
       )}
-      {p.reason && <div class="pd">{p.reason}</div>}
-      {p.runsCode && <HiddenRunNote />}
       <div class="pa">
         <button class="btn sm primary" data-act="allow" disabled={busy} onClick={() => decide("allow")}>
           Allow once
         </button>
-        {p.canRemember && !p.unseen && (
-          <button class="btn sm" data-act="always" disabled={busy} onClick={() => decide("always")} title="Allow this exact action again without asking, for the rest of this PR">
-            Allow for this PR
-          </button>
-        )}
         <button class="btn sm danger" data-act="deny" disabled={busy} onClick={() => decide("deny")}>
           Deny
         </button>

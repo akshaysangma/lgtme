@@ -13,8 +13,8 @@ The [README](../../README.md) shows `review.gif`, `concurrent.gif`,
 
 ## Permissions
 
-When the agent wants to do more than read, such as run the PR's tests, it asks
-first and shows you exactly what will run:
+When your agent's own settings make it ask, such as before running the PR's
+tests, LGTMe shows you exactly what will run:
 
 ![The agent asks to run the PR's tests; the full command is shown; allow once](permission.gif)
 

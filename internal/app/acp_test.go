@@ -56,21 +56,30 @@ func newACPEnv(t *testing.T) *env {
 	return &env{app: a, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head, ghHead: &ghHead}
 }
 
-// An ACP agent's permission request goes through the same approval as
-// Claude Code's: the policy, then a Permission card the user answers.
+// Every permission request an ACP agent sends becomes a card, whatever it
+// is (a read of the PR, a write outside LGTMe's folders, another MCP
+// server's tool), and the agent gets the user's answer.
 func TestACPPermissionRoundTrip(t *testing.T) {
 	e := newACPEnv(t)
 	ctx := context.Background()
 	if v := e.view(t); v.Agent.Name != "OpenCode" {
 		t.Fatalf("agent = %+v", v.Agent)
 	}
-	for _, c := range []struct{ decision, want string }{{"allow", "ALLOWED"}, {"deny", "DENIED"}} {
-		th, err := e.app.CreateThread(ctx, e.ref, nil, "[perm:go test ./...]", "")
+	wt := e.view(t).Workspace.Worktree
+	for _, c := range []struct{ prompt, decision, tool, summary, detail, want string }{
+		{"[perm:go test ./...]", "allow", "Bash", "Run: ", "go test ./...", "ALLOWED"},
+		{"[perm:go test ./...]", "deny", "Bash", "Run: ", "go test ./...", "DENIED"},
+		{"[perm:git -C " + wt + " log]", "allow", "Bash", "Run: git -C", "log", "ALLOWED"},
+		{`[perm-tool:edit {"filePath":"/etc/hosts","oldString":"a","newString":"b"}]`, "allow", "Edit", "Edit /etc/hosts", "/etc/hosts", "ALLOWED"},
+		{"[perm-tool:notes_search]", "deny", "notes_search", "Use notes_search", "", "DENIED"},
+		{`[perm-tool:github_add_issue_comment {"body":"LGTM"}]`, "deny", "github_add_issue_comment", "Use github_add_issue_comment", `"body": "LGTM"`, "DENIED"},
+	} {
+		th, err := e.app.CreateThread(ctx, e.ref, nil, c.prompt, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var p *Permission
-		waitFor(t, "permission prompt", func() bool {
+		waitFor(t, "permission card for "+c.prompt, func() bool {
 			e.app.permMu.Lock()
 			defer e.app.permMu.Unlock()
 			for _, q := range e.app.perms {
@@ -78,120 +87,15 @@ func TestACPPermissionRoundTrip(t *testing.T) {
 			}
 			return p != nil
 		})
-		if p.Tool != "Bash" || !strings.Contains(p.Summary, "go test") || !p.RunsCode || !p.CanRemember || p.ThreadID != th.ID {
-			t.Fatalf("permission = %+v", p)
+		if p.Tool != c.tool || !strings.HasPrefix(p.Summary, c.summary) || !strings.Contains(p.Detail, c.detail) || p.ThreadID != th.ID {
+			t.Fatalf("%s: permission = %+v", c.prompt, p)
 		}
-		if _, err := e.app.AnswerPermission(ctx, p.ID, c.decision); err != nil {
+		if _, err := e.app.AnswerPermission(p.ID, c.decision); err != nil {
 			t.Fatal(err)
 		}
-		var msg store.Message
-		waitFor(t, "answer", func() bool {
+		waitFor(t, c.want+" for "+c.prompt, func() bool {
 			got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
-			if len(got.Messages) == 2 && got.Messages[1].Status == "done" {
-				msg = got.Messages[1]
-				return true
-			}
-			return false
-		})
-		if !strings.Contains(msg.Text, c.want) {
-			t.Fatalf("%s: answer %q", c.decision, msg.Text)
-		}
-	}
-	// Read-only inspection of the PR is allowed without asking.
-	v := e.view(t)
-	wt := v.Workspace.Worktree
-	th, err := e.app.CreateThread(ctx, e.ref, nil, "[perm:git -C "+wt+" log]", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "silent allow", func() bool {
-		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
-		return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, "ALLOWED")
-	})
-
-	// Another MCP server's tool (OpenCode asks for it under LGTMe's
-	// catch-all rule) reaches the policy, which asks the user.
-	th, err = e.app.CreateThread(ctx, e.ref, nil, "[perm-tool:notes_search]", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var p *Permission
-	waitFor(t, "permission prompt for another server's tool", func() bool {
-		e.app.permMu.Lock()
-		defer e.app.permMu.Unlock()
-		for _, q := range e.app.perms {
-			p = q
-		}
-		return p != nil
-	})
-	if p.Tool != "notes_search" || p.ThreadID != th.ID {
-		t.Fatalf("permission = %+v", p)
-	}
-	if _, err := e.app.AnswerPermission(ctx, p.ID, "deny"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "denied", func() bool {
-		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
-		return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, "DENIED")
-	})
-}
-
-// A call whose input LGTMe can't see (OpenCode sends other MCP servers'
-// tools with no arguments) can only be allowed once: the card says so, the
-// server refuses "Allow for this PR", and the next call asks again. A call
-// to the same tool with arguments shows them and may be remembered.
-func TestACPUnseenInputIsNeverRemembered(t *testing.T) {
-	e := newACPEnv(t)
-	ctx := context.Background()
-	e.view(t)
-	pending := func(what string) *Permission {
-		t.Helper()
-		var p *Permission
-		waitFor(t, what, func() bool {
-			e.app.permMu.Lock()
-			defer e.app.permMu.Unlock()
-			for _, q := range e.app.perms {
-				p = q
-			}
-			return p != nil
-		})
-		return p
-	}
-	answered := func(th int64, want string) {
-		t.Helper()
-		waitFor(t, want, func() bool {
-			got, _ := e.app.cfg.Store.Thread(ctx, th)
-			return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, want)
+			return len(got.Messages) == 2 && got.Messages[1].Status == "done" && strings.Contains(got.Messages[1].Text, c.want)
 		})
 	}
-	for i := 0; i < 2; i++ {
-		th, err := e.app.CreateThread(ctx, e.ref, nil, "[perm-tool:github_add_issue_comment]", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := pending("permission prompt for a call without input")
-		if !p.Unseen || p.CanRemember || p.Tool != "github_add_issue_comment" {
-			t.Fatalf("permission = %+v", p)
-		}
-		if _, err := e.app.AnswerPermission(ctx, p.ID, "always"); err == nil {
-			t.Fatal(`"Allow for this PR" was accepted for a call without input`)
-		}
-		if _, err := e.app.AnswerPermission(ctx, p.ID, "allow"); err != nil {
-			t.Fatal(err)
-		}
-		answered(th.ID, "ALLOWED")
-	}
-
-	th, err := e.app.CreateThread(ctx, e.ref, nil, `[perm-tool:github_add_issue_comment {"body":"LGTM","issue_number":7}]`, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := pending("permission prompt for a call with input")
-	if p.Unseen || !p.CanRemember || !strings.Contains(p.Detail, `"body": "LGTM"`) {
-		t.Fatalf("permission = %+v", p)
-	}
-	if _, err := e.app.AnswerPermission(ctx, p.ID, "deny"); err != nil {
-		t.Fatal(err)
-	}
-	answered(th.ID, "DENIED")
 }

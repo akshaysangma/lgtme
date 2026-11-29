@@ -13,7 +13,11 @@ import { toast, toastError } from "./ui";
 
 export const agentMenuOpen = signal(false);
 
+/** Claude Code's modes that ask less than its default, by what they mean. */
 const MODES: Record<string, string> = { bypassPermissions: "doesn't ask", acceptEdits: "accepts edits", auto: "auto mode", plan: "plan mode", dontAsk: "doesn't ask" };
+
+/** The permission mode as the agent CLI reports it, with what a Claude Code mode means. */
+export const modeText = (m: string) => (MODES[m] ? `${m} (${MODES[m]})` : m);
 
 const STATES: Record<string, string> = { idle: "idle", starting: "starting…", busy: "busy", error: "error" };
 
@@ -37,7 +41,7 @@ export function AgentPill() {
   const btn = useRef<HTMLButtonElement>(null);
   const open = agentMenuOpen.value;
   const label = STATES[a.state] || a.state;
-  const mode = a.permissionMode && a.permissionMode !== "default" ? MODES[a.permissionMode] || a.permissionMode : "";
+  const mode = a.permissionMode ? MODES[a.permissionMode] : "";
   const title = [a.error, folderNote()].filter(Boolean).join("\n\n") || "Agent details";
   const close = (refocus: boolean) => {
     agentMenuOpen.value = false;
@@ -62,7 +66,7 @@ export function AgentPill() {
         {open && <AgentMenu onClose={close} />}
       </span>
       {mode && (
-        <span class="mode" id="agent-mode" tabIndex={0} title={`From your ${a.name || "agent"} settings: actions run without asking. Set LGTME_ALWAYS_ASK=1 to make LGTMe ask.`}>
+        <span class="mode" id="agent-mode" tabIndex={0} title={`As ${a.name || "the agent"} reports it: ${a.permissionMode}`}>
           {mode}
         </span>
       )}
@@ -142,7 +146,7 @@ function AgentMenu({ onClose }: { onClose: (refocus: boolean) => void }) {
     toast("Copied. Paste it in a terminal to continue this conversation there.");
   };
 
-  const mode = !a.permissionMode ? "" : a.permissionMode === "default" ? "asks before actions" : MODES[a.permissionMode] || a.permissionMode;
+  const mode = a.permissionMode ? modeText(a.permissionMode) : "";
   const folderKind = w.homeKind === "clone" ? "your clone" : w.homeKind === "clean" ? "LGTMe's clean folder" : "";
   const m = a.model;
   const canResume = a.name === "Claude Code" || a.name === "OpenCode";
@@ -157,7 +161,7 @@ function AgentMenu({ onClose }: { onClose: (refocus: boolean) => void }) {
         <dt>Agent</dt>
         <dd data-field="agent">{a.name || "none"}</dd>
         <dt>Permissions</dt>
-        <dd data-field="mode">{mode || <span class="muted">shown once a session is open</span>}</dd>
+        <dd data-field="mode">{mode || <span class="muted">shown once the agent reports it</span>}</dd>
         <dt>Folder</dt>
         <dd data-field="folder">
           {w.home ? <code>{w.home}</code> : <span class="muted">{w.state === "ready" ? "unknown" : "being prepared…"}</span>}
@@ -188,7 +192,6 @@ function AgentMenu({ onClose }: { onClose: (refocus: boolean) => void }) {
           <code class="ad-cmd" ref={cmdRef} id="resume-command">
             {a.resumeCommand}
           </code>
-          <p class="mm-note">In the terminal, your agent's own rules apply.</p>
           <p class="mm-note">Changes in LGTMe's checkout can be lost when the PR updates; make real fixes in your own clone.</p>
         </section>
       ) : (

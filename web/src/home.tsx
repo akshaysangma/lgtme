@@ -1,12 +1,14 @@
 // The home page (/#/): open a pasted PR, the PRs waiting for your review,
-// your own, and the ones opened in LGTMe before. Keys: / paste, j/k or ↑/↓
+// your own, the ones opened in LGTMe before, and the agent. Keys: / paste, j/k or ↑/↓
 // move, Enter opens, r refreshes.
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { modeText } from "./agentinfo";
 import { api, ApiError } from "./api";
 import { Icon, Logo, Spinner } from "./bits";
-import type { HomeLists, PRSummary, RecentPR } from "./types";
+import { modelName } from "./model";
+import type { AgentOverview, HomeLists, PRSummary, RecentPR } from "./types";
 
 // Module state survives leaving the page, so coming back from a PR shows the
 // lists at once while they refresh quietly.
@@ -15,6 +17,7 @@ const listsError = signal<string | null>(null);
 const recent = signal<RecentPR[] | null>(null);
 const recentError = signal<string | null>(null);
 const refreshing = signal(false);
+const agentInfo = signal<AgentOverview | null>(null);
 const now = signal(Date.now());
 /** The PR last opened from here: its row gets focus when you come back. */
 let lastOpened = "";
@@ -51,6 +54,14 @@ async function loadRecent() {
   }
 }
 
+async function loadAgent() {
+  try {
+    agentInfo.value = await api.agent();
+  } catch {
+    /* the card stays hidden */
+  }
+}
+
 function refreshAll() {
   if (refreshing.value) return;
   loadRecent();
@@ -81,7 +92,7 @@ function onKey(e: KeyboardEvent) {
   const rs = rows();
   if (t?.closest?.("input, textarea, select")) {
     if (e.key === "Escape") t.blur();
-    else if (e.key === "ArrowDown" && rs.length) rs[0].focus();
+    else if (e.key === "ArrowDown" && rs.length && t.tagName !== "SELECT") rs[0].focus();
     else return;
     e.preventDefault();
     return;
@@ -114,6 +125,7 @@ export function Home() {
   useEffect(() => {
     document.title = "LGTMe";
     loadRecent();
+    loadAgent();
     loadLists(false).then((h) => h?.stale && !h.error && loadLists(true));
     document.addEventListener("keydown", onKey);
     const tick = setInterval(() => (now.value = Date.now()), 30_000);
@@ -175,6 +187,7 @@ export function Home() {
               <span>Showing the lists from {ago(l.fetchedAt)}.</span>
             </div>
           )}
+          <AgentCard />
           <Section id="requested" title="Review requested from you" count={l?.requested?.length}>
             <GitHubList items={l?.requested} byKey={byKey} empty="Nothing is waiting for your review." />
           </Section>
@@ -190,6 +203,118 @@ export function Home() {
         </div>
       </main>
     </div>
+  );
+}
+
+/** The agent LGTMe runs, its permission mode (chosen here, and as it reported it) and the default model. */
+function AgentCard() {
+  const a = agentInfo.value;
+  const [other, setOther] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null);
+  if (!a) return null;
+  const m = a.model;
+  const change = async (req: () => Promise<AgentOverview>, done: string, failed: string) => {
+    setBusy(true);
+    try {
+      agentInfo.value = await req();
+      setNote({ text: done });
+      return true;
+    } catch (e) {
+      setNote({ text: `${failed}: ${msgOf(e)}`, err: true });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = async (model: string) => {
+    if (await change(() => api.setDefaultModel(model), "Saved as your default model.", "Couldn't change the default model")) setOther("");
+  };
+  const avail = m.available || [];
+  const options = [{ id: "", label: `Agent default${m.agentDefault ? ` (${modelName(m, m.agentDefault)})` : ""}` }];
+  if (m.default && !avail.some((x) => x.id === m.default)) options.push({ id: m.default, label: m.default });
+  for (const x of avail) options.push({ id: x.id, label: x.name || x.id });
+  return (
+    <Section id="agent" title="Agent">
+      <dl class="agent-card">
+        <dt>
+          <label for="agent-choice">Agent</label>
+        </dt>
+        <dd data-field="agent">
+          <select
+            id="agent-choice"
+            value={a.id}
+            disabled={busy || a.fixed}
+            onChange={(e) => void change(() => api.chooseAgent((e.target as HTMLSelectElement).value), "Your next questions use this agent.", "Couldn't change the agent")}
+          >
+            {a.agents.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          {a.fixed && <span class="muted">LGTME_AGENT sets it while LGTMe runs.</span>}
+        </dd>
+        <dt>
+          <label for="mode-choice">Permissions</label>
+        </dt>
+        <dd data-field="mode">
+          {a.modes && a.modes.length > 0 ? (
+            <select
+              id="mode-choice"
+              value={a.modeChoice || ""}
+              disabled={busy}
+              onChange={(e) => void change(() => api.chooseMode((e.target as HTMLSelectElement).value), "Your next questions use this mode.", "Couldn't change the mode")}
+            >
+              <option value="">Your {a.name} settings</option>
+              {a.modes.map((x) => (
+                <option key={x} value={x}>
+                  {modeText(x)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span class="muted">set in your {a.name} config</span>
+          )}
+          <span class="muted" data-reported>
+            {a.permissionMode ? `${modeText(a.permissionMode)} · as ${a.name} reports it` : `shown once ${a.name} reports it, after your first question`}
+          </span>
+        </dd>
+        <dt>
+          <label for="default-model">Default model</label>
+        </dt>
+        <dd data-field="model">
+          <select id="default-model" value={m.default} disabled={busy} onChange={(e) => void save((e.target as HTMLSelectElement).value)}>
+            {options.map((o) => (
+              <option key={o.id || "(default)"} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          {m.custom && (
+            <form
+              class="agent-other"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const v = other.trim();
+                if (v) void save(v);
+              }}
+            >
+              <input aria-label="Other model" value={other} placeholder="Other model name" autoComplete="off" spellcheck={false} onInput={(e) => setOther((e.target as HTMLInputElement).value)} />
+              <button class="btn sm" type="submit" disabled={busy || !other.trim()} data-act="default-model-other">
+                Use
+              </button>
+            </form>
+          )}
+          {m.env && <span class="muted">LGTME_AGENT_MODEL={m.env} replaces it while it's set.</span>}
+          {note && (
+            <span class={note.err ? "paste-err" : "muted"} role={note.err ? "alert" : "status"} data-note="agent">
+              {note.text}
+            </span>
+          )}
+        </dd>
+      </dl>
+    </Section>
   );
 }
 

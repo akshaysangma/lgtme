@@ -309,3 +309,51 @@ func fakeLog(t *testing.T) []map[string]any {
 	}
 	return out
 }
+
+// The home page's Agent card sets the same default the PR page's "Use as
+// default" does: PRs that don't choose a model follow it.
+func TestHomeDefaultModel(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	if o := e.app.Agent(); o.Name != e.app.cfg.Harness.Name() || o.Model.Model != "" || o.Model.Source != "agent" {
+		t.Fatalf("agent = %+v / %+v", o, o.Model)
+	}
+	o, err := e.app.SetDefaultModel(ctx, "opus")
+	if err != nil || o.Model.Model != "opus" || o.Model.Source != "default" || o.Model.Default != "opus" {
+		t.Fatalf("set = %+v, %v", o.Model, err)
+	}
+	if m := e.view(t).Agent.Model; m.Model != "opus" || m.Source != "default" {
+		t.Fatalf("PR model = %+v", m)
+	}
+	e.restart(t)
+	if o := e.app.Agent(); o.Model.Default != "opus" {
+		t.Fatalf("after a restart = %+v", o.Model)
+	}
+	if o, err := e.app.SetDefaultModel(ctx, ""); err != nil || o.Model.Model != "" || o.Model.Source != "agent" {
+		t.Fatalf("back to the agent's own = %+v, %v", o.Model, err)
+	}
+	var ae *Error
+	if _, err := e.app.SetDefaultModel(ctx, "not a model"); !errors.As(err, &ae) || ae.Code != "bad_model" {
+		t.Fatalf("bad name: %v", err)
+	}
+}
+
+type modeSession struct {
+	agent.Session
+	mode string
+}
+
+func (s modeSession) PermissionMode() string { return s.mode }
+
+// The home page shows the mode the agent reported last, after a restart
+// too; a session that hasn't reported one yet (Claude Code before its first
+// answer) doesn't erase it.
+func TestNoteMode(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.app.noteMode(modeSession{mode: "acceptEdits"})
+	e.app.noteMode(modeSession{})
+	e.restart(t)
+	if m := e.app.Agent().PermissionMode; m != "acceptEdits" {
+		t.Fatalf("mode = %q", m)
+	}
+}

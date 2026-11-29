@@ -36,9 +36,9 @@ lgtme open akshaysangma/lgtme-sandbox#1
       **Ask AI**, ask something. The answer streams in under the lines.
 - [ ] Try **Split** (header button or `s`), and **Rendered** on a Markdown file
       if the PR has one.
-- [ ] Ask the agent to run the tests. A permission card appears with the full
-      command; **Allow once** works, and so does **Allow for this PR** (it
-      shouldn't ask again for the same command).
+- [ ] With Claude Code in its `default` mode, ask the agent to run the tests.
+      A permission card appears with the full command; **Allow once** and
+      **Deny** both reach the agent.
 - [ ] Accept a finding (or write your own comment), open **Drafts** (`d`),
       **Submit review** as Comment. The review appears on GitHub with the
       comments on the right lines.

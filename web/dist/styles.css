@@ -476,8 +476,6 @@ button.pill.agent[aria-expanded="true"] { border-color: var(--accent-border); co
 .topbar .ff-btn { margin-left: 0; padding: 2px 10px; border-color: var(--border); border-radius: var(--r-pill); background: var(--raised); }
 .topbar .ff-pop { left: auto; right: 0; top: calc(100% + 8px); z-index: 120; }
 .hidden-note.waiting > .ico { color: var(--warning); }
-.hidden-run { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-2); font-size: var(--fs-sm); color: var(--warning); }
-.hidden-run .link { font-weight: 600; }
 .fdelta { font: var(--fs-xs) var(--font-mono); white-space: nowrap; }
 .a { color: var(--add-mark); }
 .d { color: var(--del-mark); }
@@ -784,14 +782,11 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .perm .ph { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--text); margin-bottom: 6px; }
 .perm .ph > .ico { color: var(--warning); }
 .perm .tool-name { color: var(--text-muted); }
-.runs-code { font-size: var(--fs-xs); font-weight: 700; color: var(--danger); border: 1px solid var(--danger); background: var(--danger-tint); border-radius: var(--r-pill); padding: 0 8px; white-space: nowrap; }
 .perm pre { margin: 0 0 6px; padding: 6px var(--s-2); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-1); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .perm-detail { margin: 0 0 6px; font-size: var(--fs-sm); }
 .perm-detail summary { cursor: pointer; color: var(--text-muted); }
 .perm-detail summary:hover { color: var(--text); }
 .perm-detail pre { margin-top: 4px; max-height: 320px; overflow: auto; white-space: pre; overflow-wrap: normal; }
-.perm-unseen { font-size: var(--fs-sm); color: var(--text); border-left: 3px solid var(--warning); padding: 2px var(--s-2); margin-bottom: 6px; }
-.perm .pd { font-size: var(--fs-sm); color: var(--text-muted); margin-bottom: var(--s-2); }
 .perm .pa { display: flex; flex-wrap: wrap; gap: 6px; }
 .perm.done { animation: none; padding: 3px var(--s-2); font-size: var(--fs-sm); color: var(--text-muted); background: none; border-color: var(--border); display: flex; gap: 6px; align-items: baseline; }
 .perm.done b { flex: none; }
@@ -1001,6 +996,13 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .hrow-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--text-muted); }
 .hrow-time { text-align: right; white-space: nowrap; font-size: var(--fs-sm); color: var(--text-subtle); }
 .home-col > .hint-line { margin: 0; text-align: center; }
+.agent-card {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-2) var(--s-4); align-items: center; margin: 0;
+  padding: var(--s-3) var(--s-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3);
+}
+.agent-card dt { font-size: var(--fs-sm); color: var(--text-muted); }
+.agent-card dd { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; margin: 0; min-width: 0; }
+.agent-other { display: inline-flex; gap: var(--s-2); }
 @media (max-width: 760px) {
   .hrow { grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s-3); }
   .hrow-ref { grid-column: 1; }

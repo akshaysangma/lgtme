@@ -28,10 +28,8 @@
 //
 // Modes: a "mode" config option lists build, plan and
 // the primary agents in OPENCODE_CONFIG_CONTENT; a new session starts in
-// its default_agent (else build), keeps its mode across resumes, and
-// session/set_config_option switches it. [mode] answers "mode: <mode>".
-// FAKE_ACP_IGNORE_DEFAULT_AGENT=1 starts new sessions in build anyway;
-// FAKE_ACP_MODE_STUCK=1 accepts a mode switch but stays in build.
+// its default_agent (else build) and keeps its mode across resumes. [mode]
+// answers "mode: <mode>".
 //
 // Environment: FAKE_ACP_STATE (folder for saved sessions and log.jsonl, a
 // record of everything the agent received), FAKE_ACP_NO_MODELS=1 (no models
@@ -272,7 +270,7 @@ func (f *fake) handle(m msg) {
 	case "session/new":
 		id := fmt.Sprintf("ses_%d", time.Now().UnixNano())
 		_ = os.WriteFile(f.sessionFile(id), []byte(p.Cwd), 0o600)
-		if _, def := openCodeConfig(); def != "" && os.Getenv("FAKE_ACP_IGNORE_DEFAULT_AGENT") != "1" {
+		if _, def := openCodeConfig(); def != "" {
 			f.setMode(id, def)
 		}
 		r := f.sessionResult(id)
@@ -294,21 +292,6 @@ func (f *fake) handle(m msg) {
 			Value string `json:"value"`
 		}
 		_ = json.Unmarshal(m.Params, &v)
-		if p.ConfigID == "mode" {
-			ok := false
-			for _, md := range modes() {
-				ok = ok || md == v.Value
-			}
-			if !ok {
-				f.fail(m.ID, -32602, "Invalid params: unknown mode: "+v.Value, nil)
-				return
-			}
-			if os.Getenv("FAKE_ACP_MODE_STUCK") != "1" {
-				f.setMode(p.SessionID, v.Value)
-			}
-			f.reply(m.ID, map[string]any{"configOptions": f.configOptions(p.SessionID)})
-			return
-		}
 		known := false
 		for _, o := range fakeModels {
 			known = known || o["value"] == v.Value

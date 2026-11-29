@@ -67,9 +67,9 @@ puts the problem better than I can.)
 - **Keeps you in charge:** comments are drafts until you submit one review,
   under your name. Small fixes come as suggested changes the author applies in
   one click. "Ask fresh" gets a second opinion from a new session.
-- **Asks before it acts:** reading the PR is silent; running anything (tests, a
-  build, a web fetch) asks first and shows the full command. What you allow
-  runs as you, so it can reach your credentials.
+- **Runs like your own terminal session:** in the permission mode you choose
+  (or your agent's own settings); whenever it would ask you, LGTMe shows the
+  request with the full command, to allow once or deny.
 - **Shows the shape first:** "Explain the design" lists the new and changed
   types, signatures and the call flow, each linked to its lines.
 - **Helps you read:** code colours, split view, rendered Markdown, keyboard
@@ -105,6 +105,8 @@ hidden files) are in the [demo gallery](docs/demo/README.md).
 The home page lists the PRs waiting for your review, your own, and the ones you
 opened in LGTMe before; paste any PR link (or `owner/repo#123`) to open it. Press
 `/` to paste, `j`/`k` to move, Enter to open. The logo on a PR page brings you back.
+Its Agent card is where you choose the agent, its permission mode and the
+default model.
 
 Run `lgtme open` from inside your clone of the repo and the agent works there,
 with your repo's `CLAUDE.md` and skills (as long as they match the default
@@ -116,14 +118,31 @@ branch). From anywhere else, it gets a clean folder of its own.
 | `lgtme open owner/repo#N` | Opens a PR for review directly. A PR URL works too |
 | `lgtme serve` | Runs LGTMe in the foreground (`-port`, `-v`) |
 | `lgtme doctor` | Checks git, your GitHub login and which agents are installed |
+| `lgtme agent` | Shows the agent and its permission mode; `lgtme agent <name> -mode <mode>` chooses them |
 | `lgtme update` | Updates LGTMe in place (see [Updating](docs/install.md#updating)) |
 | `lgtme version` | Prints the version |
 
-Claude Code is the default agent; `LGTME_AGENT=opencode lgtme serve` (or
-`codex`) picks another. The model chip in the PR header (or `m`)
-switches the model and keeps the conversation. How each agent is set up, what
-asks for permission, and the environment variables:
-[docs/agents.md](docs/agents.md).
+The installer asks which installed agent to use and its permission mode; change
+them on the home page or with `lgtme agent`. The model chip in the PR header (or
+`m`) switches the model and keeps the conversation.
+
+### Permission levels
+
+Each agent's CLI decides what it may do without asking. You set its level once,
+for every PR:
+
+| Agent | Set it with | Or leave it to |
+| --- | --- | --- |
+| Claude Code | a mode its `--help` lists (`auto`, `manual`, `plan`, …) | `permissions.defaultMode` in `~/.claude/settings.json` |
+| Codex | an approval policy (`untrusted`, `on-request`, `never`) | `approval_policy` and `sandbox_mode` in `~/.codex/config.toml` |
+| OpenCode | nothing: it has no mode LGTMe can pass | the permission rules in your OpenCode config |
+
+Choose at install, on the home page's Agent card, or with
+`lgtme agent claude -mode auto`; `lgtme agent claude -modes` lists the modes.
+LGTMe runs Claude Code as `claude -p`, which starts in `default` (it asks) when
+your settings have no `defaultMode`, even if your terminal starts in auto.
+More in [docs/agents.md](docs/agents.md); what your settings mean for other
+people's PRs: [SECURITY.md](SECURITY.md).
 
 LGTMe keeps its data (checkouts, drafts, conversations) in `~/.lgtme`, or in
 `$LGTME_HOME` if you set it. Each machine keeps its own; nothing is synced anywhere.

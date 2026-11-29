@@ -418,10 +418,10 @@ export function upsertPermission(p: Permission) {
 }
 
 /** Shows the user's answer at once, before the server confirms it. Returns an undo for when sending it failed. */
-export function answerPermission(p: Permission, decision: "allow" | "always" | "deny"): () => void {
+export function answerPermission(p: Permission, decision: "allow" | "deny"): () => void {
   const k = key(p.id);
   const before = permissions.value.get(k);
-  const shown: Permission = { ...p, state: decision === "deny" ? "denied" : "allowed", remembered: decision === "always" };
+  const shown: Permission = { ...p, state: decision === "deny" ? "denied" : "allowed" };
   setIn(permissions, k, shown);
   return () => {
     if (permissions.value.get(k) === shown) setIn(permissions, k, before);

@@ -56,8 +56,8 @@ cat >/dev/null
 		return false
 	}
 	for _, want := range []struct{ flag, value string }{
-		{"--permission-mode", "default"},
 		{"--mcp-config", `"alwaysLoad":true`},
+		{"--mcp-config", `"--approve"`},
 		{"--settings", `"additionalDirectories"`},
 		{"--permission-prompt-tool", "mcp__lgtme__approve"},
 	} {
@@ -67,7 +67,8 @@ cat >/dev/null
 	}
 	// Like a local session: the user's own MCP servers and connectors load,
 	// and the worktree is only a file-access permission.
-	for _, flag := range []string{"--add-dir", "--strict-mcp-config", "--setting-sources"} {
+	// The user's own permission mode applies.
+	for _, flag := range []string{"--add-dir", "--strict-mcp-config", "--setting-sources", "--permission-mode", "--dangerously-skip-permissions"} {
 		if has(flag, "") {
 			t.Errorf("args use %s:\n%s", flag, b)
 		}
@@ -77,60 +78,27 @@ cat >/dev/null
 	}
 }
 
-func writeSettings(t *testing.T, dir, name, mode string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(`{"permissions":{"defaultMode":"`+mode+`"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestUserPermissionMode(t *testing.T) {
-	cfg, dir := t.TempDir(), t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	if m := UserPermissionMode(dir); m != "" {
-		t.Fatalf("no settings: %q", m)
-	}
-	writeSettings(t, cfg, "settings.json", "acceptEdits")
-	if m := UserPermissionMode(dir); m != "acceptEdits" {
-		t.Fatalf("user: %q", m)
-	}
-	writeSettings(t, filepath.Join(dir, ".claude"), "settings.json", "plan")
-	writeSettings(t, filepath.Join(dir, ".claude"), "settings.local.json", "bypassPermissions")
-	if m := UserPermissionMode(dir); m != "bypassPermissions" {
-		t.Fatalf("local overrides project and user: %q", m)
-	}
-}
-
-// The user's own mode applies; LGTMe pins "default" only when the user asks
-// for it or has no mode that skips prompts.
-func TestOpenRespectsUserPermissionMode(t *testing.T) {
-	cfg := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
-	writeSettings(t, cfg, "settings.json", "bypassPermissions")
-	for _, tc := range []struct {
-		alwaysAsk bool
-		wantFlag  bool
-		wantMode  string
-	}{{false, false, "bypassPermissions"}, {true, true, "default"}} {
-		argsFile := filepath.Join(t.TempDir(), "args")
-		bin := fakeClaude(t, `for a in "$@"; do echo "$a"; done > `+argsFile+`
+// The session reports the permission mode Claude Code names in each turn's
+// init event.
+func TestModeFromInit(t *testing.T) {
+	bin := fakeClaude(t, `read line
+echo '{"type":"system","subtype":"init","model":"claude-haiku-5-5","permissionMode":"acceptEdits"}'
+echo '{"type":"result","subtype":"success","result":"ok","num_turns":1}'
 cat >/dev/null
 `)
-		sess, err := (&Claude{Binary: bin, AlwaysAsk: tc.alwaysAsk}).Open(context.Background(), testSpec(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if m := sess.(ModeReporter).PermissionMode(); m != tc.wantMode {
-			t.Errorf("alwaysAsk=%v: mode %q, want %q", tc.alwaysAsk, m, tc.wantMode)
-		}
-		sess.Close()
-		b, _ := os.ReadFile(argsFile) // #nosec G304 -- test temp file
-		if got := strings.Contains(string(b), "--permission-mode\n"); got != tc.wantFlag {
-			t.Errorf("alwaysAsk=%v: --permission-mode passed = %v:\n%s", tc.alwaysAsk, got, b)
-		}
+	sess, err := (&Claude{Binary: bin}).Open(context.Background(), testSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if m := sess.(ModeReporter).PermissionMode(); m != "" {
+		t.Fatalf("mode before the first turn = %q", m)
+	}
+	if _, err := sess.Ask(context.Background(), "hi", func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if m := sess.(ModeReporter).PermissionMode(); m != "acceptEdits" {
+		t.Fatalf("mode = %q, want acceptEdits", m)
 	}
 }
 

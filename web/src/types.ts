@@ -82,17 +82,8 @@ export interface Permission {
   messageId: ID;
   tool: string;
   summary: string;
-  reason: string;
   /** Everything being approved: the full command, a file path and content, a URL or JSON. */
   detail?: string;
-  /** True when allowing it runs code from the PR (tests, builds, scripts). */
-  runsCode?: boolean;
-  /** LGTMe can't see what the call will do (the agent sent no input): it can only be allowed once. */
-  unseen?: boolean;
-  /** The card may offer "Allow for this PR" (decision "always"). */
-  canRemember: boolean;
-  /** Allowed for the rest of this PR. */
-  remembered?: boolean;
   /** cancelled: the turn was stopped while the request was pending. */
   state: "pending" | "allowed" | "denied" | "cancelled";
 }
@@ -189,9 +180,25 @@ export interface AgentState {
   sessionId?: string;
   /** The shell command that continues the conversation in a terminal (Claude Code, OpenCode). */
   resumeCommand?: string;
-  /** Once a session is open. "default": LGTMe asks before actions; anything else comes from the user's Claude Code settings. */
+  /** The open session's permission mode, as the agent CLI reports it. */
   permissionMode?: string;
   model?: ModelState;
+}
+
+/** GET /api/agent: the home page's Agent card. */
+export interface AgentOverview {
+  id: string;
+  name: string;
+  /** The installed agents that can be chosen; fixed: LGTME_AGENT sets it. */
+  agents: { id: string; name: string }[];
+  fixed?: boolean;
+  /** The permission modes the agent's CLI takes from LGTMe; modeChoice "" or absent: its own settings. */
+  modes?: string[];
+  modeChoice?: string;
+  /** The mode the agent reported last; absent before its first session. */
+  permissionMode?: string;
+  /** With no PR: model is what PRs that don't choose one use. */
+  model: ModelState;
 }
 
 export interface AgentModel {

@@ -1,7 +1,7 @@
 // Package bridge connects agents to LGTMe. The agent starts `lgtme
 // mcp-bridge` as a stdio MCP server; each tool call is forwarded over a
-// private unix socket to the running `lgtme serve`, which applies policy,
-// validates findings and talks to the user.
+// private unix socket to the running `lgtme serve`, which validates
+// findings and talks to the user.
 package bridge
 
 import (
@@ -233,12 +233,14 @@ func designSchema() *jsonschema.Schema {
 }
 
 // RunMCP serves the LGTMe tools over stdio until the agent closes the stream.
-func RunMCP(ctx context.Context, socketPath, tokenFile, session string) error {
+// approve adds the approve tool, Claude Code's --permission-prompt-tool;
+// other agents would offer it to their model as an ordinary tool.
+func RunMCP(ctx context.Context, socketPath, tokenFile, session string, approve bool) error {
 	tok, err := os.ReadFile(tokenFile) // #nosec G304 -- path passed by LGTMe in the agent's MCP config
 	if err != nil {
 		return fmt.Errorf("read bridge token: %w", err)
 	}
-	return newMCPServer(newClient(socketPath, strings.TrimSpace(string(tok)), session)).Run(ctx, &mcp.StdioTransport{})
+	return newMCPServer(newClient(socketPath, strings.TrimSpace(string(tok)), session), approve).Run(ctx, &mcp.StdioTransport{})
 }
 
 func newClient(socketPath, token, session string) *client {
@@ -256,18 +258,20 @@ func newClient(socketPath, token, session string) *client {
 	}
 }
 
-func newMCPServer(c *client) *mcp.Server {
+func newMCPServer(c *client, approve bool) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "lgtme", Version: "1"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "approve", Description: "LGTMe's permission check for tool calls. Not for direct use."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, a ApproveArgs) (*mcp.CallToolResult, any, error) {
-			text, err := c.call(ctx, "approve", a)
-			if err != nil {
-				// Fail closed: deny when LGTMe can't decide.
-				b, _ := json.Marshal(map[string]any{"behavior": "deny", "message": "LGTMe couldn't check this action: " + err.Error()})
-				return textResult(string(b)), nil, nil
-			}
-			return textResult(text), nil, nil
-		})
+	if approve {
+		mcp.AddTool(s, &mcp.Tool{Name: "approve", Description: "Asks the user to allow a tool call. Not for direct use."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, a ApproveArgs) (*mcp.CallToolResult, any, error) {
+				text, err := c.call(ctx, "approve", a)
+				if err != nil {
+					// Fail closed: deny when the user can't be asked.
+					b, _ := json.Marshal(map[string]any{"behavior": "deny", "message": "LGTMe couldn't ask the user: " + err.Error()})
+					return textResult(string(b)), nil, nil
+				}
+				return textResult(text), nil, nil
+			})
+	}
 	mcp.AddTool(s, &mcp.Tool{Name: "propose_comment", Description: "Propose a review comment on the PR under review. " +
 		"Use only for issues worth raising with the author (correctness, security, data, clear simplifications), not style nits unless asked. " +
 		"The user decides whether to post it. Anchor it to lines in the PR's diff; quoted_line must be the exact text of end_line. " +

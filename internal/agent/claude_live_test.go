@@ -54,45 +54,59 @@ func TestLiveClaudeMCPServers(t *testing.T) {
 	if err := os.Chmod(wrapper, 0o700); err != nil { // #nosec G302 -- test script
 		t.Fatal(err)
 	}
-	s, err := (&Claude{Binary: wrapper}).Open(context.Background(), Spec{Key: "live", Cwd: home, Worktree: wt, Bridge: []string{"true"}})
-	if err != nil {
-		t.Fatal(err)
+	type initEvent struct {
+		Type, Subtype  string
+		MCPServers     []struct{ Name, Source string } `json:"mcp_servers"`
+		PermissionMode string                          `json:"permissionMode"`
 	}
-	defer s.Close()
-	// The question fails (no model) or is cut short; the init event comes first.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_, _ = s.Ask(ctx, "hi", func(Event) {})
-
-	f, err := os.Open(out) // #nosec G304 -- test temp file
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 4<<20)
-	for sc.Scan() {
-		var ev struct {
-			Type, Subtype string
-			MCPServers    []struct{ Name, Source string } `json:"mcp_servers"`
+	start := func(mode string) (initEvent, string) {
+		t.Helper()
+		s, err := (&Claude{Binary: wrapper}).Open(context.Background(), Spec{Key: "live", Cwd: home, Worktree: wt, Bridge: []string{"true"}, PermissionMode: mode})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "system" || ev.Subtype != "init" {
-			continue
+		defer s.Close()
+		// The question fails (no model) or is cut short; the init event comes first.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = s.Ask(ctx, "hi", func(Event) {})
+		f, err := os.Open(out) // #nosec G304 -- test temp file
+		if err != nil {
+			t.Fatal(err)
 		}
-		names := map[string]bool{}
-		for _, m := range ev.MCPServers {
-			names[m.Name] = true
-		}
-		t.Logf("MCP servers: %+v", ev.MCPServers)
-		if !names["lgtme"] || !names["mine"] {
-			t.Errorf("LGTMe's and your own MCP servers should load: %+v", ev.MCPServers)
-		}
-		for n := range names {
-			if strings.Contains(n, "from-pr") {
-				t.Errorf("the PR's MCP server loaded: %+v", ev.MCPServers)
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 4<<20)
+		for sc.Scan() {
+			var ev initEvent
+			if json.Unmarshal(sc.Bytes(), &ev) == nil && ev.Type == "system" && ev.Subtype == "init" {
+				return ev, s.(ModeReporter).PermissionMode()
 			}
 		}
-		return
+		t.Fatal("no init event from Claude Code")
+		return initEvent{}, ""
 	}
-	t.Fatal("no init event from Claude Code")
+
+	ev, reported := start("")
+	names := map[string]bool{}
+	for _, m := range ev.MCPServers {
+		names[m.Name] = true
+	}
+	t.Logf("MCP servers: %+v", ev.MCPServers)
+	if !names["lgtme"] || !names["mine"] {
+		t.Errorf("LGTMe's and your own MCP servers should load: %+v", ev.MCPServers)
+	}
+	for n := range names {
+		if strings.Contains(n, "from-pr") {
+			t.Errorf("the PR's MCP server loaded: %+v", ev.MCPServers)
+		}
+	}
+	// No mode chosen and no defaultMode: Claude Code's own default, as the
+	// session reports it; a chosen mode is the one Claude Code runs in.
+	if ev.PermissionMode != "default" || reported != ev.PermissionMode {
+		t.Errorf("init permissionMode %q, session reports %q", ev.PermissionMode, reported)
+	}
+	if ev, reported := start("auto"); ev.PermissionMode != "auto" || reported != "auto" {
+		t.Errorf("chosen auto: init permissionMode %q, session reports %q", ev.PermissionMode, reported)
+	}
 }

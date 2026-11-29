@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/akshaysangma/lgtme/internal/claude"
@@ -19,9 +22,46 @@ import (
 type Claude struct {
 	Binary string // default "claude"
 	Log    *slog.Logger
-	// AlwaysAsk makes LGTMe ask before actions even if the user's Claude Code
-	// is set to a mode that doesn't (LGTME_ALWAYS_ASK=1).
-	AlwaysAsk bool
+
+	modesOnce sync.Once
+	modes     []string
+}
+
+// PermissionModes reads the --permission-mode choices from `claude --help`.
+func (c *Claude) PermissionModes(ctx context.Context) []string {
+	c.modesOnce.Do(func() {
+		bin := c.Binary
+		if bin == "" {
+			bin = "claude"
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, bin, "--help").Output() // #nosec G204 -- the agent CLI found on PATH or named by the user, fixed argument
+		if err != nil {
+			return
+		}
+		c.modes = permissionModeChoices(string(out))
+	})
+	return c.modes
+}
+
+var (
+	modeChoices = regexp.MustCompile(`(?s)--permission-mode\b.*?\(choices:([^)]*)\)`)
+	quoted      = regexp.MustCompile(`"([^"]+)"`)
+)
+
+// permissionModeChoices finds the choices of --permission-mode in --help
+// output, which may wrap over several lines.
+func permissionModeChoices(help string) []string {
+	m := modeChoices.FindStringSubmatch(help)
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, q := range quoted.FindAllStringSubmatch(m[1], -1) {
+		out = append(out, q[1])
+	}
+	return out
 }
 
 // claudeSettings calls f with each of Claude Code's settings files that
@@ -45,24 +85,6 @@ func claudeSettings(dir string, f func([]byte)) {
 			f(b)
 		}
 	}
-}
-
-// UserPermissionMode is the default permission mode the user set for Claude
-// Code (settings defaultMode), as it applies in dir: local project settings
-// override project settings, which override user settings. "" if unset.
-func UserPermissionMode(dir string) string {
-	mode := ""
-	claudeSettings(dir, func(b []byte) {
-		var s struct {
-			Permissions struct {
-				DefaultMode string `json:"defaultMode"`
-			} `json:"permissions"`
-		}
-		if json.Unmarshal(b, &s) == nil && s.Permissions.DefaultMode != "" {
-			mode = s.Permissions.DefaultMode
-		}
-	})
-	return mode
 }
 
 // UserModel is the model Claude Code picks when it isn't given --model, as
@@ -104,8 +126,8 @@ func (c *Claude) Models() Models {
 	return Models{Available: claudeModels, Default: UserModel(""), Custom: true, Switch: SwitchResume, ResumeKeepsModel: true}
 }
 
-// The LGTMe MCP tools are pre-allowed; everything else goes through the
-// approve tool (LGTMe's policy engine, then the user).
+// The LGTMe MCP tools are pre-allowed. Whatever else Claude Code would ask
+// about goes through the approve tool to the user.
 var lgtmeTools = []string{"mcp__lgtme__propose_comment", "mcp__lgtme__pr_diff", "mcp__lgtme__pr_file", "mcp__lgtme__report_design"}
 
 // worktreeSettings is the --settings JSON that attaches the PR worktree as a
@@ -133,14 +155,9 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	user := UserPermissionMode(spec.Cwd)
-	mode := ""
-	if c.AlwaysAsk || user == "" || user == "default" {
-		mode = "default"
-	}
 	server := map[string]any{
 		"command": spec.Bridge[0],
-		"args":    spec.Bridge[1:],
+		"args":    append(spec.Bridge[1:len(spec.Bridge):len(spec.Bridge)], "--approve"),
 		// Load LGTMe's tools upfront instead of deferring them behind
 		// ToolSearch, which costs a round trip before each first use
 		// (https://code.claude.com/docs/en/mcp#exempt-a-server-from-deferral).
@@ -150,6 +167,14 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	args := []string{
+		"--settings", settings,
+		"--mcp-config", string(mcpCfg),
+		"--permission-prompt-tool", "mcp__lgtme__approve",
+	}
+	if spec.PermissionMode != "" {
+		args = append(args, "--permission-mode", spec.PermissionMode)
+	}
 	s, err := claude.Start(claude.Options{
 		Binary:             c.Binary,
 		Dir:                spec.Cwd,
@@ -157,26 +182,16 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		Resume:             resume,
 		AppendSystemPrompt: spec.Instructions,
 		PermissionPrompts:  "host",
-		// The user's own permission mode applies: if they chose a mode that
-		// doesn't ask (acceptEdits, bypassPermissions, auto…), LGTMe doesn't
-		// either. Otherwise (or with AlwaysAsk) pin "default", so every action
-		// Claude would ask about goes through LGTMe's approve tool
-		// (https://code.claude.com/docs/en/cli-reference#cli-flags).
-		PermissionMode: mode,
-		AllowedTools:   lgtmeTools,
-		Model:          spec.Model,
-		Logger:         c.Log,
+		AllowedTools:       lgtmeTools,
+		Model:              spec.Model,
+		Logger:             c.Log,
 		// Setting sources are left alone on purpose: like a local session, the
 		// user's own MCP servers, claude.ai connectors, skills and sub-agents
 		// load, and so do the working folder's (the user's clone on the
 		// default branch, or LGTMe's clean folder), never the PR worktree's.
-		// LGTMe's server is added alongside them by --mcp-config. Their tool
-		// calls go through the approve tool with their full input.
-		ExtraArgs: []string{
-			"--settings", settings,
-			"--mcp-config", string(mcpCfg),
-			"--permission-prompt-tool", "mcp__lgtme__approve",
-		},
+		// LGTMe's server is added alongside them by --mcp-config. Whatever
+		// would ask goes to the prompt tool; in -p mode it'd be denied.
+		ExtraArgs: args,
 	})
 	if errors.Is(err, claude.ErrNotFound) {
 		return nil, fmt.Errorf("%w: %w", ErrAgentNotFound, err)
@@ -184,20 +199,16 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	shown := mode
-	if shown == "" {
-		shown = user
-	}
-	return &claudeSession{s: s, mode: shown, cwd: spec.Cwd}, nil
+	return &claudeSession{s: s, cwd: spec.Cwd}, nil
 }
 
 type claudeSession struct {
-	s    *claude.Session
-	mode string
-	cwd  string
+	s   *claude.Session
+	cwd string
 
 	mu    sync.Mutex
 	model string // the model of the last turn, from its init event
+	mode  string // the permission mode of the last turn, from its init event
 }
 
 // Models lists Claude Code's aliases and the model the last turn used.
@@ -207,8 +218,13 @@ func (cs *claudeSession) Models() Models {
 	return Models{Available: claudeModels, Current: cs.model, Default: UserModel(cs.cwd), Custom: true, Switch: SwitchResume, ResumeKeepsModel: true}
 }
 
-// PermissionMode is the permission mode the session runs in.
-func (cs *claudeSession) PermissionMode() string { return cs.mode }
+// PermissionMode is the permission mode Claude Code reported for the last
+// turn ("" before the first).
+func (cs *claudeSession) PermissionMode() string {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.mode
+}
 
 func (cs *claudeSession) ID() string   { return cs.s.ID() }
 func (cs *claudeSession) Close() error { return cs.s.Close() }
@@ -220,11 +236,14 @@ func (cs *claudeSession) Ask(ctx context.Context, prompt string, on func(Event))
 		if !ev.IsTopLevel() {
 			return // subagent internals stay hidden in the thin slice
 		}
-		if ev.Type == "system" && ev.Subtype == "init" && ev.Model != "" {
-			// Each turn starts with an init event naming the model.
-			model = ev.Model
+		if ev.Type == "system" && ev.Subtype == "init" {
+			// Each turn starts with an init event naming the model and mode.
 			cs.mu.Lock()
-			cs.model = model
+			if ev.Model != "" {
+				model = ev.Model
+				cs.model = model
+			}
+			cs.mode = ev.PermissionMode
 			cs.mu.Unlock()
 		}
 		if d, ok := ev.TextDelta(); ok {

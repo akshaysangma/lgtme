@@ -359,7 +359,7 @@ func TestDemoReview(t *testing.T) {
 }
 
 // TestDemoPermission records a permission prompt: the agent wants to run the
-// PR's tests; the card shows the full command and "Runs code from this PR".
+// PR's tests; the card shows the full command, to allow once or deny.
 func TestDemoPermission(t *testing.T) {
 	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "permission"))
 	file := envOr("LGTME_LIVE_FILE", "internal/fetch/retry_test.go")

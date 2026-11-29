@@ -24,12 +24,6 @@ type acpAgent struct {
 	// (OpenCode: "lgtme_pr_diff"); the instructions are written with
 	// Claude Code's names (mcp__lgtme__pr_diff).
 	toolPrefix string
-	// mode is the permission mode reported to the UI ("default" asks).
-	mode string
-	// sessionMode, if set, is the session mode (OpenCode: the agent) the
-	// session must run in, chosen through the "mode" config option: the
-	// permission rules LGTMe relies on are only guaranteed for it.
-	sessionMode string
 	// cancelGrace is how long a cancelled turn may take to end before the
 	// process is killed.
 	cancelGrace time.Duration
@@ -122,8 +116,8 @@ func (s *acpSession) open(ctx context.Context) error {
 		}
 		s.id = s.spec.ResumeID
 	}
-	if err := s.ensureMode(sctx, info.ConfigOptions); err != nil {
-		return err
+	if o, ok := modeOption(info.ConfigOptions); ok {
+		s.mode = o.Current()
 	}
 	if m, ok := info.Model(); ok {
 		s.models, s.haveModels = m, true
@@ -136,34 +130,6 @@ func (s *acpSession) open(ctx context.Context) error {
 		if err := s.setModel(sctx, s.spec.Model); err != nil {
 			return s.modelErr(s.spec.Model, err)
 		}
-	}
-	return nil
-}
-
-// ensureMode makes the session run in cfg.sessionMode. A new session
-// should already (OpenCode's default_agent); a resumed one keeps the mode it
-// was created with, so it's switched. If the agent reports no mode option,
-// there's nothing to check.
-func (s *acpSession) ensureMode(ctx context.Context, opts []acp.ConfigOption) error {
-	want := s.cfg.sessionMode
-	if want == "" {
-		return nil
-	}
-	o, ok := modeOption(opts)
-	if !ok {
-		s.log.Warn("the agent reports no session mode; can't check it runs LGTMe's", "want", want)
-		return nil
-	}
-	if o.Current() == want {
-		return nil
-	}
-	s.log.Info("switching the session to LGTMe's mode", "session", s.id, "from", o.Current(), "to", want)
-	got, err := s.c.SetConfigOption(ctx, s.id, o.ID, want)
-	if err != nil {
-		return fmt.Errorf("%s couldn't switch to LGTMe's %q agent, whose permission rules make it ask before acting: %w", s.cfg.name, want, err)
-	}
-	if o, ok := modeOption(got); ok && o.Current() != want {
-		return fmt.Errorf("%s runs the %q agent instead of LGTMe's %q, whose permission rules make it ask before acting", s.cfg.name, o.Current(), want)
 	}
 	return nil
 }
@@ -314,6 +280,7 @@ type acpSession struct {
 	cost      float64         // the session's total cost so far, as last reported
 	costKnown bool            // cost is a valid baseline (false for a resumed session until reported)
 
+	mode         string         // the session mode (OpenCode: the agent) it opened in
 	models       acp.ModelState // as the agent last reported them
 	haveModels   bool
 	defaultModel string // the agent's own default ("" unknown)
@@ -322,8 +289,10 @@ type acpSession struct {
 
 func (s *acpSession) ID() string { return s.id }
 
-// PermissionMode is the permission mode the session runs in.
-func (s *acpSession) PermissionMode() string { return s.cfg.mode }
+// PermissionMode is the session mode the agent reported when the session
+// opened (OpenCode: the agent it runs, whose permission rules apply), "" if
+// it reports none.
+func (s *acpSession) PermissionMode() string { return s.mode }
 
 func (s *acpSession) Close() error {
 	s.closeCancel()
@@ -333,9 +302,9 @@ func (s *acpSession) Close() error {
 	return s.c.Close()
 }
 
-// permission answers session/request_permission through LGTMe's approval
-// (policy, then the user). LGTMe never picks "always": the agent would save
-// the rule in the user's project; "Allow for this PR" is LGTMe's own.
+// permission answers session/request_permission with the user's answer on
+// the card. LGTMe never picks "always": the agent would save the rule in the
+// user's project.
 func (s *acpSession) permission(req acp.PermissionRequest) acp.PermissionOutcome {
 	s.mu.Lock()
 	ctx := s.turnCtx
@@ -343,7 +312,7 @@ func (s *acpSession) permission(req acp.PermissionRequest) acp.PermissionOutcome
 	if ctx == nil {
 		ctx = s.closeCtx // e.g. a sub-agent still working after the turn ended
 	}
-	tool, input := policyCall(req.ToolCall, s.spec.Cwd)
+	tool, input := claudeCall(req.ToolCall, s.spec.Cwd)
 	allow, msg := false, "LGTMe can't ask for approval in this session."
 	if s.spec.Approve != nil {
 		allow, msg = s.spec.Approve(ctx, tool, input)

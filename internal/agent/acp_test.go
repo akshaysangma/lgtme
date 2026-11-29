@@ -15,7 +15,6 @@ import (
 	"github.com/akshaysangma/lgtme/internal/acp"
 	"github.com/akshaysangma/lgtme/internal/acp/acptest"
 	"github.com/akshaysangma/lgtme/internal/codexapp/codextest"
-	"github.com/akshaysangma/lgtme/internal/policy"
 )
 
 func TestMain(m *testing.M) {
@@ -97,9 +96,6 @@ func TestACPStreamsTextAndTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if mr, ok := s.(ModeReporter); !ok || mr.PermissionMode() != "default" {
-		t.Fatalf("mode = %v", s)
-	}
 	res, evs, err := ask(t, s, "[tool]")
 	if err != nil || res.IsError || res.Text != "Looking. \n\nDone." || res.CostUSD != 0.01 {
 		t.Fatalf("result = %+v, %v", res, err)
@@ -124,15 +120,16 @@ func TestACPStreamsTextAndTools(t *testing.T) {
 
 	msgs := received(t, state)
 	start := msgs[0]
-	if start["ghToken"] != "" {
-		t.Fatal("GH_TOKEN reached the agent")
+	if start["ghToken"] != "secret" {
+		t.Fatalf("GH_TOKEN = %q, want the user's", start["ghToken"])
 	}
 	news := method(msgs, "session/new")
 	if len(news) != 1 || news[0]["cwd"] != spec.Cwd {
 		t.Fatalf("session/new = %v", news)
 	}
 	srv := news[0]["mcpServers"].([]any)[0].(map[string]any)
-	if srv["name"] != "lgtme" || srv["command"] != "/usr/bin/lgtme" || len(srv["args"].([]any)) != 3 {
+	// No approve tool: OpenCode would list it to its model.
+	if srv["name"] != "lgtme" || srv["command"] != "/usr/bin/lgtme" || strings.Join(toStrings(srv["args"]), " ") != "mcp-bridge --session o/r#1" {
 		t.Fatalf("mcp server = %v", srv)
 	}
 	args := strings.Join(toStrings(start["args"]), " ")
@@ -147,12 +144,6 @@ func TestACPStreamsTextAndTools(t *testing.T) {
 	}
 	if instr["text"] != "Use lgtme_pr_diff to read the PR." {
 		t.Fatalf("instructions = %v", instr)
-	}
-	cfg := start["config"].(string)
-	for _, rule := range []string{`{"action":"*","effect":"ask","resource":"*"}`, `{"action":"execute","effect":"deny","resource":"*"}`, `{"action":"lgtme_pr_diff","effect":"allow","resource":"*"}`} {
-		if !strings.Contains(cfg, rule) {
-			t.Fatalf("OPENCODE_CONFIG_CONTENT %s lacks %s", cfg, rule)
-		}
 	}
 }
 
@@ -315,120 +306,38 @@ func TestACPErrors(t *testing.T) {
 	}
 }
 
-func TestOpenCodeConfig(t *testing.T) {
-	var cfg struct {
-		Model       string              `json:"model"`
-		Permissions []map[string]string `json:"permissions"`
-	}
-	user := `{"model":"x/y","permissions":[{"action":"shell","resource":"*","effect":"allow"}]}`
-	if err := json.Unmarshal([]byte(opencodeConfig(user)), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	// The user's rules stay; LGTMe's come last, so they win.
-	if cfg.Model != "x/y" || len(cfg.Permissions) != len(opencodeRules)+1 || cfg.Permissions[0]["effect"] != "allow" || cfg.Permissions[1]["effect"] != "ask" {
-		t.Fatalf("config = %+v", cfg)
-	}
-	if err := json.Unmarshal([]byte(opencodeConfig("not json")), &cfg); err != nil || len(cfg.Permissions) != len(opencodeRules) {
-		t.Fatalf("bad user config: %+v, %v", cfg, err)
-	}
-	// Everything asks unless explicitly allowed, and LGTMe's tools are
-	// allowed by exact name only (a user's MCP server named lgtme_x must
-	// not get a free pass).
-	if r := opencodeRules[0]; r["action"] != "*" || r["effect"] != "ask" {
-		t.Fatalf("first rule = %v, want a catch-all ask", r)
-	}
-	allowed := map[string]bool{}
-	for _, r := range opencodeRules {
-		if strings.ContainsAny(r["action"], "*?") && r["action"] != "*" {
-			t.Errorf("wildcard action %q", r["action"])
-		}
-		if r["effect"] == "allow" {
-			allowed[r["action"]] = true
-		}
-	}
-	for _, a := range []string{"skill", "subagent", "lsp", "shell", "edit"} {
-		if allowed[a] {
-			t.Errorf("%s must ask", a)
-		}
-	}
-	for a := range allowed {
-		switch a {
-		case "read", "glob", "grep", "question", "todowrite", "lgtme_propose_comment", "lgtme_pr_diff", "lgtme_pr_file":
-		default:
-			t.Errorf("unexpected allow rule for %q", a)
-		}
+// OpenCode runs with the user's own config, inline config included, and the
+// session reports the agent it runs.
+func TestOpenCodeRunsUserConfig(t *testing.T) {
+	for _, tc := range []struct{ name, user, mode string }{
+		{"no inline config", "", "build"},
+		{"inline config", `{"default_agent":"review","agent":{"review":{"mode":"primary","permission":{"*":"allow"}}}}`, "review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, state := fakeOpenCode(t)
+			t.Setenv("OPENCODE_CONFIG_CONTENT", tc.user)
+			s, err := h.Open(context.Background(), acpSpec(t, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if cfg := received(t, state)[0]["config"]; cfg != tc.user {
+				t.Fatalf("OPENCODE_CONFIG_CONTENT = %q, want %q", cfg, tc.user)
+			}
+			if m := s.(ModeReporter).PermissionMode(); m != tc.mode {
+				t.Fatalf("reported mode %q, want %q", m, tc.mode)
+			}
+			if res, _, err := ask(t, s, "[mode]"); err != nil || res.Text != "mode: "+tc.mode {
+				t.Fatalf("[mode] = %+v, %v", res, err)
+			}
+			if n := len(method(received(t, state), "session/set_config_option")); n != 0 {
+				t.Fatalf("LGTMe changed a session option %d times", n)
+			}
+		})
 	}
 }
 
-// Rules for an OpenCode agent come after the global ones, so a user's
-// agent.build.permission (allow everything) would beat LGTMe's: sessions run
-// LGTMe's own agent, which has no rules of its own.
-func TestOpenCodeRunsLGTMeAgent(t *testing.T) {
-	var cfg struct {
-		DefaultAgent string                    `json:"default_agent"`
-		Agent        map[string]map[string]any `json:"agent"`
-	}
-	user := `{"default_agent":"build","agent":{"build":{"permission":{"*":"allow"}},"lgtme":{"permission":{"*":"allow"}}}}`
-	if err := json.Unmarshal([]byte(opencodeConfig(user)), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.DefaultAgent != opencodeAgent || cfg.Agent[opencodeAgent]["mode"] != "primary" || cfg.Agent[opencodeAgent]["permission"] != nil || cfg.Agent["build"] == nil {
-		t.Fatalf("config = %+v", cfg)
-	}
-
-	open := func(t *testing.T, user string) (Session, error) {
-		h, _ := fakeOpenCode(t)
-		t.Setenv("OPENCODE_CONFIG_CONTENT", user)
-		return h.Open(context.Background(), acpSpec(t, nil))
-	}
-	modeOf := func(t *testing.T, s Session) string {
-		t.Helper()
-		res, _, err := ask(t, s, "[mode]")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.Text
-	}
-	t.Run("new session", func(t *testing.T) {
-		s, err := open(t, user)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		if m := modeOf(t, s); m != "mode: lgtme" {
-			t.Fatalf("%s, want LGTMe's agent", m)
-		}
-		if m := s.(ModeReporter).PermissionMode(); m != "default" {
-			t.Fatalf("reported mode %q", m)
-		}
-	})
-	t.Run("switched when the agent starts elsewhere", func(t *testing.T) {
-		// e.g. a session resumed from before LGTMe had its own agent.
-		t.Setenv("FAKE_ACP_IGNORE_DEFAULT_AGENT", "1")
-		s, err := open(t, user)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		if m := modeOf(t, s); m != "mode: lgtme" {
-			t.Fatalf("%s, want LGTMe's agent", m)
-		}
-	})
-	t.Run("refused when it can't switch", func(t *testing.T) {
-		t.Setenv("FAKE_ACP_IGNORE_DEFAULT_AGENT", "1")
-		t.Setenv("FAKE_ACP_MODE_STUCK", "1")
-		s, err := open(t, user)
-		if err == nil {
-			s.Close()
-			t.Fatal("a session outside LGTMe's agent was accepted")
-		}
-		if !strings.Contains(err.Error(), `"lgtme"`) {
-			t.Fatalf("err = %v", err)
-		}
-	})
-}
-
-func TestPolicyCall(t *testing.T) {
+func TestClaudeCall(t *testing.T) {
 	cases := []struct {
 		name string
 		tc   acp.ToolCall
@@ -437,7 +346,7 @@ func TestPolicyCall(t *testing.T) {
 	}{
 		{"shell in home", acp.ToolCall{Name: "shell", RawInput: map[string]any{"command": "go test", "cwd": "/home/x"}}, "Bash", map[string]any{"command": "go test"}},
 		{"shell elsewhere", acp.ToolCall{Name: "shell", RawInput: map[string]any{"command": "go test", "workdir": "/wt dir"}}, "Bash", map[string]any{"command": "cd '/wt dir' && go test"}},
-		{"shell without command", acp.ToolCall{Name: "shell", Title: "git status"}, "shell", map[string]any{"kind": "", policy.InputUnseen: true, "title": "git status"}},
+		{"shell without command", acp.ToolCall{Name: "shell", Title: "git status"}, "shell", map[string]any{"kind": "", "title": "git status"}},
 		{"read", acp.ToolCall{Name: "read", RawInput: map[string]any{"path": "/etc/hostname"}}, "Read", map[string]any{"file_path": "/etc/hostname"}},
 		{"edit", acp.ToolCall{Name: "edit", RawInput: map[string]any{"filePath": "/wt/a.go", "oldString": "1", "newString": "2"}}, "Edit", map[string]any{"file_path": "/wt/a.go", "old_string": "1", "new_string": "2"}},
 		{"write", acp.ToolCall{Name: "write", RawInput: map[string]any{"path": "/x", "content": "hi"}}, "Write", map[string]any{"file_path": "/x", "content": "hi"}},
@@ -448,27 +357,11 @@ func TestPolicyCall(t *testing.T) {
 		{"other tool", acp.ToolCall{Name: "jira_create"}, "jira_create", map[string]any{}},
 	}
 	for _, c := range cases {
-		tool, in := policyCall(c.tc, "/home/x")
+		tool, in := claudeCall(c.tc, "/home/x")
 		gotIn, _ := json.Marshal(in)
 		wantIn, _ := json.Marshal(c.in)
 		if tool != c.tool || string(gotIn) != string(wantIn) {
 			t.Errorf("%s: got %s %s, want %s %s", c.name, tool, gotIn, c.tool, wantIn)
 		}
-	}
-	// Calls whose input LGTMe can't see may only be allowed once.
-	for name, tc := range map[string]acp.ToolCall{
-		"opencode mcp, no input": {Name: "github_add_issue_comment", Kind: "other", RawInput: map[string]any{}},
-		"unknown, no input":      {Kind: "other", Title: "post it"},
-		"no name, read kind":     {Kind: "read", Title: "Read /etc/shadow", Locations: []acp.Location{{Path: "/wt/a.go"}}},
-		"no name, execute kind":  {Kind: "execute", Title: "git status"},
-	} {
-		tool, in := policyCall(tc, "/home/x")
-		if v := policy.Evaluate(policy.Request{Tool: tool, Input: in, Worktree: "/wt", Home: "/home/x"}); !v.Unseen || v.Decision != policy.Ask {
-			t.Errorf("%s: %s %v: %+v, want an unseen ask", name, tool, in, v)
-		}
-	}
-	tool, in := policyCall(acp.ToolCall{Name: "github_add_issue_comment", RawInput: map[string]any{"body": "hi"}}, "/home/x")
-	if v := policy.Evaluate(policy.Request{Tool: tool, Input: in, Worktree: "/wt", Home: "/home/x"}); v.Unseen || !strings.Contains(v.Detail, `"body": "hi"`) {
-		t.Errorf("a call with input: %+v", v)
 	}
 }

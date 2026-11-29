@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,8 +104,8 @@ func TestCodexHandshakeAndStart(t *testing.T) {
 	if sess.ID() != "thr-new" {
 		t.Errorf("ID = %q", sess.ID())
 	}
-	if m := sess.(ModeReporter).PermissionMode(); m != "default" {
-		t.Errorf("mode = %q, want default", m)
+	if m := sess.(ModeReporter).PermissionMode(); m != "approval on-request, sandbox read-only" {
+		t.Errorf("mode = %q", m)
 	}
 	if got := sentMessages(t, sent, "initialize"); len(got) != 1 || got[0]["clientInfo"].(map[string]any)["name"] != "lgtme" {
 		t.Errorf("initialize = %v", got)
@@ -118,11 +119,16 @@ func TestCodexHandshakeAndStart(t *testing.T) {
 	}
 	p := starts[0]
 	for k, want := range map[string]any{
-		"cwd": spec.Cwd, "approvalPolicy": "untrusted", "sandbox": "read-only",
-		"developerInstructions": "Review carefully.", "model": "gpt-test",
+		"cwd": spec.Cwd, "developerInstructions": "Review carefully.", "model": "gpt-test",
 	} {
 		if p[k] != want {
 			t.Errorf("thread/start %s = %v, want %v", k, p[k], want)
+		}
+	}
+	// The user's own approval policy and sandbox apply.
+	for _, k := range []string{"approvalPolicy", "sandbox", "permissions"} {
+		if _, ok := p[k]; ok {
+			t.Errorf("thread/start sets %s = %v", k, p[k])
 		}
 	}
 	// The PR worktree is never the cwd and never made writable.
@@ -157,7 +163,7 @@ func TestCodexResume(t *testing.T) {
 		t.Errorf("ID = %q", sess.ID())
 	}
 	res := sentMessages(t, sent, "thread/resume")
-	if len(res) != 1 || res[0]["threadId"] != "thr-old" || res[0]["excludeTurns"] != true || res[0]["sandbox"] != "read-only" {
+	if len(res) != 1 || res[0]["threadId"] != "thr-old" || res[0]["excludeTurns"] != true || res[0]["sandbox"] != nil || res[0]["approvalPolicy"] != nil {
 		t.Errorf("thread/resume = %v", res)
 	}
 	if len(sentMessages(t, sent, "thread/start")) != 0 {
@@ -248,7 +254,7 @@ func TestCodexCommandApproval(t *testing.T) {
 				t.Errorf("tool events = %+v / %+v", start, end)
 			}
 
-			// A command in another folder is checked as `cd <folder> && …`.
+			// A command in another folder is shown as `cd <folder> && …`.
 			_, _, err = codexAsk(t, sess, "[approve:"+spec.Worktree+"]")
 			if err != nil {
 				t.Fatal(err)
@@ -261,7 +267,7 @@ func TestCodexCommandApproval(t *testing.T) {
 }
 
 // Codex may report folders with symlinks resolved (on macOS, /var is
-// /private/var); LGTMe's policy must still see them as its own folders.
+// /private/var); the cards still name them in LGTMe's spelling.
 func TestCodexSymlinkedFolders(t *testing.T) {
 	bin, _ := fakeCodexEnv(t)
 	real := t.TempDir()
@@ -333,8 +339,16 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 	if evs[0].Kind != ToolStart || evs[0].ToolName != "Edit" || evs[0].Summary != file {
 		t.Errorf("edit events = %+v", evs)
 	}
+	// A change to several files is one card listing them all.
+	other := filepath.Join(spec.Cwd, "b.go")
+	if res, _, err := codexAsk(t, sess, "[edit:"+file+","+other+"]"); err != nil || res.Text != "decision: accept" {
+		t.Fatalf("edits: %+v, %v", res, err)
+	}
+	if calls := a.got(); len(calls) != 3 || calls[2].tool != "Edit" || fmt.Sprint(calls[2].input["file_paths"]) != fmt.Sprint([]string{file, other}) {
+		t.Errorf("approvals = %+v", calls)
+	}
 
-	// Permissions: only what LGTMe allows is granted.
+	// Permissions: only what the user allows is granted.
 	a.mu.Lock()
 	a.calls = nil
 	a.mu.Unlock()
@@ -364,7 +378,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 	for _, c := range a.got() {
 		tools = append(tools, c.tool)
 	}
-	if strings.Join(tools, ",") != "WebFetch,Read,Write" {
+	if strings.Join(tools, ",") != "WebFetch,Read,Write,Permission" {
 		t.Errorf("asked about %v", tools)
 	}
 }
@@ -482,74 +496,26 @@ func TestCodexTurnFailures(t *testing.T) {
 	}
 }
 
-func TestCodexRespectsUserMode(t *testing.T) {
-	cases := []struct {
-		approval, sandbox string
-		alwaysAsk         bool
-		wantMode          string
-		wantApproval      any
-		wantSandbox       any
-	}{
-		{"", "", false, "default", "untrusted", "read-only"},
-		{"on-request", "workspace-write", false, "default", "untrusted", "read-only"},
-		{"never", "", false, "dontAsk", "never", nil},
-		{"never", "read-only", false, "dontAsk", "never", "read-only"},
-		{"on-request", "danger-full-access", false, "bypassPermissions", "on-request", "danger-full-access"},
-		{"never", "danger-full-access", true, "default", "untrusted", "read-only"},
-	}
-	for _, c := range cases {
-		t.Run(c.approval+"/"+c.sandbox, func(t *testing.T) {
-			bin, sent := fakeCodexEnv(t)
+// The session reports the approval policy and sandbox Codex runs the thread
+// with, from the user's own settings.
+func TestCodexUserMode(t *testing.T) {
+	for _, c := range []struct{ approval, sandbox, want string }{
+		{"", "", "approval on-request, sandbox read-only"},
+		{"never", "danger-full-access", "approval never, sandbox danger-full-access"},
+		{"untrusted", "workspace-write", "approval untrusted, sandbox workspace-write"},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			bin, _ := fakeCodexEnv(t)
 			t.Setenv("FAKE_CODEX_APPROVAL", c.approval)
 			t.Setenv("FAKE_CODEX_SANDBOX", c.sandbox)
-			sess := openCodex(t, &Codex{Binary: bin, AlwaysAsk: c.alwaysAsk}, codexSpec(t))
-			if m := sess.(ModeReporter).PermissionMode(); m != c.wantMode {
-				t.Errorf("mode = %q, want %q", m, c.wantMode)
-			}
-			p := sentMessages(t, sent, "thread/start")[0]
-			if p["approvalPolicy"] != c.wantApproval || p["sandbox"] != c.wantSandbox {
-				t.Errorf("thread/start approval %v sandbox %v, want %v %v", p["approvalPolicy"], p["sandbox"], c.wantApproval, c.wantSandbox)
+			sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
+			if m := sess.(ModeReporter).PermissionMode(); m != c.want {
+				t.Errorf("mode = %q, want %q", m, c.want)
 			}
 		})
 	}
-}
-
-// Before 0.149.0, Codex ran its own "known safe" commands (cat, rg, git
-// show…) without asking even under "untrusted", and the read-only sandbox
-// lets them read any file: LGTMe refuses those versions when it relies on
-// Codex asking.
-func TestCodexMinimumVersion(t *testing.T) {
-	cases := []struct {
-		userAgent, approval string
-		alwaysAsk, ok       bool
-	}{
-		{"lgtme/0.172.0 (Linux 6.1; x86_64) xterm", "", false, true},
-		{"lgtme/0.149.0 (Linux)", "", false, true},
-		{"lgtme/1.0.0", "", false, true},
-		{"lgtme/0.148.2 (Linux 6.1; x86_64)", "", false, false},
-		{"codex_cli_rs/0.140.0 (Mac OS 15; arm64) (lgtme; dev)", "on-request", false, false},
-		{"lgtme/0.148.0", "never", true, false},
-		// The user's Codex never asks anyway: LGTMe adds nothing.
-		{"lgtme/0.148.0", "never", false, true},
-		// Unreadable: let through (and logged).
-		{"something else", "", false, true},
-	}
-	for _, c := range cases {
-		t.Run(c.userAgent+"/"+c.approval, func(t *testing.T) {
-			bin, _ := fakeCodexEnv(t)
-			t.Setenv("FAKE_CODEX_USER_AGENT", c.userAgent)
-			t.Setenv("FAKE_CODEX_APPROVAL", c.approval)
-			sess, err := (&Codex{Binary: bin, AlwaysAsk: c.alwaysAsk}).Open(context.Background(), codexSpec(t))
-			if err == nil {
-				_ = sess.Close()
-			}
-			if c.ok && err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-			if !c.ok && (err == nil || !strings.Contains(err.Error(), "update Codex to "+codexMinVersion)) {
-				t.Fatalf("err = %v, want a request to update Codex", err)
-			}
-		})
+	if m := codexModeName(json.RawMessage(`{"granular":{}}`), "readOnly"); m != "approval granular, sandbox read-only" {
+		t.Errorf("granular = %q", m)
 	}
 }
 
@@ -594,23 +560,6 @@ func TestClassifyCodex(t *testing.T) {
 	} {
 		if got := classifyCodex(json.RawMessage(in)); got != want {
 			t.Errorf("classifyCodex(%s) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestCodexEnv(t *testing.T) {
-	env := strings.Join(agentEnv([]string{
-		"PATH=/bin", "GH_TOKEN=x", "LGTME_PORT=1", "SSH_AUTH_SOCK=/s", "STRIPE_SECRET=s",
-		"OPENAI_API_KEY=k", "CODEX_HOME=/c", "AZURE_OPENAI_API_KEY=a", "AWS_SECRET_ACCESS_KEY=p",
-	}, codexEnvKeep), " ")
-	for _, want := range []string{"PATH=/bin", "OPENAI_API_KEY=k", "CODEX_HOME=/c", "AZURE_OPENAI_API_KEY=a", "AWS_SECRET_ACCESS_KEY=p"} {
-		if !strings.Contains(env, want) {
-			t.Errorf("env lacks %s: %s", want, env)
-		}
-	}
-	for _, bad := range []string{"GH_TOKEN", "LGTME_PORT", "SSH_AUTH_SOCK", "STRIPE_SECRET"} {
-		if strings.Contains(env, bad+"=") {
-			t.Errorf("env keeps %s: %s", bad, env)
 		}
 	}
 }

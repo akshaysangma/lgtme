@@ -28,37 +28,20 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   configuration would run the branch's code through what it loads (a hook's
   script, an MCP server's modules), so the agent gets a clean folder instead,
   and the agent pill says why.
-- **Asks before acting.** Read-only inspection inside the PR checkout and the
-  agent's folder is allowed without asking (when that folder is your clone,
-  that includes its ignored files, such as `.env`); writes outside them are
-  denied; anything else asks you first, showing the full command or input when
-  the agent sends it. When it doesn't (some MCP calls from OpenCode), the
-  card says LGTMe can't see what the call will do, and it can only be
-  allowed once. A command you allow, such as running the PR's tests ("Runs code
-  from this PR"), runs as you: it can use `gh auth token`, git credential
-  helpers, `~/.ssh` and cloud credential files, whatever is stripped from its
-  environment. GitHub tokens, the SSH agent and other credential-looking
-  variables are stripped from the agent's environment. Kept on purpose: the
-  agent's own model-provider credentials (for Claude Code, its Anthropic
-  credentials, and the cloud credentials it needs when it's set up for Amazon
-  Bedrock or Google Vertex). OpenCode allows everything by default, so LGTMe
-  gives its sessions rules under which every action except reading the PR and
-  using LGTMe's own tools goes through the same approvals, and runs them in
-  its own OpenCode agent, so your per-agent rules can't override them.
-  Codex runs with its read-only sandbox (it can read the PR but write nothing)
-  and its `untrusted` approval policy, so every command, file change, network
-  request and extra permission it asks for goes through the same approvals.
-  LGTMe needs Codex 0.149.0 or later for this: older versions run Codex's own
-  list of "safe" commands (`cat`, `rg`, `git show`…) without asking. Codex's
-  read-only sandbox can read any file your user can, so a command allowed by
-  one of your own Codex rules (`~/.codex/rules`), which runs without asking,
-  can read outside the PR too. LGTMe answers
-  each request once and never grants it "for the session"; only the
-  permissions you allow are granted. If your own Codex config never asks or
-  gives full access, LGTMe keeps that, as it does for Claude Code's mode. For
-  Codex, the kept credentials are its OpenAI, Azure OpenAI and AWS ones, and
-  a clone with changed `.codex/` or `.agents/` config isn't used as the
-  agent's folder.
+- **Your agent's own permissions.** An LGTMe session behaves like a new
+  session of your agent in your terminal: LGTMe adds no permission rules and
+  makes no allow or deny decisions of its own. Claude Code runs with your
+  permission mode and rules, OpenCode with your config and default agent, and
+  Codex with the approval policy and sandbox from your `~/.codex/config.toml`.
+  Whenever your agent would ask you, LGTMe shows the request in the thread with
+  the full command or input, and passes on your answer (allow once or deny);
+  it never grants anything "for the session". The agent and anything it runs
+  use your own CLI permission settings and see your full environment (GitHub
+  tokens, the SSH agent, cloud credentials), so the same settings now apply to
+  other people's PRs: what your agent runs without asking in your own projects,
+  it runs without asking on a PR too. Set your agent's permission mode
+  accordingly. A clone with changed `.codex/` or `.agents/` config isn't used
+  as the agent's folder.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
   twice. LGTMe itself posts nothing else; a tool of your own MCP servers that

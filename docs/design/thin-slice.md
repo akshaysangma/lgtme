@@ -26,30 +26,40 @@ Design source of truth: `docs/plan.md` (sections 0, 0.4 and 4). This file fixes 
 type Spec struct {
     Key, ResumeID, Cwd, Worktree, Instructions, Model string
     Bridge  []string // command that starts `lgtme mcp-bridge` for this session
-    // Approve asks LGTMe whether the agent may run a tool call (policy, remembered
-    // "Allow for this PR" actions, then the user). tool uses LGTMe's policy vocabulary
-    // (Bash, Read, Edit, Write, WebFetch, …); input follows Claude Code's shapes.
+    // Approve asks the user whether the agent may run a tool call its CLI asks about.
+    // tool uses Claude Code's names (Bash, Read, Edit, Write, WebFetch, …); input
+    // follows Claude Code's shapes.
     Approve func(ctx context.Context, tool string, input map[string]any) (allow bool, message string)
 }
 ```
 
-- **One approval path.** `App.approve(ctx, prKey, tool, input)` (`internal/app/approve.go`) runs
-  `policy.Evaluate`, then the PR's remembered "Allow for this PR" actions, then a pending
-  `Permission` the UI answers. Claude Code reaches it through the bridge's `approve` tool
-  (`--permission-prompt-tool`); ACP agents and Codex through `Spec.Approve`, which the app sets
-  on every session. A call with no input but a description (OpenCode calling
-  another MCP server's tool without arguments, or an ACP call LGTMe can't read, marked
-  `policy.InputUnseen`) is `Verdict.Unseen`: its card says LGTMe can't see what it sends, and it
-  is never remembered.
+- **Like a local CLI session.** LGTMe adds no permission layer: no injected OpenCode rules or
+  agent, no Codex sandbox; the CLI decides what runs and what asks, in the permission mode the
+  user chose in LGTMe (`Spec.PermissionMode`: Claude Code's `--permission-mode`, Codex's
+  `approvalPolicy`, listed by the harness's `PermissionModes`) or, with none chosen, its own
+  settings. Agent processes inherit the user's whole
+  environment except LGTMe's own `LGTME_*` variables and
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, plus git hardening (`claude.AgentEnv`).
+- **One approval path.** Every approval request the agent CLI sends goes to
+  `App.approve(ctx, prKey, tool, input)` (`internal/app/approve.go`), which shows a pending
+  `Permission` card (summary and full detail from `describeCall`) and returns the user's answer:
+  allow once or deny. Claude Code reaches it through the bridge's `approve` tool
+  (`--permission-prompt-tool`; the bridge serves that tool only with `--approve`, which only
+  Claude Code's session passes); ACP agents and Codex through `Spec.Approve`, which the app sets
+  on every session.
 - **Your own MCP servers, like a local session.** Every agent loads the user's own MCP servers
   (and, for Claude Code, claude.ai connectors and skills) next to LGTMe's: Claude Code gets
   LGTMe's server through `--mcp-config` without `--strict-mcp-config`, OpenCode and Codex keep their configured servers. The PR's
   own agent config never loads: the worktree is only a file-access permission
   (`--settings` `permissions.additionalDirectories`, ACP `additionalDirectories`), never the working folder. `TestLiveClaudeMCPServers` checks this
   against the real `claude` without a model (its stream's init event lists the servers). The agent's own "always allow" is never chosen (it would save rules in the user's
-  project); LGTMe remembers instead.
+  project).
 - **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
-  override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
+  override variable, adapter). `lgtme serve` builds every installed one; the agent sessions use
+  is the one `LGTME_AGENT` names, else the one chosen (setting `agent`, with `agent.mode.<id>`
+  per agent; written by the home page, `lgtme agent` and the installer, read by the server each
+  time a session opens), else Claude Code. A session opened with another agent or mode is
+  reopened on the PR's next question, resuming that agent's conversation. `lgtme doctor` lists
   every row (Claude Code, OpenCode, Codex) with path and version, and for Codex
   whether `codex login status` says it is logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
@@ -67,29 +77,17 @@ type Spec struct {
 - **Tool vocabulary** (`internal/agent/acptools.go`): OpenCode sends its tool id and input
   (`shell {command, cwd}`, `read {path}`, `edit {path, oldString, newString}`, `write`,
   `patch`, `webfetch`, `websearch`, `lgtme_<tool>`, …), mapped to `Bash`/`Read`/`Edit`/`Write`/`WebFetch`/`mcp__lgtme__<tool>`; a shell command run
-  outside the agent's folder is checked as `cd <dir> && <command>`. Calls that can't be read
+  outside the agent's folder is shown as `cd <dir> && <command>`. Calls that can't be read
   (no tool id, no path, or a shell call without `rawInput.command`: its title is only a label)
-  become unknown tools, which always ask. When a call touches several files (a patch), every path goes to the policy as `file_paths` (a LGTMe
-  extension to the Read/Edit/Write inputs): each is checked (outside or `~` → a read asks, a
-  write is denied), and the card says "Edit a.go and 2 more" and lists every file and change.
+  keep their name, with everything the agent said about them. When a call touches several files
+  (a patch), every path goes into the input as `file_paths` (a LGTMe extension to the
+  Read/Edit/Write inputs), and the card says "Edit a.go and 2 more" and lists every file and
+  change.
 - **OpenCode** (`opencode acp`, verified with 2.4.2): the worktree is attached with
   `additionalDirectories` (file access only; OpenCode loads config, commands and skills from the
-  cwd, not from additional directories). OpenCode allows everything by default, so
-  `OPENCODE_CONFIG_CONTENT` (applied after global and project config; the user's own inline
-  config is kept) adds, in order (last match wins): `*` → ask (so the user's own MCP servers'
-  tools, sub-agents, skills, shell, edits, web access and anything new reach LGTMe's policy);
-  `read`, `glob`, `grep` → allow, with `external_directory` → ask so paths outside the cwd and
-  the worktree still ask; `question` → allow (LGTMe offers no forms, so OpenCode cancels
-  questions); `todowrite` → allow (the agent's own to-do list); `execute` (Code Mode) → deny, so each tool call is separate and checked;
-  `lgtme_propose_comment`, `lgtme_pr_diff`, `lgtme_pr_file` → allow, by exact name;
-  `lgtme_approve` → deny. An agent's own rules (`agent.<name>.permission`) apply after the
-  global ones, so the injected config also defines LGTMe's own primary agent `lgtme` (no rules
-  of its own) and sets `default_agent` to it; after `session/new` or a resume, LGTMe checks the
-  session's `mode` config option and switches to `lgtme` (`session/set_config_option`), refusing
-  to start if it can't. Verified without a model against 2.4.2 (`opencode debug agents
-  --standalone`, ACP `session/new`; `TestLiveOpenCodeAgentRules`). The user's saved approvals
-  still apply. OpenCode's permission request for another server's MCP tool may carry no input:
-  the card then says LGTMe can't see what the call sends, and it can only be allowed once. A rejected permission ends OpenCode's turn (`stopReason:
+  cwd, not from additional directories). The user's own config, inline config
+  (`OPENCODE_CONFIG_CONTENT`) and default agent apply untouched; the agent shows as the session's
+  `mode` config option, reported as the permission mode. A rejected permission ends OpenCode's turn (`stopReason:
   cancelled`); LGTMe reports that as a finished answer with a note, not as "Stopped".
   Sub-agent (child session) updates are hidden; their permission requests are still answered.
 - **Models** (`agent.Models`, `ModelLister`, `ModelSetter`, `ModelError`, `ErrModelRestart`).
@@ -157,39 +155,33 @@ where `codex login` has been done.
   (no GitHub tokens; `CODEX_*`, `OPENAI_*`, `AZURE_OPENAI_*`, `AWS_*` kept). The reader never
   blocks (notifications are queued); Close sends stdin EOF, then SIGTERM, then SIGKILL; a stop
   that Codex ignores for 5 s kills it. Exit → `ErrSessionDead` (the app resumes the thread).
-- **Flow:** `initialize` → `initialized` → `config/read {cwd}` (the user's approval and
-  sandbox settings, as Codex resolves them) → `account/read` → `thread/start {cwd,
-  approvalPolicy, sandbox, developerInstructions, model}` or `thread/resume {threadId,
+- **Flow:** `initialize` → `initialized` → `account/read` → `thread/start {cwd,
+  developerInstructions, model}` or `thread/resume {threadId,
   excludeTurns: true, …}` → `model/list` (every page) → `turn/start` per question (with
   `model` after a switch; see "Models"). A resume error (`no rollout found for
   thread id …`, code -32600) → `ErrSessionLost`. `turn/interrupt` stops a turn.
 - **Instructions:** `Spec.Instructions` go in `developerInstructions`. Codex also loads
   `AGENTS.md` from the agent folder (the clean home's, or your trusted clone's), never from the
   PR worktree, which isn't the cwd. The clone trust check also covers `.codex/` and `.agents/`.
-- **PR access:** the read-only sandbox can read the whole disk, including the worktree, and
-  write nothing (checked with `command/exec` on Linux). The worktree is never made writable.
+- **PR access:** the worktree is never the cwd and LGTMe never adds it as a writable root;
+  what Codex can read and write is up to the user's sandbox setting.
 - **MCP:** LGTMe's bridge is passed with `-c mcp_servers.lgtme.command=…`, `args=[…]`,
   `enabled_tools=["propose_comment","pr_diff","pr_file","report_design"]` (the bridge's `approve` tool is
   Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
   servers still load, as with every agent.
-- **Permissions:** unless your Codex config sets `approval_policy = "never"` or
-  `sandbox_mode = "danger-full-access"` (then LGTMe passes your settings through and the UI
-  shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (every command asks, unless one of the user's
-  own exec-policy rules in `~/.codex/rules` allows it) and `sandbox: "read-only"`, and refuses a
-  Codex older than 0.149.0 (from `initialize`'s `userAgent`), whose `untrusted` still ran its
-  known-safe list (`cat`, `rg`, `git show`…) silently. The read-only sandbox reads the whole disk;
-  restricting readable roots needs Codex's experimental permission profiles
-  (`thread/start.permissions`), which LGTMe doesn't use yet. `LGTME_ALWAYS_ASK=1` always
-  pins them. Approval requests go to `Spec.Approve` (LGTMe's policy, remembered actions, then
-  you): `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
+- **Permissions:** LGTMe sends no `approvalPolicy` or `sandbox`: the user's own
+  `~/.codex/config.toml` (and profile) apply, and the thread's `approvalPolicy` and `sandbox`
+  from `thread/start` are reported as the permission mode ("approval on-request, sandbox
+  workspace-write"). Approval requests go to `Spec.Approve`, one card per request:
+  `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
   wrapper is unwrapped; another folder becomes `cd <dir> && …`; network prompts → `WebFetch`),
-  `item/fileChange/requestApproval` → `Write`/`Edit {file_path, …}` per file,
-  `item/permissions/requestApproval` → only the approved subset is granted (reads as `Read`,
-  writes as `Write`, network as `WebFetch`). Answers are `accept`/`decline` (never "for the
-  session": "Allow for this PR" is remembered by LGTMe). Without `Spec.Approve`, everything is
-  declined. MCP elicitations are declined. Folders and files Codex reports with symlinks resolved (macOS's
-  `/var` is `/private/var`) are mapped back to the agent folder's and the worktree's own
-  spelling before the policy sees them.
+  `item/fileChange/requestApproval` → one `Write`/`Edit` card listing every file,
+  `item/permissions/requestApproval` → a card per requested permission (reads as `Read`, writes
+  as `Write`, network as `WebFetch`, other entries as `Permission`), granting what the user
+  allows. Answers are `accept`/`decline` (never "for the session"). Without `Spec.Approve`,
+  everything is declined. MCP elicitations are declined. Folders and files Codex reports with
+  symlinks resolved (macOS's `/var` is `/private/var`) are mapped back to the agent folder's and
+  the worktree's own spelling for the card.
 - **Events:** `item/agentMessage/delta` → text (separate agent messages get a blank line
   between them); `commandExecution`, `mcpToolCall` (`mcp__<server>__<tool>`), `fileChange` and
   `webSearch` items → tool start/end; `error` with `willRetry` → a notice. Other threads
@@ -322,40 +314,11 @@ All writes use `Client.Mutate` (never retried); every failed or lost write is re
 next call. A body-only review (no drafts) has nothing to reconcile, so a lost submit of one can be
 posted twice.
 
-### `internal/policy` (helper B)
-```go
-type Decision string // "allow" | "ask" | "deny"
-type Request struct {
-    Tool     string         // Claude tool name: Bash, Read, Grep, Glob, LS, Edit, Write, MultiEdit,
-                            // NotebookEdit, WebFetch, WebSearch, mcp__<server>__<tool>, …
-    Input    map[string]any // the tool's input as sent by the agent; Read/Edit/Write also take
-                            // "file_paths" (every file of a multi-file call, each checked)
-    Worktree string         // absolute path of the PR worktree (read-only inspection allowed)
-    Home     string         // agent working folder (reads allowed, writes ask)
-}
-type Verdict struct {
-    Decision Decision; Reason string
-    Summary  string // one line for the UI
-    Detail   string // full command / path + content preview / URL / query / input JSON, for approval
-    RunsCode bool   // shell command that isn't read-only: may run code from the PR
-}
-func Evaluate(r Request) Verdict
-```
-Rules: `mcp__lgtme__propose_comment|pr_diff|pr_file|report_design` allow, `mcp__lgtme__approve` deny (it's only
-the permission prompt tool) · Read/Grep/Glob/LS allow when paths resolve inside Worktree or
-Home, else ask · Bash: parse with `mvdan.cc/sh/v3/syntax`; **allow** only when every simple
-command is on the read-only list (git `show|diff|log|blame|status|ls-files|rev-parse|merge-base|cat-file|grep`,
-`cat`, `head`, `tail`, `wc`, `nl`, `grep`, `rg`, `ls`, `find` without `-exec/-execdir/-ok/-delete/-fprint*`,
-`sed -n` without `w`/`e`), `cd` targets and absolute path arguments are inside Worktree/Home, git
-runs in exactly the Worktree or Home root (a PR subfolder can be a bare repo), and there
-are no redirections to files (`2>&1`, `>/dev/null` allowed), command/process substitution,
-background jobs, subshell assignments or env-var prefixes · simple brace groups are expanded
-first, so each resulting path is checked (`wc -l a/{b,c}.go`: unquoted comma lists of plain
-words, not nested, no `..`, at most 64 words); other brace expansion asks · anything unparsable → ask ·
-Edit/Write/MultiEdit/NotebookEdit → ask (deny if the path is outside Worktree/Home) ·
-WebFetch/WebSearch/other MCP tools → ask. Paths are checked lexically; that is safe because the
-workspace checks PRs out with `core.symlinks=false` (links become files holding the target), and
-every git LGTMe or the agent runs gets `safe.bareRepository=explicit` (`internal/gitenv`).
+### Permission cards (`internal/app/permcard.go`)
+`describeCall(tool, input, worktree, home)` renders a tool call (Claude Code's names and input
+shapes; Read/Edit/Write also take `file_paths`) as a one-line summary ("Read pr/a.go", "Edit
+pr/a.go and 2 more", "Run: go test ./…") and the full detail shown before answering (the whole
+command, path and content preview, URL, query, or the input as JSON). It decides nothing.
 
 ## HTTP API (as built)
 
@@ -371,6 +334,10 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/session` | `{key}` (from the URL fragment `#k=…`) → `{token}` |
 | `GET /api/home/prs` | → `HomeLists`: GitHub's lists for the home page. Earlier results are returned at once (`stale: true` after 60 s); `?refresh=1` asks GitHub (one search at a time; a refresh within 5 s of the last reuses it). If that fails, the earlier results come back with `error: {code, message}`; with none, the error itself: `rate_limited` (429), `offline`, `github_auth`, `github` (502) |
 | `GET /api/home/recent` | → `RecentPR[]`: the 30 PRs opened most recently in LGTMe (from the store), with unsent draft and thread counts |
+| `GET /api/agent` | → `{id, name, agents, fixed?, modes?, modeChoice?, permissionMode?, model: ModelState}`: the home page's Agent card. `agents` are the installed agents; `fixed`: `LGTME_AGENT` sets it; `modes` the permission modes the agent takes, `modeChoice` the chosen one (absent: the CLI's own settings); `permissionMode` is the one the agent reported last (kept across restarts); `model` is the state with no PR |
+| `PUT /api/agent/agent` | `{agent}` → as `GET /api/agent`: the agent new questions use; `400 bad_agent`, `409 agent_fixed` |
+| `PUT /api/agent/mode` | `{mode}` → as `GET /api/agent`: the permission mode for the agent (`""` = its CLI's own settings); `400 bad_mode` |
+| `PUT /api/agent/model` | `{model}` → as `GET /api/agent`: saves LGTMe's default model for the agent (`""` = the agent's own), as `setDefault` on a PR does; `400 bad_model`; every loaded PR gets `agent.state` |
 | `POST /api/open` | `{input}` (pasted `owner/repo#N`, `owner/repo/pull/N` or a github.com PR link, tabs and fragments allowed) → `{owner, repo, number, title}` (owner and repo lower-cased). Loads the PR as opening its page does, so a typo (`400 bad_pr`) or a missing PR (`404 not_found`) is reported before leaving the home page |
 | `GET /api/prs/{o}/{r}/{n}` | → `PRView` (and records the visit for the home page's Recent list); `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
 | `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
@@ -380,7 +347,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/prs/{o}/{r}/{n}/terminal` | → `AgentInfo`: the user copied `agent.resumeCommand`. Stops the agent process if it's idle, so the next question resumes what the agent saved (terminal turns included) instead of the process's older copy; `409 busy` while an answer runs or questions wait |
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full`; `400 fresh` on a fresh-context thread |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
-| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
+| `POST /api/permissions/{id}` | `{decision: "allow"\|"deny"}` → `Permission` with the decided state; the agent gets the answer for this request only |
 | `POST /api/proposals/{id}/accept` | `{body?, suggestion?}` → `Draft` (`suggestion: ""` drops the suggested change); `409 state` if already handled |
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
@@ -398,8 +365,7 @@ PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headS
            agent: {name, state: "idle"|"starting"|"busy"|"error", error?,
                    sessionId?,                   // the PR's conversation: the open session's, else the stored one the next question resumes
                    resumeCommand?,               // Claude Code, OpenCode: `cd '<agent folder>' && <resume>` (POSIX-quoted), see below
-                   permissionMode?,              // the user's own agent mode once a session is open:
-                                                 // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
+                   permissionMode?,              // the open session's mode, as the agent CLI reports it
                    model?: ModelState},
            workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
            seq }                                 // last event included; apply only events with a higher seq
@@ -415,8 +381,8 @@ ModelState = {model,                             // what the next question uses;
               available: {id, name?, description?}[], custom,   // custom: other names may be typed
               switch?: "live"|"resume"|"new"|"none", error?,    // what a switch does; why a model was refused
               resumeKeepsModel?}                 // a resume with no model keeps the last one (Claude Code)
-Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
-              state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
+Permission = {id /* string */, threadId, messageId, tool, summary, detail?,
+              state: "pending"|"allowed"|"denied"|"cancelled"}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
             state: "proposed"|"accepted"|"dismissed"|"posted", draftId?,
             agentAnchor?,                       // the anchor the agent gave, when LGTMe placed it by quoted_line
@@ -532,9 +498,8 @@ with identical configuration, what that configuration runs (hooks, MCP servers, 
 load) would come from the branch. Otherwise LGTMe's clean folder (`homeKind: "clean"`), and
 `workspace.message` says why the clone wasn't used; it's logged and shown in the agent pill's tooltip.
 
-Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
-silently; writes outside them are denied; anything else asks (unless the user's own agent mode
-doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces asking.
+Permissions: the user's own agent CLI settings decide; whatever the agent asks about becomes a
+card to allow once or deny (see "One approval path").
 
 ## Frontend (helper A)
 - Source `web/src/*.tsx`, Preact + `@preact/signals` vendored under `web/vendor/` (from the npm
@@ -543,7 +508,9 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   `//go:generate go run ../tools/webbuild`.
 - Single page with two routes: the home page `/#/` and the PR page `/#/pr/{o}/{r}/{n}` (the
   logo in its header links home). Home: a paste box (Enter opens through `POST /api/open`),
-  "Review requested from you", "Your pull requests" and "Recent in LGTMe"; each row shows the repo,
+  an Agent card (agent, permission mode and default-model selects, the mode the agent last
+  reported, saved through `PUT /api/agent/agent`, `/mode` and `/model`), "Review requested from
+  you", "Your pull requests" and "Recent in LGTMe"; each row shows the repo,
   number, title, author, time and hints (draft PR, team request, merged or closed, your unsent
   drafts, AI threads). Keys: `/` paste box, `j`/`k` or arrows move between rows, Enter opens, `r`
   refreshes; coming back from a PR focuses its row. The lists are kept in memory between visits and
@@ -565,11 +532,11 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   the footer.
 - Agent details (`agentinfo.tsx`): the agent pill (`#agent-pill`) is a button opening a non-modal
   panel (`#agent-menu`, `role="dialog"`) right-aligned under it like the model menu; Esc and outside
-  clicks close it and focus returns to the pill. It lists the agent, its permission mode, its folder
+  clicks close it and focus returns to the pill. It lists the agent, its permission mode as the CLI
+reports it (no picker; a chip after the pill names Claude Code modes that ask less), its folder
   (your clone or LGTMe's clean folder), the session id and the model. For Claude Code and OpenCode,
-  once there is a conversation, **Continue in terminal**: Copy, the command, and two notes ("In the
-  terminal, your agent's own rules apply." and "Changes in LGTMe's checkout can be lost when the PR
-  updates; make real fixes in your own clone."). The command is
+  once there is a conversation, **Continue in terminal**: Copy, the command, and a note ("Changes
+  in LGTMe's checkout can be lost when the PR updates; make real fixes in your own clone."). The command is
   `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
   (never `--add-dir`, which would load the PR's skills and agent config) or
   `cd '<agent folder>' && opencode -s <id>`; Codex gets the panel without it until its
@@ -630,10 +597,8 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     button, n/p) show the file they target; the header's waiting count includes permission requests
     in hidden files; a new finding or permission request in a hidden file raises a notice with Show.
     View-only: the agent and the submit dialog see every file.
-  - Hidden code that runs isn't skipped silently (security review M2). "Unopened" means hidden now
-    and not marked viewed at this diff (`hiding.ts` `unopened`). A permission card flagged "Runs code
-    from this PR" names the unopened hidden tests (code and fixtures) and generated code files that
-    run ("1 hidden test file … will run · Show"); the submit dialog has a quiet line "N hidden files
+  - Hidden files aren't skipped silently (security review M2). "Unopened" means hidden now
+    and not marked viewed at this diff (`hiding.ts` `unopened`). The submit dialog has a quiet line "N hidden files
     weren't opened (tests 3, generated 2) · Show". Show reveals them for the visit. The e2e harness turns the default off (`showAllJS`) so other tests
     see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.
 - Code colours (`colours.ts`): the diff renders plain text; each file card asks for its colours
