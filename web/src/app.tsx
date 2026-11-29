@@ -203,7 +203,7 @@ function AgentPill() {
         Agent: {a.name || "none"} · {label}
       </span>
       {mode && (
-        <span class="mode" id="agent-mode" tabIndex={0} title="From your Claude Code settings: actions run without asking. Set LGTME_ALWAYS_ASK=1 to make LGTMe ask.">
+        <span class="mode" id="agent-mode" tabIndex={0} title={`From your ${a.name || "agent"} settings: actions run without asking. Set LGTME_ALWAYS_ASK=1 to make LGTMe ask.`}>
           {mode}
         </span>
       )}

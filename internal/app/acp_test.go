@@ -10,6 +10,7 @@ import (
 
 	"github.com/akshaysangma/lgtme/internal/acp/acptest"
 	"github.com/akshaysangma/lgtme/internal/agent"
+	"github.com/akshaysangma/lgtme/internal/codexapp/codextest"
 	"github.com/akshaysangma/lgtme/internal/github"
 	"github.com/akshaysangma/lgtme/internal/paths"
 	"github.com/akshaysangma/lgtme/internal/store"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if acptest.Run() {
+	if acptest.Run() || codextest.Run() {
 		return
 	}
 	os.Exit(m.Run())
