@@ -22,9 +22,10 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   and symlinks in a PR are checked out as plain files.
 - **Asks before acting.** Read-only inspection inside the checkout is allowed;
   writes outside it are denied; anything that runs code asks you first, showing
-  the full command. Credentials (tokens, API keys, the SSH agent) are stripped
-  from the agent's environment, except the cloud credentials Claude Code itself
-  needs when it's set up for Amazon Bedrock or Google Vertex.
+  the full command. GitHub tokens, the SSH agent and other credential-looking
+  variables are stripped from the agent's environment. Kept on purpose: the
+  agent's own Anthropic/Claude credentials, and the cloud credentials Claude
+  Code needs when it's set up for Amazon Bedrock or Google Vertex.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
   twice.
