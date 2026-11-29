@@ -232,3 +232,56 @@ cat >/dev/null
 		t.Fatalf("Ask = %+v, %v", res, err)
 	}
 }
+
+// A resumed Claude Code session keeps its last model unless given --model,
+// so "the agent's own default" passes the configured default when known.
+func TestClaudeAgentDefaultOnResume(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	t.Setenv("ANTHROPIC_MODEL", "")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	c := &Claude{Binary: fakeClaude(t, `for a in "$@"; do echo "$a"; done > `+argsFile+`
+cat >/dev/null
+`)}
+	open := func(spec Spec) string {
+		t.Helper()
+		s, err := c.Open(context.Background(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		b, _ := os.ReadFile(argsFile) // #nosec G304 -- test temp file
+		return string(b)
+	}
+	spec := testSpec(t)
+	spec.ResumeID = "7b0c6c1e-6f7e-4c43-9b1a-2a3f1c3e9d10"
+	if m := c.Models(); m.Default != "" || !m.ResumeKeepsModel {
+		t.Fatalf("no settings: %+v", m)
+	}
+	if args := open(spec); strings.Contains(args, "--model") {
+		t.Fatalf("no configured default, yet --model:\n%s", args)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "settings.json"), []byte(`{"model":"opus"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The project's setting wins over the user's.
+	writeProject := filepath.Join(spec.Cwd, ".claude")
+	os.MkdirAll(writeProject, 0o755)
+	if err := os.WriteFile(filepath.Join(writeProject, "settings.json"), []byte(`{"model":"sonnet"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m := c.Models(); m.Default != "opus" {
+		t.Fatalf("user default = %q", m.Default)
+	}
+	if args := open(spec); !strings.Contains(args, "--model\nsonnet\n") {
+		t.Fatalf("resume without a model should pass the configured default:\n%s", args)
+	}
+	spec.ResumeID = ""
+	if args := open(spec); strings.Contains(args, "--model") {
+		t.Fatalf("a new session needs no --model for the default:\n%s", args)
+	}
+	t.Setenv("ANTHROPIC_MODEL", "haiku")
+	if UserModel(spec.Cwd) != "haiku" {
+		t.Fatal("ANTHROPIC_MODEL should win over settings")
+	}
+}

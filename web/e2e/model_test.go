@@ -75,6 +75,10 @@ func TestModelPicker(t *testing.T) {
 	if h.count(`#mm-other-in`) != 1 {
 		t.Fatal("no Other field for Claude Code")
 	}
+	// Claude Code keeps a resumed conversation's model when given none: said under "Agent default".
+	if n := h.text(`[data-note="sticky-default"]`); !strings.Contains(n, "keeps the model this conversation last used") {
+		t.Fatalf("sticky default note = %q", n)
+	}
 	h.shot("menu")
 
 	// Page shortcuts don't fire while the menu has focus.

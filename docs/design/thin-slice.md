@@ -100,6 +100,11 @@ type Spec struct {
     haiku → sonnet, the second answer still knows the first). Each turn's `system/init` event
     names the model (`Result.Model`). An unknown name starts fine and fails the turn with
     `error: "model_not_found"` → `ErrorKind "model"`.
+    `--resume` without `--model` keeps the model the session last used (tested: haiku stays
+    haiku), so for "the agent's own default" a resume passes the configured default explicitly:
+    `ANTHROPIC_MODEL`, else `model` from the user's, project's or local project settings
+    (`UserModel`, also reported as `Models.Default`). When none is set, `ResumeKeepsModel` makes
+    the menu say that "Agent default" keeps the conversation's last model.
   - *OpenCode:* `session/new`, `session/resume` and `session/load` return `configOptions` with a
     `select` option `{id: "model", category: "model", currentValue, options}` (also `effort` and
     `mode`, unused). `session/set_config_option {configId: "model", value}` switches the running
@@ -339,7 +344,8 @@ ModelState = {model,                             // what the next question uses;
               source: "pr"|"env"|"default"|"agent", default, env?, agentDefault?,
               active?,                           // the model the open session reports
               available: {id, name?, description?}[], custom,   // custom: other names may be typed
-              switch?: "live"|"resume"|"new"|"none", error?}    // what a switch does; why a model was refused
+              switch?: "live"|"resume"|"new"|"none", error?,    // what a switch does; why a model was refused
+              resumeKeepsModel?}                 // a resume with no model keeps the last one (Claude Code)
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
               state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,

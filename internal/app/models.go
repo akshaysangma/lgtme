@@ -38,6 +38,10 @@ type ModelState struct {
 	Available []agent.Model `json:"available"`
 	Custom    bool          `json:"custom"`           // other names may be typed in
 	Switch    string        `json:"switch,omitempty"` // live | resume | new | none
+	// ResumeKeepsModel: with no model named, a resumed conversation keeps the
+	// one it last used (Claude Code), so "the agent's own default" only
+	// switches back when AgentDefault is known.
+	ResumeKeepsModel bool `json:"resumeKeepsModel,omitempty"`
 	// Error is why the last switch or answer failed because of the model.
 	Error string `json:"error,omitempty"`
 }
@@ -143,6 +147,7 @@ func (a *App) models(sess agent.Session) (agent.Models, bool) {
 		m.Switch = l.Switch
 	}
 	m.Custom, m.Current = l.Custom, l.Current
+	m.ResumeKeepsModel = m.ResumeKeepsModel || l.ResumeKeepsModel
 	return m, true
 }
 
@@ -172,7 +177,7 @@ func (a *App) modelStateLocked(ps *prState) *ModelState {
 	ms, live := a.models(ps.sess)
 	model, source := a.chosen(ps.prModel, def)
 	st := &ModelState{Model: model, Source: source, Default: def, Env: a.cfg.Model, AgentDefault: ms.Default,
-		Available: ms.Available, Custom: ms.Custom, Switch: ms.Switch, Error: ps.modelErr}
+		Available: ms.Available, Custom: ms.Custom, Switch: ms.Switch, ResumeKeepsModel: ms.ResumeKeepsModel, Error: ps.modelErr}
 	if live {
 		st.Active = ms.Current
 	}

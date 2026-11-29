@@ -26,6 +26,7 @@ type ModelState struct {
 	Available    []AgentModel `json:"available"`
 	Custom       bool         `json:"custom"`
 	Switch       string       `json:"switch,omitempty"`
+	ResumeKeeps  bool         `json:"resumeKeepsModel,omitempty"`
 	Error        string       `json:"error,omitempty"`
 }
 
@@ -96,7 +97,7 @@ func (s *Server) modelState(pr string) ModelState {
 	case "opencode":
 		st.Available, st.AgentDefault, st.Switch = opencodeModels, opencodeDefault, "live"
 	default:
-		st.Available, st.Custom, st.Switch = claudeModels, true, "resume"
+		st.Available, st.Custom, st.Switch, st.ResumeKeeps = claudeModels, true, "resume", true
 	}
 	if s.opt.ModelSwitch != "" {
 		st.Switch = s.opt.ModelSwitch

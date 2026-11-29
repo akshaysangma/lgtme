@@ -84,6 +84,10 @@ type Models struct {
 	Default   string // the agent's own default model, if it says ("" if unknown)
 	Custom    bool   // other model names may be typed in
 	Switch    string // SwitchLive, SwitchResume, SwitchNew or SwitchNone ("" if unknown)
+	// ResumeKeepsModel: a resumed session given no model keeps the one it
+	// last used, so "the agent's own default" only applies when Default is
+	// known (Claude Code).
+	ResumeKeepsModel bool
 }
 
 // ModelLister is implemented by harnesses and sessions that know which

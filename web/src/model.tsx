@@ -239,6 +239,12 @@ function ModelMenu({ m, agentName, busy, onClose }: { m: ModelState; agentName: 
         <p class="mm-note">{agentName} lists its models when it starts; ask a question to load them, or type a name.</p>
       )}
       {note && <p class={`mm-note ${note.warn ? "warn" : ""}`}>{note.text}</p>}
+      {m.resumeKeepsModel && !m.agentDefault && (m.model === "" || opts[at]?.id === "") && (
+        <p class="mm-note" data-note="sticky-default">
+          {agentName} doesn't tell LGTMe its default model, so “Agent default” keeps the model this conversation last used. Pick a model to switch, or set “model” in
+          {" " + agentName}'s settings.
+        </p>
+      )}
       {busy && <p class="mm-note">The answer being written keeps its model.</p>}
       {m.error && (
         <p class="mm-note err" role="alert">

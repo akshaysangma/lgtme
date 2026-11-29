@@ -24,27 +24,35 @@ type Claude struct {
 	AlwaysAsk bool
 }
 
-// UserPermissionMode is the default permission mode the user set for Claude
-// Code (settings defaultMode), as it applies in dir: local project settings
-// override project settings, which override user settings. "" if unset.
-// Managed (enterprise) settings aren't read; Claude Code still enforces them.
-func UserPermissionMode(dir string) string {
+// claudeSettings calls f with each of Claude Code's settings files that
+// apply in dir, lowest precedence first: user settings, then (if dir isn't
+// "") the project's and the local project's. Managed (enterprise) settings
+// aren't read; Claude Code still enforces them.
+func claudeSettings(dir string, f func([]byte)) {
 	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
 	if cfg == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			cfg = filepath.Join(home, ".claude")
 		}
 	}
-	mode := ""
-	for _, p := range []string{
-		filepath.Join(cfg, "settings.json"),
-		filepath.Join(dir, ".claude", "settings.json"),
-		filepath.Join(dir, ".claude", "settings.local.json"),
-	} {
+	paths := []string{filepath.Join(cfg, "settings.json")}
+	if dir != "" {
+		paths = append(paths, filepath.Join(dir, ".claude", "settings.json"), filepath.Join(dir, ".claude", "settings.local.json"))
+	}
+	for _, p := range paths {
 		b, err := os.ReadFile(p) // #nosec G304 G703 -- Claude Code's own settings files, fixed names
-		if err != nil {
-			continue
+		if err == nil {
+			f(b)
 		}
+	}
+}
+
+// UserPermissionMode is the default permission mode the user set for Claude
+// Code (settings defaultMode), as it applies in dir: local project settings
+// override project settings, which override user settings. "" if unset.
+func UserPermissionMode(dir string) string {
+	mode := ""
+	claudeSettings(dir, func(b []byte) {
 		var s struct {
 			Permissions struct {
 				DefaultMode string `json:"defaultMode"`
@@ -53,8 +61,28 @@ func UserPermissionMode(dir string) string {
 		if json.Unmarshal(b, &s) == nil && s.Permissions.DefaultMode != "" {
 			mode = s.Permissions.DefaultMode
 		}
-	}
+	})
 	return mode
+}
+
+// UserModel is the model Claude Code picks when it isn't given --model, as
+// far as LGTMe can tell: ANTHROPIC_MODEL, else the "model" setting as it
+// applies in dir ("" for user settings only). "" if neither is set (Claude
+// Code then uses its built-in default, which depends on the account).
+func UserModel(dir string) string {
+	if m := os.Getenv("ANTHROPIC_MODEL"); m != "" {
+		return m
+	}
+	model := ""
+	claudeSettings(dir, func(b []byte) {
+		var s struct {
+			Model string `json:"model"`
+		}
+		if json.Unmarshal(b, &s) == nil && s.Model != "" {
+			model = s.Model
+		}
+	})
+	return model
 }
 
 func (c *Claude) Name() string { return "Claude Code" }
@@ -69,9 +97,11 @@ var claudeModels = []Model{
 	{ID: "haiku", Name: "Haiku", Description: "The latest Haiku: fastest"},
 }
 
-// Models lists Claude Code's model aliases.
+// Models lists Claude Code's model aliases. A resumed conversation keeps
+// the model it last used unless --model is given, so the user's configured
+// default (when known) is passed explicitly for "the agent's own default".
 func (c *Claude) Models() Models {
-	return Models{Available: claudeModels, Custom: true, Switch: SwitchResume}
+	return Models{Available: claudeModels, Default: UserModel(""), Custom: true, Switch: SwitchResume, ResumeKeepsModel: true}
 }
 
 // The LGTMe MCP tools are pre-allowed; everything else goes through the
@@ -83,6 +113,12 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	resume := id != ""
 	if !resume {
 		id = claude.NewSessionID()
+	}
+	if resume && spec.Model == "" {
+		// Without --model a resumed session keeps the model it last used
+		// (tested with Claude Code 2.1); "the agent's own default" means the
+		// configured one, when there is one.
+		spec.Model = UserModel(spec.Cwd)
 	}
 	settings, err := json.Marshal(map[string]any{
 		// Attach the PR worktree as a file-access permission, not --add-dir:
@@ -151,12 +187,13 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if shown == "" {
 		shown = user
 	}
-	return &claudeSession{s: s, mode: shown}, nil
+	return &claudeSession{s: s, mode: shown, cwd: spec.Cwd}, nil
 }
 
 type claudeSession struct {
 	s    *claude.Session
 	mode string
+	cwd  string
 
 	mu    sync.Mutex
 	model string // the model of the last turn, from its init event
@@ -166,7 +203,7 @@ type claudeSession struct {
 func (cs *claudeSession) Models() Models {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	return Models{Available: claudeModels, Current: cs.model, Custom: true, Switch: SwitchResume}
+	return Models{Available: claudeModels, Current: cs.model, Default: UserModel(cs.cwd), Custom: true, Switch: SwitchResume, ResumeKeepsModel: true}
 }
 
 // PermissionMode is the permission mode the session runs in.
