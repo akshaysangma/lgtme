@@ -105,15 +105,16 @@ func TestNarrowLayout(t *testing.T) {
 			if r.PaneW < float64(w)*0.6 {
 				t.Errorf("%s %dpx: the diff is only %.0fpx wide", theme, w, r.PaneW)
 			}
-			var hd struct {
-				Shown               bool
-				PillRight, ChipLeft float64
-			}
-			h.eval(`(() => { const p = document.getElementById('agent-pill'), c = document.getElementById('model-chip');
-				if (!p || !c || getComputedStyle(p).display === 'none') return {shown: false};
-				return {shown: true, pillRight: p.getBoundingClientRect().right, chipLeft: c.getBoundingClientRect().left}; })()`, &hd)
-			if hd.Shown && hd.PillRight > hd.ChipLeft+0.5 {
-				t.Errorf("%s %dpx: the agent pill (ends at %.0f) runs under the model chip (starts at %.0f)", theme, w, hd.PillRight, hd.ChipLeft)
+			var clash string
+			h.eval(`(() => { const shown = [...document.querySelector('.topbar').querySelectorAll(':scope > *, :scope > .model-wrap > button')]
+					.filter(e => e.getBoundingClientRect().width > 0 && !e.classList.contains('model-wrap'));
+				for (let i = 1; i < shown.length; i++) {
+					const a = shown[i - 1].getBoundingClientRect(), b = shown[i].getBoundingClientRect();
+					if (a.right > b.left + 0.5) return (shown[i - 1].id || shown[i - 1].className) + ' runs under ' + (shown[i].id || shown[i].className);
+				}
+				return ''; })()`, &clash)
+			if clash != "" {
+				t.Errorf("%s %dpx: header: %s", theme, w, clash)
 			}
 			if w == 880 || w == 1280 {
 				h.shot(fmt.Sprintf("w%d", w))

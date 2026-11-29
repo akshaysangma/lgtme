@@ -45,7 +45,7 @@ export function AgentPill() {
   };
   return (
     <>
-      <span class="model-wrap agent-wrap">
+      <span class="model-wrap">
         <button
           ref={btn}
           class={`pill agent st-${a.state}`}
