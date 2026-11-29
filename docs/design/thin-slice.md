@@ -521,7 +521,10 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     (`SKILL.md`, `*.instructions.md`, `*.prompt.md`, `*.agent.md`, `*.chatmode.md`, and Markdown under
     `skills/`, `commands/` or `agents/` at any depth); files that run commands on their own
     (`.vscode/tasks.json`, `.vscode/launch.json`, `devcontainer.json`, `.pre-commit-config.yaml`,
-    `.husky/`, `lefthook.yml`); CI (`.github/workflows/`,
+    `.husky/`, `lefthook.yml`); config and build files that are code, since they run when tests or
+    builds run (`*.config.{js,mjs,cjs,ts,mts,cts}`, `.*rc.js`/`.cjs`/`.ts`, `conftest.py`, `Makefile`,
+    `*.mk`, `Rakefile`, `Gemfile`, `build.gradle*`, `setup.py`, `noxfile.py`, `tasks.py`, `Justfile`,
+    `Taskfile.yml`, Bazel, CMake, Meson…); CI (`.github/workflows/`,
     `.gitlab-ci.yml`, `.circleci/`); `CODEOWNERS`; licences; dependency manifests (`package.json`,
     `go.mod`, `Cargo.toml`, `pyproject.toml`, `requirements*.txt`, `Gemfile`, `pom.xml`,
     `build.gradle*`); Docker, compose, `*.tf`, nginx/apache `.conf` and the non-code files under
@@ -551,9 +554,14 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   - Nothing is buried: threads and drafts in hidden files show in a banner above the diff and a
     badge on the group; while a finding or permission there waits, the banner turns amber and sticks
     to the top of the diff. Jumps (refs, drafts, design-view items and steps, the header's waiting
-    button, n/p) show the file they target; the header's waiting count includes permission requests in hidden files; a new finding or
-    permission request in a hidden file raises a notice with Show. View-only: the agent and the
-    submit dialog see every file. The e2e harness turns the default off (`showAllJS`) so other tests
+    button, n/p) show the file they target; the header's waiting count includes permission requests
+    in hidden files; a new finding or permission request in a hidden file raises a notice with Show.
+    View-only: the agent and the submit dialog see every file.
+  - Hidden code that runs isn't skipped silently (security review M2). "Unopened" means hidden now
+    and not marked viewed at this diff (`hiding.ts` `unopened`). A permission card flagged "Runs code
+    from this PR" names the unopened hidden tests (code and fixtures) and generated code files that
+    run ("1 hidden test file … will run · Show"); the submit dialog has a quiet line "N hidden files
+    weren't opened (tests 3, generated 2) · Show". Show reveals them for the visit. The e2e harness turns the default off (`showAllJS`) so other tests
     see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with

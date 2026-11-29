@@ -25,18 +25,21 @@ export const CATEGORY_LABEL: Record<Category, string> = {
 export const CATEGORY_HINT: Record<Category, string> = {
   tests: "*_test.go, *.test.ts, test_*.py; test/, tests/, testdata/ folders",
   docs: "Markdown and reST, changelogs, pages and images under docs/",
-  config: ".editorconfig, prettier, eslint, tsconfig, golangci, .vscode settings, dependabot, renovate",
+  config: ".editorconfig, prettier and eslint JSON/YAML, tsconfig, golangci, .vscode settings, dependabot, renovate",
   generated: "lock files, go.sum, vendor/, node_modules/, dist/ output, *.pb.go, *.min.js",
 };
 
 /** Files that are always shown, whatever the rules below say. */
 export const NEVER_HIDDEN =
-  "code, agent instructions and skills (CLAUDE.md, AGENTS.md, SKILL.md, .claude/…, *.prompt.md), files that run commands on their own (VS Code tasks, dev containers, git hooks), CI workflows, CODEOWNERS, licences, dependency manifests, Docker and deploy files, API contracts and translations";
+  "code, agent instructions and skills (CLAUDE.md, AGENTS.md, SKILL.md, .claude/…, *.prompt.md), files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (*.config.js, conftest.py, Makefile, Rakefile, Justfile…), CI workflows, CODEOWNERS, licences, dependency manifests, Docker and deploy files, API contracts and translations";
 
 const SOURCE_EXT = new Set(
   "go ts tsx mts cts js jsx mjs cjs py rb rs java kt kts swift c h cc cpp cxx hpp cs php sh bash zsh fish ps1 scala clj ex exs erl hs ml fs lua pl r dart vue svelte sql m mm zig nim groovy".split(" "),
 );
 const ext = (name: string) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "");
+
+/** Whether a path is source code (built or run), by its extension. */
+export const isCodeFile = (path: string) => SOURCE_EXT.has(ext(path.slice(path.lastIndexOf("/") + 1).toLowerCase()));
 
 // ---------------------------------------------------------------- never hidden
 
@@ -48,6 +51,41 @@ const AGENT_SUFFIX_RE = /\.(instructions|prompt|agent|chatmode)\.md$/;
 const AGENT_MD_DIRS = new Set(["skills", "commands", "agents"]);
 // Files whose commands run on their own: editor tasks and launch configs, dev containers, git hooks.
 const AUTORUN_NAMES = new Set(["devcontainer.json", ".devcontainer.json", ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml"]);
+// Config and build files that are code: they run when tests or builds run.
+const EXEC_CONFIG_RE = /\.config\.[cm]?[jt]s$|^\.[\w-]+rc\.[cm]?[jt]s$|\.(mk|bzl|cmake)$|^(build|settings)\.gradle(\.kts)?$/;
+const EXEC_NAMES = new Set([
+  "conftest.py",
+  "rakefile",
+  "gemfile",
+  "makefile",
+  "gnumakefile",
+  "setup.py",
+  "noxfile.py",
+  "tasks.py",
+  "fabfile.py",
+  "justfile",
+  ".justfile",
+  "taskfile.yml",
+  "taskfile.yaml",
+  "taskfile.dist.yml",
+  "magefile.go",
+  "earthfile",
+  "build",
+  "build.bazel",
+  "workspace",
+  "workspace.bazel",
+  "module.bazel",
+  "cmakelists.txt",
+  "meson.build",
+  "build.sbt",
+  "build.zig",
+  "build.rs",
+  "vagrantfile",
+  "gulpfile.js",
+  "gruntfile.js",
+  "dangerfile.js",
+  "dangerfile.ts",
+]);
 const CI_NAMES = new Set([".gitlab-ci.yml", ".gitlab-ci.yaml", ".travis.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", "jenkinsfile", "cloudbuild.yaml", "cloudbuild.yml"]);
 const LICENSE_RE = /^(license|licence|notice|copying|unlicense)([-_.][\w.-]*)?$/;
 const MANIFEST_NAMES = new Set([
@@ -82,6 +120,8 @@ function neverHidden(name: string, dirs: string[], source: boolean): boolean {
     AGENT_SUFFIX_RE.test(name) ||
     ((name.endsWith(".md") || name.endsWith(".mdc")) && dirs.some((d) => AGENT_MD_DIRS.has(d))) ||
     AUTORUN_NAMES.has(name) ||
+    EXEC_NAMES.has(name) ||
+    EXEC_CONFIG_RE.test(name) ||
     (dirs[0] === ".vscode" && (name === "tasks.json" || name === "launch.json")) ||
     dirs[0] === ".husky" ||
     (dirs[0] === ".github" && dirs[1] === "workflows") ||
