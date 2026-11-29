@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,6 +80,17 @@ func TestThreadsMessagesProposalsDrafts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if p.AgentAnchor != nil {
+		t.Fatalf("agent anchor = %+v, want none", p.AgentAnchor)
+	}
+	moved, err := s.AddProposal(ctx, Proposal{ThreadID: th.ID, PRKey: pr, Anchor: *a, Severity: "nit", Body: "moved", QuotedLine: "x", CommitSHA: "abc",
+		AgentAnchor: &Anchor{Path: a.Path, Side: "RIGHT", Line: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Proposal(ctx, moved.ID); got.AgentAnchor == nil || got.AgentAnchor.Line != 3 {
+		t.Fatalf("agent anchor round trip: %+v", got)
+	}
 	orig := p.Body
 	d, err := s.AddDraft(ctx, Draft{PRKey: pr, Anchor: p.Anchor, Severity: p.Severity, Body: p.Body, OriginalBody: &orig, Source: "agent", CommitSHA: "abc"})
 	if err != nil || !d.Unedited {
@@ -144,7 +154,7 @@ func TestMigrateDesignReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
+	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +169,7 @@ func TestMigrateDesignReports(t *testing.T) {
 		t.Fatalf("no backup before migrating: %v", err)
 	}
 	var v int
-	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) {
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 7 {
 		t.Fatalf("schema_version = %d, %v", v, err)
 	}
 	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {
@@ -209,8 +219,8 @@ func TestDesignReports(t *testing.T) {
 	}
 }
 
-// A database from before recent_prs (the latest migration) gets it, filled
-// from the PRs it already has threads or drafts for.
+// A version-5 database (before recent_prs) gets it, filled from the PRs it
+// already has threads or drafts for.
 func TestMigrateRecentPRs(t *testing.T) {
 	ctx := context.Background()
 	s, path := openTemp(t)
@@ -221,7 +231,7 @@ func TestMigrateRecentPRs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE recent_prs`, fmt.Sprintf(`UPDATE meta SET value = '%d' WHERE key = 'schema_version'`, len(migrations)-1)} {
+	for _, q := range []string{`DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`, `UPDATE meta SET value = '5' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -232,6 +242,14 @@ func TestMigrateRecentPRs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	var v int
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) {
+		t.Fatalf("schema_version = %d, %v", v, err)
+	}
+	if _, err := s.AddProposal(ctx, Proposal{ThreadID: 1, PRKey: "o/r/1", Anchor: Anchor{Path: "a.go"}, Severity: "nit", Body: "x", CommitSHA: "abc",
+		AgentAnchor: &Anchor{Path: "a.go", Side: "RIGHT", Line: 2}}); err != nil {
+		t.Fatalf("agent_anchor after migrating: %v", err)
+	}
 	rs, err := s.RecentPRs(ctx, 10)
 	if err != nil || len(rs) != 2 {
 		t.Fatalf("recent after migrating = %+v, %v", rs, err)

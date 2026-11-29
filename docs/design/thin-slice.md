@@ -196,6 +196,11 @@ func (f File) LineText(side Side, line int) (string, bool)
 // the quoted text and returns *AnchorError with Suggest set. FileLevel anchors need only the path.
 func Validate(files []File, a Anchor, quoted string) error
 type AnchorError struct { Reason string; Suggest *Anchor }
+// Reanchor places an anchor by its quote when the line number is a little off: the line on the
+// same side within ReanchorWindow (10) lines of the end line whose trimmed text equals the quote's
+// last non-blank line; only a unique match counts. A range keeps its length when the shifted range
+// is valid, else becomes that one line. The result always passes Validate.
+func Reanchor(files []File, a Anchor, quoted string) (Anchor, bool)
 ```
 
 ### `internal/github` additions (helper C)
@@ -295,7 +300,9 @@ command is on the read-only list (git `show|diff|log|blame|status|ls-files|rev-p
 `sed -n` without `w`/`e`), `cd` targets and absolute path arguments are inside Worktree/Home, git
 runs in exactly the Worktree or Home root (a PR subfolder can be a bare repo), and there
 are no redirections to files (`2>&1`, `>/dev/null` allowed), command/process substitution,
-background jobs, subshell assignments or env-var prefixes · anything unparsable → ask ·
+background jobs, subshell assignments or env-var prefixes · simple brace groups are expanded
+first, so each resulting path is checked (`wc -l a/{b,c}.go`: unquoted comma lists of plain
+words, not nested, no `..`, at most 64 words); other brace expansion asks · anything unparsable → ask ·
 Edit/Write/MultiEdit/NotebookEdit → ask (deny if the path is outside Worktree/Home) ·
 WebFetch/WebSearch/other MCP tools → ask. Paths are checked lexically; that is safe because the
 workspace checks PRs out with `core.symlinks=false` (links become files holding the target), and
@@ -322,7 +329,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
-| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`) |
+| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
 | `POST /api/proposals/{id}/accept` | `{body?}` → `Draft`; `409 state` if already handled |
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
@@ -348,7 +355,8 @@ Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streamin
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
               state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
-            state: "proposed"|"accepted"|"dismissed"|"posted", draftId?}
+            state: "proposed"|"accepted"|"dismissed"|"posted", draftId?,
+            agentAnchor?}                       // the anchor the agent gave, when LGTMe placed it by quoted_line
 Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
 DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
                 items: {kind: "type"|"function"|"interface"|"flow"|"config"|"other", name,
@@ -378,6 +386,13 @@ noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, tex
 commits), `ping`. HTTP replies can be older than events already received; clients should prefer the
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
 
+Findings: `mcp__lgtme__propose_comment` (`{path, side, start_line, end_line, quoted_line, severity,
+body, evidence}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
+the quoted line nearby, the proposal is placed there and keeps the agent's anchor in `agentAnchor`
+(store migration 7, `proposals.agent_anchor`); the tool's reply names both lines, and the UI only
+mentions it in the location's tooltip. Otherwise the agent gets the error, with a suggestion when the
+quoted text is elsewhere in the file, or the file's commentable line ranges on that side.
+
 Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
 (`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}],
 flow?: [{label, path?, line?, side?}], concerns?: [string]}`). `kind` and `change` are enums in the
@@ -393,6 +408,15 @@ them in one call; the tool's reply lists every unanchored item and step with the
 call again with corrected lines. Reports are stored per PR and head (store migration 5,
 `design_reports`); a newer report for the same head replaces the older one, and a report for an older
 head is shown as outdated.
+
+Agent folder (`workspace.home`): the folder `lgtme open` ran in when it's a trusted clone of the PR's
+repository (`homeKind: "clone"`): on the default branch, which tracks a remote whose URL is
+`github.com/<owner>/<repo>`, with agent configuration (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+`.claude/`, `.mcp.json`, `opencode.json(c)`, `.opencode`, `.gemini`, `.codex`, `.agents`) identical to
+that remote's default branch and no local changes to it. A clone on any other branch isn't used: even
+with identical configuration, what that configuration runs (hooks, MCP servers, scripts and what they
+load) would come from the branch. Otherwise LGTMe's clean folder (`homeKind: "clean"`), and
+`workspace.message` says why the clone wasn't used; it's logged and shown in the agent pill's tooltip.
 
 Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
 silently; writes outside them are denied; anything else asks (unless the user's own agent mode

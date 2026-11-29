@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/akshaysangma/lgtme/internal/bridge"
@@ -90,12 +91,18 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		msgID = &id
 	}
 	ps.mu.Unlock()
+	var agentAnchor *store.Anchor
 	if err := diff.Validate(files, an, args.QuotedLine); err != nil {
 		var ae *diff.AnchorError
-		if errors.As(err, &ae) && ae.Suggest != nil {
+		if moved, ok := diff.Reanchor(files, an, args.QuotedLine); ok {
+			// The line number was a little off; the quoted text says where.
+			given := toStoreAnchor(an)
+			agentAnchor, an = &given, moved
+		} else if errors.As(err, &ae) && ae.Suggest != nil {
 			return "", fmt.Errorf("couldn't anchor the comment: %s. Did you mean %s side %s line %d? Call the tool again with the corrected anchor", ae.Reason, ae.Suggest.Path, ae.Suggest.Side, ae.Suggest.Line)
+		} else {
+			return "", fmt.Errorf("couldn't anchor the comment: %v. Anchor it to lines that appear in the PR's diff (see pr_diff)%s", err, diffRanges(files, an))
 		}
-		return "", fmt.Errorf("couldn't anchor the comment: %v. Anchor it to lines that appear in the PR's diff (see pr_diff)", err)
 	}
 	if threadID == 0 {
 		t, err := a.cfg.Store.CreateThread(ctx, ps.key, "pr", nil)
@@ -116,12 +123,58 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		}
 	}
 	p, err := a.cfg.Store.AddProposal(ctx, store.Proposal{ThreadID: threadID, PRKey: ps.key, Anchor: sa, Severity: sev, Body: body,
-		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID})
+		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor})
 	if err != nil {
 		return "", err
 	}
 	ps.hub.publish("proposal.upserted", p)
-	return fmt.Sprintf("Recorded as proposal P-%d on %s line %d. The user will review it; don't repeat it or say it was posted.", p.ID, an.Path, an.Line), nil
+	moved := ""
+	if agentAnchor != nil {
+		moved = fmt.Sprintf(" (line %d, where the quoted text is, not line %d)", an.Line, agentAnchor.Line)
+	}
+	return fmt.Sprintf("Recorded as proposal P-%d on %s line %d%s. The user will review it; don't repeat it or say it was posted.", p.ID, an.Path, an.Line, moved), nil
+}
+
+// diffRanges lists the lines of an anchor's file that can take a comment on
+// its side, e.g. "; RIGHT lines of a.md in the diff: 1-6, 12-15".
+func diffRanges(files []diff.File, an diff.Anchor) string {
+	if an.Side != diff.Left && an.Side != diff.Right {
+		return ""
+	}
+	for _, f := range files {
+		if f.Path != an.Path {
+			continue
+		}
+		var parts []string
+		for _, h := range f.Hunks {
+			lo, hi := 0, 0
+			for _, l := range h.Lines {
+				n := l.New
+				if an.Side == diff.Left {
+					n = l.Old
+				}
+				if n == 0 || (an.Side == diff.Right && l.Kind == diff.Del) || (an.Side == diff.Left && l.Kind == diff.Add) {
+					continue
+				}
+				if lo == 0 {
+					lo = n
+				}
+				hi = n
+			}
+			switch {
+			case lo == 0:
+			case lo == hi:
+				parts = append(parts, strconv.Itoa(lo))
+			default:
+				parts = append(parts, fmt.Sprintf("%d-%d", lo, hi))
+			}
+		}
+		if len(parts) == 0 || len(parts) > 50 {
+			return ""
+		}
+		return fmt.Sprintf("; %s lines of %s in the diff: %s", an.Side, an.Path, strings.Join(parts, ", "))
+	}
+	return ""
 }
 
 const maxToolOutput = 256 << 10

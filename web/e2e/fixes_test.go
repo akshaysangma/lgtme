@@ -355,6 +355,43 @@ func TestPermissionCard(t *testing.T) {
 	}
 }
 
+// An answered permission card shows only its outcome: its buttons leave the
+// DOM at once, even while the server is slow to confirm the answer.
+func TestPermissionAnswerDropsButtons(t *testing.T) {
+	h := quick(t, "permission-answered", devserver.Options{DecideDelay: 1500 * time.Millisecond}, "dark", "acme/payments/482")
+	h.ask(0, 48, 52)
+	h.waitJS("permission", `document.querySelector('.perm button[data-act="always"]')`)
+	h.click(`.perm button[data-act="always"]`)
+	var left int
+	h.eval(`document.querySelectorAll('.perm button').length`, &left)
+	if left != 0 {
+		t.Fatalf("%d buttons left on the answered card right after the click", left)
+	}
+	if s := h.text(".perm.done"); !strings.Contains(s, "allowed for this PR") {
+		t.Errorf("outcome %q", s)
+	}
+	h.waitJS("answer", `document.querySelector('.ai-thread:not(.pr-level) .msg-a.st-done')`)
+	if n := h.count(`.perm button`); n != 0 {
+		t.Errorf("%d buttons on answered cards after the answer", n)
+	}
+	h.noConsoleErrors()
+}
+
+// The agent pill says where the agent works and, for the clean folder, why
+// your clone wasn't used.
+func TestAgentFolderNote(t *testing.T) {
+	h := quick(t, "agent-folder", devserver.Options{}, "dark", "acme/payments/482")
+	why := `your clone at /src/payments is on "fix-retry", not "main", so its agent configuration isn't trusted`
+	h.srv.SetHome("clean", "/home/me/.lgtme/home/acme/payments", why)
+	h.waitJS("clean folder note", `(document.getElementById('agent-pill').title || '').includes('is on "fix-retry", not "main"')`)
+	if s := h.str(`document.getElementById('agent-pill').title`); !strings.HasPrefix(s, "Works in LGTMe's clean folder, because your clone") {
+		t.Errorf("title %q", s)
+	}
+	h.srv.SetHome("clone", "/src/payments", "")
+	h.waitJS("clone note", `document.getElementById('agent-pill').title === 'Works in your clone: /src/payments'`)
+	h.noConsoleErrors()
+}
+
 // Contract: comments written on github.com in the pending review; a submit already running.
 func TestSubmitConflicts(t *testing.T) {
 	h := quick(t, "submit-conflicts", devserver.Options{}, "dark", "acme/payments/482")

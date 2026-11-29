@@ -150,6 +150,8 @@ type WorkspaceState struct {
 	State    string `json:"state"`
 	Message  string `json:"message,omitempty"`
 	Worktree string `json:"worktree,omitempty"`
+	Home     string `json:"home,omitempty"`
+	HomeKind string `json:"homeKind,omitempty"` // clone | clean
 }
 
 // DesignItem, DesignStep and DesignReport are the design overview (report_design).
@@ -220,6 +222,7 @@ type Options struct {
 	Ping           time.Duration // keep-alive interval (default 15s)
 	SubmitDelay    time.Duration // how long a submit takes
 	PatchDelay     time.Duration // delay before answering a draft PATCH (after applying it)
+	DecideDelay    time.Duration // delay before a permission answer is applied and replied to
 
 	Files        []File // the diff (default: the fixture PR)
 	Answer       string // the answer to a first question about lines (default: the fixture's)
@@ -524,6 +527,15 @@ func (s *Server) SetWorkspace(state, message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.workspace = WorkspaceState{State: state, Message: message}
+	s.emit("workspace.state", s.workspace)
+}
+
+// SetHome sets the agent's working folder of a ready workspace (kind "clone"
+// or "clean", and why the clone wasn't used) and announces it.
+func (s *Server) SetHome(kind, dir, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.workspace = WorkspaceState{State: "ready", Worktree: Worktree, Home: dir, HomeKind: kind, Message: reason}
 	s.emit("workspace.state", s.workspace)
 }
 
@@ -931,6 +943,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if req.Decision != "allow" && req.Decision != "always" && req.Decision != "deny" {
 		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "decision must be allow, always or deny"}
 	}
+	time.Sleep(s.opt.DecideDelay) // a busy server
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.perms[r.PathValue("id")]

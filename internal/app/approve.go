@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/akshaysangma/lgtme/internal/policy"
@@ -39,6 +40,7 @@ func rememberKey(tool string, input map[string]any) (string, bool) {
 		return "", false
 	case "Bash":
 		cmd, _ := input["command"].(string)
+		cmd = strings.TrimSpace(cmd)
 		return "Bash\x00" + cmd, cmd != ""
 	case "WebFetch":
 		u, _ := input["url"].(string)
@@ -86,8 +88,9 @@ func (a *App) approve(ctx context.Context, prKey, tool string, input map[string]
 	action, canRemember := rememberKey(tool, input)
 	if canRemember {
 		if ok, err := a.cfg.Store.ActionAllowed(ctx, ps.key, action); err == nil && ok {
-			a.log.Info("approve: allowed for this PR earlier", "pr", ps.key, "tool", tool)
-			return true, ""
+			a.permMu.Lock()
+			a.allowed[ps.key+"\x00"+action] = true
+			a.permMu.Unlock()
 		}
 	}
 
@@ -98,6 +101,13 @@ func (a *App) approve(ctx context.Context, prKey, tool string, input map[string]
 	}
 	ps.mu.Unlock()
 	a.permMu.Lock()
+	// Checked under permMu: an "Allow for this PR" answered meanwhile either
+	// shows here or finds this request pending and answers it.
+	if canRemember && a.allowed[ps.key+"\x00"+action] {
+		a.permMu.Unlock()
+		a.log.Info("approve: allowed for this PR earlier", "pr", ps.key, "tool", tool)
+		return true, ""
+	}
 	a.permN++
 	p := &Permission{ID: "perm-" + strconv.FormatInt(a.permN, 10), ThreadID: threadID, MessageID: msgID, Tool: friendlyTool(tool),
 		Summary: v.Summary, Detail: v.Detail, RunsCode: v.RunsCode, Reason: v.Reason, State: "pending", CanRemember: canRemember,
@@ -151,42 +161,51 @@ func (a *App) approve(ctx context.Context, prKey, tool string, input map[string]
 
 // AnswerPermission records the user's decision on a pending permission:
 // "allow" (once), "always" (allow, and the same action for the rest of the
-// PR) or "deny".
+// PR) or "deny". "always" also answers the PR's other pending requests for
+// the same action (the agent may ask for it again before this answer), and
+// the agent is told before the rule is saved, so a slow write can't hold up
+// the answer.
 func (a *App) AnswerPermission(ctx context.Context, id, decision string) (*Permission, error) {
 	a.permMu.Lock()
 	p, ok := a.perms[id]
-	var prKey, action string
-	if ok {
-		prKey, action = p.prKey, p.action
-		if decision == "always" && !p.CanRemember {
-			a.permMu.Unlock()
-			return nil, errf(http.StatusBadRequest, "decision", "This action can't be allowed for the whole PR")
-		}
-	}
-	a.permMu.Unlock()
 	if !ok {
+		a.permMu.Unlock()
 		return nil, errf(http.StatusNotFound, "not_found", "That request was already answered or has expired")
 	}
-	if decision == "always" {
-		if err := a.cfg.Store.AllowAction(ctx, prKey, action); err != nil {
-			return nil, err
-		}
+	if decision == "always" && !p.CanRemember {
+		a.permMu.Unlock()
+		return nil, errf(http.StatusBadRequest, "decision", "This action can't be allowed for the whole PR")
 	}
 	allow := decision != "deny"
-	a.permMu.Lock()
-	defer a.permMu.Unlock()
-	select {
-	case p.answer <- allow:
-	default:
+	targets := []*Permission{p}
+	if decision == "always" {
+		a.allowed[p.prKey+"\x00"+p.action] = true
+		for _, q := range a.perms {
+			if q != p && q.CanRemember && q.prKey == p.prKey && q.action == p.action {
+				targets = append(targets, q)
+			}
+		}
+	}
+	for _, q := range targets {
+		if decision == "always" {
+			q.Remembered = true
+		}
+		select {
+		case q.answer <- allow:
+		default:
+		}
 	}
 	// Report the decision now; the event follows when the agent is told.
 	snap := *p
 	if snap.State == "pending" {
 		snap.State = map[bool]string{true: "allowed", false: "denied"}[allow]
 	}
-	snap.Remembered = decision == "always"
+	prKey, action := p.prKey, p.action
+	a.permMu.Unlock()
 	if decision == "always" {
-		p.Remembered = true
+		if err := a.cfg.Store.AllowAction(context.WithoutCancel(ctx), prKey, action); err != nil {
+			a.log.Warn("save allowed action", "pr", prKey, "err", err)
+		}
 	}
 	return &snap, nil
 }

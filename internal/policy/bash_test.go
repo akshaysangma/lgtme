@@ -103,6 +103,14 @@ var bashAllowCases = []string{
 	"cd /wt\ngit show HEAD\ncat a.go",     // newlines are sequential lists
 	"cat /wt/x.go | grep foo | wc -l",     // pipes between allowed commands
 	"git -C /wt log --grep=fix --oneline", // value without a path
+
+	// Simple brace groups are expanded, and each path checked.
+	"wc -l /wt/internal/agent/{acp,acptools}.go",
+	"cd /wt && wc -l internal/agent/{acp,acptools}.go internal/app/approve.go",
+	"cat /wt/{a,b}/{x,y}.go",
+	"ls /wt/a.go{,.orig}",
+	"grep -n foo /wt/{a,b}.go",
+	"git -C /wt show HEAD@{1}:a.go HEAD:{a,b}.go",
 }
 
 func TestBashAllow(t *testing.T) {
@@ -189,6 +197,18 @@ var bashAskCases = []struct {
 	{"wc --files0-from /wt/list", "list of files"},
 	{"cat /wt/{..,x}/etc/passwd", "brace"},
 	{"cat /wt/{1..3}", "brace"},
+	{"cat /wt/{a,b} /etc/{passwd,shadow}", "outside"},
+	{"cat {/wt/a,/etc/passwd}", "outside"},
+	{"cd /wt && cat {a,../../etc/passwd}", "brace"},
+	{"cat /wt/{a,{b,c}}", "brace"},
+	{"cat /wt/{a,'b c'}", "brace"},
+	{"cat /wt/{a,$X}", "variable"},
+	{"cat /wt/{a,b*}", "brace"},
+	{"cat /wt/{a,~}", "brace"},
+	{"cat /wt/{a,b", "brace"},
+	{"cat /wt/{a,b,c,d,e,f,g,h}{a,b,c,d,e,f,g,h}{a,b}", "brace"},
+	{"{cat,ls} /wt", "command name"},
+	{"cd /wt/{a,b}", "exactly one"},
 	{"cat /wt/.?/etc/passwd", "glob"},
 	{"cat /wt/.*/etc/passwd", "glob"},
 	{"cat /wt/[.][.]/etc/passwd", "glob"},
