@@ -4,7 +4,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { modKey } from "./bits";
-import { composerTexts } from "./ui";
+import { composerFill, composerTexts } from "./ui";
 
 export interface Chip {
   label: string;
@@ -56,6 +56,11 @@ export function Composer({
   const [busy, setBusy] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   useEffect(() => setText(composerTexts.get(id) ?? ""), [id]);
+  // Text put into this box from elsewhere (ui.fillComposer).
+  const fill = composerFill.value;
+  useEffect(() => {
+    if (fill?.id === id) setText(composerTexts.get(id) ?? "");
+  }, [fill]);
   useEffect(() => {
     if (!autoFocus || !ta.current) return;
     ta.current.focus();

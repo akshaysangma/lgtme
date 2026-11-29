@@ -43,6 +43,11 @@ export function setThreadCollapsed(id: string, collapsed: boolean) {
   save({ ...p, threads: { ...p.threads, [id]: collapsed } });
 }
 
+// The design panel's state is kept with the threads' under a key no thread id can have.
+const DESIGN = "design-panel";
+export const designCollapsed = () => prefs.value.threads[DESIGN] ?? false;
+export const setDesignCollapsed = (collapsed: boolean) => setThreadCollapsed(DESIGN, collapsed);
+
 export const isViewed = (path: string, sig: string) => prefs.value.viewed[path] === sig;
 
 export function setViewed(path: string, sig: string | null) {

@@ -333,3 +333,69 @@ func docImagePNG() []byte {
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
 }
+
+const designAnswer = "Sent the design overview: a new `RetryingClient` with a pluggable backoff, wired into `fetch.Client` and `cmd/sync`. Ask me about any part of it."
+
+// lineOf is the 1-based line of src that starts with prefix (after
+// indentation), or 0.
+func lineOf(src, prefix string) int {
+	for i, l := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(l, "\t "), prefix) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// fixtureDesign is the scripted design overview of the fixture PR. Lines are
+// looked up in the fixture code, so they stay right if it changes.
+func fixtureDesign(files []File) *DesignReport {
+	right := func(path string, line int) Anchor { return Anchor{Path: path, Side: "RIGHT", Line: line} }
+	retry := func(prefix string) Anchor { return right("internal/fetch/retry.go", lineOf(retryGo, prefix)) }
+	step := func(label string, a Anchor) DesignStep { return DesignStep{Label: label, Anchor: &a} }
+	d := &DesignReport{
+		Summary: "Adds a `RetryingClient` in `internal/fetch` that wraps `*http.Client` and retries network errors and 5xx responses with exponential backoff. " +
+			"`fetch.Client` now holds a `*RetryingClient` instead of an `*http.Client`, and `cmd/sync` builds one for its ledger POST. " +
+			"The backoff is pluggable through a strategy interface and a factory for it.",
+		Items: []DesignItem{
+			{Kind: "type", Name: "RetryingClient", Change: "added", Anchor: retry("type RetryingClient"), Signature: "type RetryingClient struct { http *http.Client; cfg RetryConfig; backoff BackoffStrategy }", Note: "Wraps an `*http.Client`; built once per caller."},
+			{Kind: "type", Name: "RetryConfig", Change: "added", Anchor: retry("type RetryConfig"), Signature: "type RetryConfig struct { MaxAttempts int; BaseDelay, MaxDelay time.Duration; Factory BackoffStrategyFactory }", Note: "Zero values aren't defaulted: `MaxAttempts: 0` sends no request at all."},
+			{Kind: "type", Name: "exponentialBackoff", Change: "added", Anchor: right("internal/fetch/backoff.go", lineOf(backoffGo, "type exponentialBackoff")), Signature: "type exponentialBackoff struct { base, max time.Duration }"},
+			{Kind: "type", Name: "Client", Change: "changed", Anchor: right("internal/fetch/fetch.go", 16), Signature: "HTTP *RetryingClient", Note: "The `HTTP` field changes type from `*http.Client`, so code that sets it must change too."},
+			{Kind: "interface", Name: "BackoffStrategy", Change: "added", Anchor: retry("type BackoffStrategy interface"), Signature: "Next(attempt int) time.Duration"},
+			{Kind: "interface", Name: "BackoffStrategyFactory", Change: "added", Anchor: retry("type BackoffStrategyFactory interface"), Signature: "New(cfg RetryConfig) BackoffStrategy", Note: "One implementation, `defaultBackoffFactory`."},
+			{Kind: "function", Name: "NewRetryingClient", Change: "added", Anchor: retry("func NewRetryingClient"), Signature: "func NewRetryingClient(c *http.Client, cfg RetryConfig) *RetryingClient"},
+			{Kind: "function", Name: "(*RetryingClient).Do", Change: "added", Anchor: retry("func (c *RetryingClient) Do"), Signature: "func (c *RetryingClient) Do(req *http.Request) (*http.Response, error)", Note: "Same shape as `http.Client.Do`, but it isn't an `http.RoundTripper`."},
+			{Kind: "function", Name: "shouldRetry", Change: "added", Anchor: retry("func shouldRetry"), Signature: "func shouldRetry(resp *http.Response, err error) bool", Note: "Not called; `Do` repeats its logic inline."},
+			{Kind: "function", Name: "New", Change: "changed", Anchor: right("internal/fetch/fetch.go", 23), Note: "Builds the `RetryingClient` with 4 attempts, 200ms to 5s."},
+			{Kind: "function", Name: "(*Client).GetJSON", Change: "changed", Anchor: right("internal/fetch/fetch.go", 33), Unanchored: true, Note: "Its body now goes through the retrying client."},
+			{Kind: "other", Name: "http.DefaultClient.Do in sync", Change: "removed", Anchor: Anchor{Path: "cmd/sync/main.go", Side: "LEFT", Line: 21}, Note: "Replaced by a `RetryingClient` with 3 attempts."},
+		},
+		Flow: []DesignStep{
+			step("`sync`'s `main` builds a `RetryingClient` (3 attempts)", right("cmd/sync/main.go", 21)),
+			step("`client.Do(req)` sends the ledger POST", right("cmd/sync/main.go", 23)),
+			step("`RetryingClient.Do` loops up to `MaxAttempts`, reusing `req`", retry("for attempt := 0")),
+			step("`backoff.Next(attempt)` picks the delay", retry("time.Sleep(c.backoff.Next(attempt))")),
+			step("`exponentialBackoff.Next`: `base << attempt` with full jitter", right("internal/fetch/backoff.go", lineOf(backoffGo, "func (b *exponentialBackoff) Next"))),
+			{Label: "`ledger.Handler` receives the batch", Anchor: &Anchor{Path: "internal/ledger/handler.go", Side: "RIGHT", Line: 40}, Unanchored: true},
+		},
+		Concerns: []string{
+			"`BackoffStrategyFactory` has one implementation and one caller; it adds a layer between `RetryConfig` and the backoff (`internal/fetch/retry.go:" + fmt.Sprint(lineOf(retryGo, "type BackoffStrategyFactory interface")) + "`).",
+			"`shouldRetry` (`internal/fetch/retry.go:" + fmt.Sprint(lineOf(retryGo, "func shouldRetry")) + "`) isn't called; `Do` repeats its condition inline.",
+			"`fetch.Client` exposes the concrete `*RetryingClient` in an exported field, so callers depend on the retry type rather than an interface (`internal/fetch/fetch.go:16`).",
+		},
+	}
+	// Drop items for files a test removed from the diff.
+	in := map[string]bool{}
+	for _, f := range files {
+		in[f.Path] = true
+	}
+	kept := d.Items[:0]
+	for _, it := range d.Items {
+		if in[it.Anchor.Path] {
+			kept = append(kept, it)
+		}
+	}
+	d.Items = kept
+	return d
+}

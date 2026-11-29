@@ -4,7 +4,8 @@
 // frontend can be developed and tested without GitHub, an agent or the real
 // server. Answers are scripted: a first question about some lines streams tool
 // steps, asks for a permission (and waits for it), then streams text and two
-// proposals. It follows the contract in docs/design/thin-slice.md.
+// proposals; a design request reports a scripted design overview. It follows
+// the contract in docs/design/thin-slice.md.
 package devserver
 
 import (
@@ -151,6 +152,34 @@ type WorkspaceState struct {
 	Worktree string `json:"worktree,omitempty"`
 }
 
+// DesignItem, DesignStep and DesignReport are the design overview (report_design).
+type DesignItem struct {
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Change     string `json:"change"`
+	Signature  string `json:"signature,omitempty"`
+	Note       string `json:"note,omitempty"`
+	Anchor     Anchor `json:"anchor"`
+	Unanchored bool   `json:"unanchored,omitempty"`
+}
+
+type DesignStep struct {
+	Label      string  `json:"label"`
+	Anchor     *Anchor `json:"anchor,omitempty"`
+	Unanchored bool    `json:"unanchored,omitempty"`
+}
+
+type DesignReport struct {
+	HeadSha   string       `json:"headSha"`
+	ThreadID  string       `json:"threadId,omitempty"`
+	CreatedAt time.Time    `json:"createdAt"`
+	Summary   string       `json:"summary"`
+	Items     []DesignItem `json:"items"`
+	Flow      []DesignStep `json:"flow"`
+	Concerns  []string     `json:"concerns"`
+	Outdated  bool         `json:"outdated"`
+}
+
 type PRView struct {
 	PR          PRInfo         `json:"pr"`
 	Files       []File         `json:"files"`
@@ -158,6 +187,7 @@ type PRView struct {
 	Proposals   []*Proposal    `json:"proposals"`
 	Drafts      []*Draft       `json:"drafts"`
 	Permissions []*Permission  `json:"permissions"`
+	Design      *DesignReport  `json:"design"`
 	Agent       AgentState     `json:"agent"`
 	Workspace   WorkspaceState `json:"workspace"`
 	Seq         int64          `json:"seq"`
@@ -227,6 +257,7 @@ type Server struct {
 	held        [][]byte
 	hold        bool
 	foreign     []ForeignComment
+	design      map[string]*DesignReport // by PR
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).
@@ -255,6 +286,7 @@ func New(dist fs.FS, opt Options) *Server {
 		workspace: WorkspaceState{State: "preparing"},
 		files:     opt.Files,
 		prs:       map[string]*PRInfo{},
+		design:    map[string]*DesignReport{},
 	}
 	for _, p := range []PRInfo{
 		{Owner: "acme", Repo: "payments", Number: 482, Title: "Add retrying HTTP client for upstream fetches", Author: "priya-k", BaseRef: "main", HeadRef: "priya/retrying-fetch", HeadSha: "9c41e7a2b8d4e6f0a13c5b7d9e1f2a3b4c5d6e7f", Body: prBody},
@@ -553,6 +585,7 @@ func (s *Server) routes() {
 	api("GET /api/prs/{o}/{r}/{n}", s.view)
 	api("GET /api/prs/{o}/{r}/{n}/events", s.events)
 	api("POST /api/prs/{o}/{r}/{n}/threads", s.createThread)
+	api("POST /api/prs/{o}/{r}/{n}/design", s.requestDesign)
 	api("POST /api/threads/{id}/ask", s.ask)
 	api("POST /api/threads/{id}/stop", s.stop)
 	api("POST /api/permissions/{id}", s.decide)
@@ -666,6 +699,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 			v.Permissions = append(v.Permissions, p)
 		}
 	}
+	if d := s.design[k]; d != nil {
+		c := *d
+		c.Outdated = d.HeadSha != p.HeadSha
+		v.Design = &c
+	}
 	// Marshal under the lock: the answer goroutines mutate these objects.
 	b, _ := json.Marshal(v)
 	return json.RawMessage(b), nil
@@ -742,6 +780,53 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 		th.Kind = "lines"
 	}
 	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
+	th.Messages = []*Message{q}
+	s.threads[th.ID] = th
+	s.threadOrder = append(s.threadOrder, th.ID)
+	s.emit("thread.upserted", th)
+	s.start(th, q, true)
+	b, _ := json.Marshal(th)
+	return json.RawMessage(b), nil
+}
+
+// requestDesign starts a design thread; the scripted agent answers it with
+// a design overview (design.upserted). A request still running is reused.
+func (s *Server) requestDesign(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		HeadSha string `json:"headSha"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, p, e := s.pr(r)
+	if e != nil {
+		return nil, e
+	}
+	if e := headMoved(p, req.HeadSha); e != nil {
+		return nil, e
+	}
+	for i := len(s.threadOrder) - 1; i >= 0; i-- {
+		th := s.threads[s.threadOrder[i]]
+		if th.pr != k || th.Kind != "design" {
+			continue
+		}
+		running := len(th.Messages) > 0 && th.Messages[0].Status == "queued"
+		for _, m := range th.Messages {
+			if m.Role == "agent" {
+				running = m.Status == "queued" || m.Status == "streaming"
+				break
+			}
+		}
+		if running {
+			b, _ := json.Marshal(th)
+			return json.RawMessage(b), nil
+		}
+		break
+	}
+	th := &Thread{ID: s.id("t"), Kind: "design", pr: k}
+	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: "Explain the design of this PR.", Status: "queued", Tools: []Tool{}}
 	th.Messages = []*Message{q}
 	s.threads[th.ID] = th
 	s.threadOrder = append(s.threadOrder, th.ID)
@@ -1168,7 +1253,28 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		return
 	}
 	switch {
-	case th.Kind == "pr":
+	case th.Kind == "design" && first:
+		for _, t := range [][2]string{{"pr_diff", "PR diff"}, {"pr_file", "PR file internal/fetch/retry.go"}, {"Grep", "NewRetryingClient " + Worktree}} {
+			i := tool(t[0], t[1])
+			if !s.sleep(ctx, s.opt.Step) {
+				finish("stopped")
+				return
+			}
+			toolDone(i, "done")
+		}
+		i := tool("report_design", "")
+		s.mu.Lock()
+		d := fixtureDesign(s.files)
+		d.HeadSha, d.ThreadID, d.CreatedAt = s.prs[th.pr].HeadSha, th.ID, time.Now()
+		s.design[th.pr] = d
+		s.emit("design.upserted", d)
+		s.mu.Unlock()
+		toolDone(i, "done")
+		if !stream(designAnswer) {
+			finish("stopped")
+			return
+		}
+	case th.Kind == "pr" || th.Kind == "design":
 		i := tool("Bash", "git diff --stat origin/main...HEAD")
 		if !s.sleep(ctx, s.opt.Step) {
 			finish("stopped")

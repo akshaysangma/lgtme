@@ -58,7 +58,8 @@ export interface Message {
 
 export interface Thread {
   id: ID;
-  kind: "pr" | "lines";
+  /** design: a PR-level thread that asked for the design overview. */
+  kind: "pr" | "lines" | "design";
   anchor: Anchor | null;
   messages: Message[] | null;
 }
@@ -104,6 +105,41 @@ export interface Draft {
   outdated: boolean;
 }
 
+export type DesignKind = "type" | "function" | "interface" | "flow" | "config" | "other";
+
+/** A declaration in the design overview. */
+export interface DesignItem {
+  kind: DesignKind;
+  name: string;
+  change: "added" | "changed" | "removed";
+  signature?: string;
+  note?: string;
+  /** The declaration's line (file-level when the agent gave none). */
+  anchor: Anchor;
+  /** The line isn't in the diff: the item links to its file. */
+  unanchored?: boolean;
+}
+
+/** A step of the call flow the PR touches. */
+export interface DesignStep {
+  label: string;
+  anchor?: Anchor;
+  /** The place isn't in the diff (possibly in a file the PR doesn't change). */
+  unanchored?: boolean;
+}
+
+/** The agent's design overview of the PR (report_design). */
+export interface DesignReport {
+  headSha: string; // the head it describes
+  threadId?: ID; // the thread it was reported in
+  createdAt: string;
+  summary: string;
+  items: DesignItem[] | null;
+  flow: DesignStep[] | null;
+  concerns: string[] | null;
+  outdated: boolean;
+}
+
 export interface PRInfo {
   owner: string;
   repo: string;
@@ -141,6 +177,8 @@ export interface PRView {
   proposals: Proposal[] | null;
   drafts: Draft[] | null;
   permissions: Permission[] | null;
+  /** The latest design overview, or null. */
+  design?: DesignReport | null;
   agent: AgentState;
   workspace: WorkspaceState;
   seq: number; // events with seq <= this are already in the view
