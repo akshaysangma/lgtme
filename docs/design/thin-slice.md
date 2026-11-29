@@ -400,6 +400,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
 | `PUT /api/prs/{o}/{r}/{n}/model` | `{model: string\|null, setDefault?}` → `AgentInfo` (`agent` below): the PR's model (`null` follows the default, `""` is the agent's own default). `setDefault` also saves it as LGTMe's default for the agent and the PR then follows it (unless `LGTME_AGENT_MODEL` is set, which replaces the default: then the PR keeps it as its own). Names: letters, digits and `. _ - : / @ + [ ]`, ≤ 200, not starting with `-` (`400 bad_model`). Every loaded PR gets `agent.state` after a default change |
+| `POST /api/prs/{o}/{r}/{n}/terminal` | → `AgentInfo`: the user copied `agent.resumeCommand`. Stops the agent process if it's idle, so the next question resumes what the agent saved (terminal turns included) instead of the process's older copy; `409 busy` while an answer runs or questions wait |
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
 | `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
@@ -416,7 +417,9 @@ PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headS
            files: diff.File[], threads: Thread[], proposals: Proposal[], drafts: Draft[],
            permissions: Permission[],            // pending, and the most recent answered ones
            design: DesignReport | null,          // the latest design overview (for this head if there is one)
-           agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?,
+           agent: {name, state: "idle"|"starting"|"busy"|"error", error?,
+                   sessionId?,                   // the PR's conversation: the open session's, else the stored one the next question resumes
+                   resumeCommand?,               // Claude Code, OpenCode: `cd '<agent folder>' && <resume>` (POSIX-quoted), see below
                    permissionMode?,              // the user's own agent mode once a session is open:
                                                  // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
                    model?: ModelState},
@@ -547,6 +550,26 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   busy, the last refusal, "Default: …" with "Use as default" and (for a PR's own choice) "Follow
   default", and a note when `LGTME_AGENT_MODEL` replaces the default. Answers show their model in
   the footer.
+- Agent details (`agentinfo.tsx`): the agent pill (`#agent-pill`) is a button opening a non-modal
+  panel (`#agent-menu`, `role="dialog"`) right-aligned under it like the model menu; Esc and outside
+  clicks close it and focus returns to the pill. It lists the agent, its permission mode, its folder
+  (your clone or LGTMe's clean folder), the session id and the model. For Claude Code and OpenCode,
+  once there is a conversation, **Continue in terminal**: Copy, the command, and two notes ("In the
+  terminal, your agent's own rules apply." and "Changes in LGTMe's checkout can be lost when the PR
+  updates; make real fixes in your own clone."). The command is
+  `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
+  (never `--add-dir`, which would load the PR's skills and agent config) or
+  `cd '<agent folder>' && opencode -s <id>`; Codex and Gemini CLI get the panel without it until their
+  resume commands are confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
+  (title "wait for the answer to finish"). Copy first calls `POST …/terminal`; only when that succeeds
+  is the command copied and the thread of the PR's latest message marked "Continued in terminal at
+  HH:MM" after that message (kept in the per-PR prefs). A `409 busy` copies nothing and says to wait.
+  Checked against the real CLIs without a model call (Claude Code 2.1.332, OpenCode 2.4.2): `claude
+  --resume` finds the session only from its folder (`~/.claude/projects/<folder key>/<id>.jsonl`;
+  from another folder: "No conversation found") and keeps the same id; the flags parse; an ACP
+  `session/new` id is OpenCode's own session id (`opencode session list` in that folder), which
+  `opencode -s` opens. Not yet confirmed live: that LGTMe's next answer sees the terminal turns.
+  The first `claude` run in a folder Claude Code doesn't trust yet (LGTMe's clean folder) asks to trust it.
 - Auth: read `#k=` (and the optional `pr=`) from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
   fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
   `EventSource`), reconnecting with backoff.

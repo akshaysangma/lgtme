@@ -110,6 +110,8 @@ export const api = {
   design: (r: PRRef, headSha: string) => call<Thread>("POST", `${prPath(r)}/design`, { headSha }),
   /** The PR's model: null follows the default, "" is the agent's own default; setDefault also saves it as the default. */
   chooseModel: (r: PRRef, model: string | null, setDefault = false) => call<AgentState>("PUT", `${prPath(r)}/model`, { model, setDefault }),
+  /** Tells LGTMe the user copied the terminal command: it stops the idle agent, so its next answer resumes what the terminal added. */
+  continueInTerminal: (r: PRRef) => call<AgentState>("POST", `${prPath(r)}/terminal`),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
   // "always" allows the same action for the rest of the PR (only when canRemember).

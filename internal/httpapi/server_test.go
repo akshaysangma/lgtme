@@ -86,6 +86,9 @@ func TestKeyExchange(t *testing.T) {
 	if w := do(h, s, http.MethodPut, "/api/prs/o/r/1/model", `{"model":"haiku"}`, nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("model without a token: %d", w.Code)
 	}
+	if w := do(h, s, http.MethodPost, "/api/prs/o/r/1/terminal", ``, nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("terminal without a token: %d", w.Code)
+	}
 	// Only the CLI (holding the CLI token) can get a browser key.
 	if w := do(h, s, http.MethodPost, "/api/cli/key", `{}`, map[string]string{"X-LGTMe-CLI-Token": "nope"}); w.Code != http.StatusUnauthorized {
 		t.Fatalf("bad cli token: %d", w.Code)

@@ -108,6 +108,15 @@ func (c *Claude) Models() Models {
 // approve tool (LGTMe's policy engine, then the user).
 var lgtmeTools = []string{"mcp__lgtme__propose_comment", "mcp__lgtme__pr_diff", "mcp__lgtme__pr_file", "mcp__lgtme__report_design"}
 
+// worktreeSettings is the --settings JSON that attaches the PR worktree as a
+// file-access permission, not --add-dir: --add-dir also loads the folder's
+// skills, commands and agents (tested). The worktree's .mcp.json and
+// .claude/ aren't loaded from there either.
+func worktreeSettings(worktree string) (string, error) {
+	b, err := json.Marshal(map[string]any{"permissions": map[string]any{"additionalDirectories": []string{worktree}}})
+	return string(b), err
+}
+
 func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	id := spec.ResumeID
 	resume := id != ""
@@ -120,12 +129,7 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		// configured one, when there is one.
 		spec.Model = UserModel(spec.Cwd)
 	}
-	settings, err := json.Marshal(map[string]any{
-		// Attach the PR worktree as a file-access permission, not --add-dir:
-		// --add-dir also loads the folder's skills, commands and agents (tested).
-		// The worktree's .mcp.json and .claude/ aren't loaded from there either.
-		"permissions": map[string]any{"additionalDirectories": []string{spec.Worktree}},
-	})
+	settings, err := worktreeSettings(spec.Worktree)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +173,7 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		// LGTMe's server is added alongside them by --mcp-config. Their tool
 		// calls go through the approve tool with their full input.
 		ExtraArgs: []string{
-			"--settings", string(settings),
+			"--settings", settings,
 			"--mcp-config", string(mcpCfg),
 			"--permission-prompt-tool", "mcp__lgtme__approve",
 		},
