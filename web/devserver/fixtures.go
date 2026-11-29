@@ -409,25 +409,26 @@ func fixtureDesign(files []File) *DesignReport {
 	return d
 }
 
-// CIPath is the CI workflow Options.WithClutter adds to the PR.
-const CIPath = ".github/workflows/ci.yml"
+// LintPath is the linter settings file Options.WithClutter adds to the PR.
+const LintPath = ".golangci.yml"
 
-const ciYml = `name: ci
-on: [push, pull_request]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - run: go test -race ./...`
+const lintYml = `version: "2"
+run:
+  timeout: 5m
+linters:
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      check-type-assertions: true`
 
-// clutterFiles are the files reviewers often hide: a CI workflow and a changelog.
+// clutterFiles are files reviewers often hide: linter settings and a changelog.
 func clutterFiles() []File {
 	return []File{
-		addedFile(CIPath, ciYml),
+		addedFile(LintPath, lintYml),
 		{Path: "CHANGELOG.md", Status: "modified", Additions: 2, Hunks: []Hunk{hunk("@@ -1,3 +1,5 @@",
 			"ctx 1 1|# Changelog",
 			"ctx 2 2|",

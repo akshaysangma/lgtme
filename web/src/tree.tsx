@@ -6,7 +6,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./bits";
 import { FileStatus } from "./diff";
-import { CATEGORIES, CATEGORY_LABEL, type Category } from "./filters";
+import { CATEGORIES, CATEGORY_HINT, CATEGORY_LABEL, NEVER_HIDDEN, type Category } from "./filters";
 import { catCounts, fileCats, filteredPaths, hiddenCats, hiddenFindings, hiddenPaths, showHidden } from "./hiding";
 import { defaultHide, isViewed, prefs, setDefaultHide, setPRHide } from "./prefs";
 import { anchorIndex, drafts, files, shortPath, type FileModel } from "./store";
@@ -44,7 +44,7 @@ export function FileTree() {
   return (
     <nav class="tree" aria-label="Changed files">
       <div class="tree-h">
-        <FilterControl total={fs.length} hidden={hiddenList.length} />
+        <FilterControl />
         <span class="spacer" />
         <span class="progress-l" id="viewed-count" title={hiddenList.length ? `Hidden files aren't counted (${hiddenList.length})` : undefined}>
           {viewed} of {shown} viewed
@@ -140,8 +140,11 @@ function HiddenGroup({ rows }: { rows: JSX.Element[] }) {
 
 const same = (a: readonly Category[], b: ReadonlySet<Category>) => a.length === b.size && a.every((c) => b.has(c));
 
-/** "12 files · 5 hidden": opens the choice of which kinds of files to hide. */
-function FilterControl({ total, hidden }: { total: number; hidden: number }) {
+/** "12 files · 5 hidden": opens the choice of which kinds of files to hide.
+ * The compact one ("5 hidden") sits in the header, for windows too narrow for the tree. */
+export function FilterControl({ compact = false }: { compact?: boolean }) {
+  const total = files.value.length;
+  const hidden = hiddenPaths.value.size;
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -168,16 +171,21 @@ function FilterControl({ total, hidden }: { total: number; hidden: number }) {
   // A choice equal to your default follows the default (and its later changes).
   const choose = (list: Category[]) => setPRHide(same(list, new Set(defaultHide.value)) ? null : list);
   const toggle = (c: Category) => choose(CATEGORIES.filter((x) => (x === c ? !cats.has(x) : cats.has(x))));
-  const label = `${total} file${total === 1 ? "" : "s"}${hidden ? ` · ${hidden} hidden` : all ? " · all shown" : ""}`;
+  const label = compact
+    ? hidden
+      ? `${hidden} hidden`
+      : "all shown"
+    : `${total} file${total === 1 ? "" : "s"}${hidden ? ` · ${hidden} hidden` : all ? " · all shown" : ""}`;
+  if (compact && !filteredPaths.value.size) return null;
   return (
-    <span class="ff">
+    <span class={`ff ${compact ? "compact" : ""}`}>
       <button
         ref={btn}
         class={`ff-btn ${hidden ? "on" : ""}`}
-        data-act="file-filter"
+        data-act={compact ? "file-filter-compact" : "file-filter"}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-controls="file-filter"
+        aria-controls={compact ? "file-filter-compact" : "file-filter"}
         title="Choose which kinds of files to hide"
         onClick={() => setOpen(!open)}
       >
@@ -189,7 +197,7 @@ function FilterControl({ total, hidden }: { total: number; hidden: number }) {
         <div
           ref={pop}
           class="ff-pop"
-          id="file-filter"
+          id={compact ? "file-filter-compact" : "file-filter"}
           role="dialog"
           aria-label="Hide files"
           onKeyDown={(e) => {
@@ -206,9 +214,14 @@ function FilterControl({ total, hidden }: { total: number; hidden: number }) {
         >
           <div class="ff-h">Hide in this PR</div>
           {CATEGORIES.map((c) => (
-            <label key={c} class={`ff-row ${counts[c] ? "" : "none"}`}>
-              <input type="checkbox" data-cat={c} checked={cats.has(c)} onChange={() => toggle(c)} />
-              <span class="ff-l">{CATEGORY_LABEL[c]}</span>
+            <label key={c} class={`ff-row ${counts[c] ? "" : "none"}`} title={CATEGORY_HINT[c]}>
+              <input type="checkbox" data-cat={c} checked={cats.has(c)} onChange={() => toggle(c)} aria-describedby={`ff-hint-${c}${compact ? "-c" : ""}`} />
+              <span class="ff-l">
+                {CATEGORY_LABEL[c]}
+                <span class="ff-hint" id={`ff-hint-${c}${compact ? "-c" : ""}`}>
+                  {CATEGORY_HINT[c]}
+                </span>
+              </span>
               <span class="ff-n" aria-label={`${counts[c]} file${counts[c] === 1 ? "" : "s"}`}>
                 {counts[c]}
               </span>
@@ -253,7 +266,7 @@ function FilterControl({ total, hidden }: { total: number; hidden: number }) {
             )}
           </div>
           <p class="ff-note">
-            Code is never hidden. Threads and drafts in hidden files are always shown above the diff. <kbd>h</kbd> shows everything for now.
+            Never hidden: {NEVER_HIDDEN}. Threads, drafts and requests in hidden files are always shown above the diff. <kbd>h</kbd> shows everything for now.
           </p>
         </div>
       )}

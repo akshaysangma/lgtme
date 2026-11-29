@@ -3,7 +3,7 @@ import { batch, computed, effect, signal } from "@preact/signals";
 import { api, ApiError } from "./api";
 import { resetHiding, reveal } from "./hiding";
 import { isViewed, prefs, setThreadCollapsed } from "./prefs";
-import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, prThreads, proposals, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
+import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, permissions, pr, prRef, prThreads, proposals, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
 import type { Anchor, ID, Severity } from "./types";
 
 /** First questions, offered in the Ask box. */
@@ -422,23 +422,42 @@ export async function jumpTo(a: Anchor | null | undefined) {
   flash([...els]);
 }
 
-/** Scrolls to a pending finding (the next one after the last visited). */
-let findingTurn = 0;
-export async function nextFinding(ids: string[], expand: (threadId: string) => void, threadOf: (id: string) => string) {
-  if (!ids.length) return;
-  await showFinding(ids[findingTurn++ % ids.length], expand, threadOf);
+/** Something waiting for your decision: a proposed finding or a permission request. */
+export interface Waiting {
+  /** The element to scroll to. */
+  sel: string;
+  thread: string;
+  /** Files to show if they're hidden. */
+  paths: (string | undefined)[];
 }
 
-/** Scrolls to a finding, showing its thread (and the file it's in, if hidden). */
-export async function showFinding(id: string, expand: (threadId: string) => void, threadOf: (id: string) => string) {
-  const tk = threadOf(id);
-  expand(tk);
-  reveal(threads.value.get(tk)?.anchor?.path, proposals.value.get(id)?.anchor.path);
+export function proposalTarget(id: string): Waiting {
+  const p = proposals.value.get(id);
+  const tk = p ? key(p.threadId) : "";
+  return { sel: `[data-proposal="${id}"]`, thread: tk, paths: [threads.value.get(tk)?.anchor?.path, p?.anchor.path] };
+}
+
+export function permissionTarget(id: string): Waiting {
+  const p = permissions.value.get(id);
+  const tk = p ? key(p.threadId) : "";
+  return { sel: `[data-perm="${id}"]`, thread: tk, paths: [threads.value.get(tk)?.anchor?.path] };
+}
+
+/** Scrolls to something waiting, opening its thread (and showing its file if hidden). */
+export async function showWaiting(w: Waiting) {
+  if (w.thread) setThreadCollapsed(w.thread, false);
+  reveal(...w.paths);
   await nextRender();
-  const el = document.querySelector(`[data-proposal="${id}"]`);
+  const el = document.querySelector(w.sel);
   if (!el) return;
   el.scrollIntoView({ block: "center", behavior: scrollBehavior(el) });
   flash([el]);
+}
+
+/** Scrolls to the next thing waiting after the last one visited. */
+let waitTurn = 0;
+export async function nextWaiting(list: Waiting[]) {
+  if (list.length) await showWaiting(list[waitTurn++ % list.length]);
 }
 
 export { key };

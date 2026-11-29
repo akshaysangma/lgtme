@@ -2,10 +2,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon, SourceChip } from "./bits";
 import { restoreFocus } from "./dialog";
-import { setThreadCollapsed } from "./prefs";
 import { anchorLabel, deleteDraft, key, locate, patchDraft, pendingProposals, sortedDrafts } from "./store";
 import type { Draft, Severity } from "./types";
-import { drawerOpen, focusDraft, jumpTo, SEVERITIES, showFinding, submitOpen, toastError } from "./ui";
+import { drawerOpen, focusDraft, jumpTo, proposalTarget, SEVERITIES, showWaiting, submitOpen, toastError } from "./ui";
 
 export function Drawer() {
   const open = drawerOpen.value;
@@ -43,7 +42,7 @@ export function Drawer() {
               class="link"
               onClick={() => {
                 drawerOpen.value = false;
-                void showFinding(key(pend[0].id), (t) => setThreadCollapsed(t, false), () => key(pend[0].threadId));
+                void showWaiting(proposalTarget(key(pend[0].id)));
               }}
             >
               Show

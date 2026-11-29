@@ -226,7 +226,7 @@ type Options struct {
 	NoPermission bool   // skip the permission step in that answer (and propose one finding)
 	NoSeed       bool   // start without the earlier conversation and drafts
 	WithDoc      bool   // add a modified Markdown document (DocPath) to the diff
-	WithClutter  bool   // add a CI workflow (CIPath) and a changelog: config and docs files
+	WithClutter  bool   // add linter settings (LintPath) and a changelog: config and docs files
 }
 
 // Server is the fake API plus the static UI.
@@ -502,6 +502,18 @@ func (s *Server) AddFinding(threadID string, a Anchor, body string) string {
 	s.props[p.ID] = p
 	s.propOrder = append(s.propOrder, p.ID)
 	s.emit("proposal.upserted", p)
+	return p.ID
+}
+
+// AddPermission adds a pending permission request to a thread, as the agent would, and announces it.
+func (s *Server) AddPermission(threadID, summary string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	th := s.threads[threadID]
+	p := &Permission{ID: s.id("perm"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Tool: "Bash", Summary: summary,
+		RunsCode: true, Reason: "Running tests executes code from this PR.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
+	s.perms[p.ID] = p
+	s.emit("permission.upserted", p)
 	return p.ID
 }
 

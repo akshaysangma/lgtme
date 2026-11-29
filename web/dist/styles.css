@@ -332,12 +332,14 @@ textarea::placeholder { color: var(--text-subtle); }
 .ff-btn .ico { width: 12px; height: 12px; }
 .ff-btn .ico:last-child { width: 10px; height: 10px; color: var(--text-subtle); }
 .ff-pop {
-  position: absolute; top: calc(100% + 4px); left: -4px; z-index: 60; width: 240px; padding: var(--s-2);
+  position: absolute; top: calc(100% + 4px); left: -4px; z-index: 60; width: 280px; padding: var(--s-2);
   background: var(--raised-2); border: 1px solid var(--border-strong); border-radius: var(--r-2); box-shadow: var(--shadow-2);
   color: var(--text); font-size: var(--fs-md); animation: pop 0.15s;
 }
 .ff-h { padding: 0 var(--s-1) var(--s-1); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-subtle); }
-.ff-row { display: flex; align-items: center; gap: var(--s-2); padding: 3px var(--s-1); border-radius: var(--r-1); cursor: pointer; }
+.ff-row { display: flex; align-items: flex-start; gap: var(--s-2); padding: 3px var(--s-1); border-radius: var(--r-1); cursor: pointer; }
+.ff-row input { margin: 3px 0 0; }
+.ff-hint { display: block; font-size: var(--fs-xs); color: var(--text-subtle); line-height: 1.35; }
 .ff-row:hover { background: var(--hover); }
 .ff-row .ff-l { flex: 1; }
 .ff-row .ff-n { font: var(--fs-xs) var(--font-mono); color: var(--text-muted); }
@@ -368,7 +370,17 @@ textarea::placeholder { color: var(--text-subtle); }
 .hidden-note > span { flex: 1; min-width: 0; }
 .hidden-note b { color: var(--text); font-weight: 600; }
 .hidden-note .files { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; }
-.hidden-note.waiting { background: var(--warning-tint); border-color: var(--warning); }
+/* while something there waits for you, the banner sticks to the top of the diff (opaque) and file headers stick below it */
+.hidden-note.waiting {
+  position: sticky; top: calc(-1 * var(--s-3)); z-index: 7; box-shadow: var(--shadow-1);
+  background: linear-gradient(var(--warning-tint), var(--warning-tint)), var(--surface); border-color: var(--warning);
+}
+.diff-pane.note-stuck { scroll-padding-top: calc(44px + var(--note-h, 0px)); }
+.diff-pane.note-stuck .file-h { top: calc(var(--note-h, 0px) - var(--s-3)); }
+/* the header's compact filter, for windows too narrow for the tree */
+.topbar .ff { display: none; }
+.topbar .ff-btn { margin-left: 0; padding: 2px 10px; border-color: var(--border); border-radius: var(--r-pill); background: var(--raised); }
+.topbar .ff-pop { left: auto; right: 0; top: calc(100% + 8px); z-index: 120; }
 .hidden-note.waiting > .ico { color: var(--warning); }
 .fdelta { font: var(--fs-xs) var(--font-mono); white-space: nowrap; }
 .a { color: var(--add-mark); }
@@ -812,6 +824,7 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 }
 @media (max-width: 900px) {
   .tree { display: none; }
+  .topbar .ff { display: inline-block; }
   .body { grid-template-columns: minmax(0, 1fr); }
   .pill.agent { display: none; }
 }

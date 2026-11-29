@@ -127,6 +127,23 @@ export const hiddenFindings = computed<HiddenFinding[]>(() => {
   return [...by.values()].sort((a, b) => (fi.get(a.path)?.idx ?? 1e9) - (fi.get(b.path)?.idx ?? 1e9));
 });
 
+/** Where a thread is anchored, if that file is hidden. */
+export function hiddenThreadPath(threadId: string): string | undefined {
+  const p = threads.value.get(threadId)?.anchor?.path;
+  return p && hiddenPaths.value.has(p) ? p : undefined;
+}
+
+/** Permission requests waiting in threads of hidden files (the header counts them). */
+export const hiddenPermissions = computed(() => {
+  const hp = hiddenPaths.value;
+  if (!hp.size) return [];
+  const ts = threads.value;
+  return [...permissions.value.values()].filter((p) => {
+    const path = p.state === "pending" ? ts.get(key(p.threadId))?.anchor?.path : undefined;
+    return !!path && hp.has(path);
+  });
+});
+
 /** Back to a fresh page, for another PR. */
 export function resetHiding() {
   hiddenCache.clear();

@@ -343,16 +343,43 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
   `EventSource`), reconnecting with backoff.
 - Hiding files to cut clutter (`filters.ts`, `hiding.ts`, `hidden.tsx`, the tree's filter control):
-  each path gets at most one kind (tests, docs, config, generated; generated wins), everything else
-  is code and never hidden. Hidden kinds: a default in `localStorage` (`lgtme.hideFiles`, out of the
-  box all four) and a per-PR override in the per-PR prefs; `h` shows everything for this visit.
-  Hidden files render nothing in the diff (one per-path computed, so toggling re-renders only the
-  files that change) and sit in the tree's collapsed "Hidden (n)" group; clicking one shows it for
-  the visit. j/k, the cursor and the viewed count skip them. Nothing is buried: threads and drafts
-  in hidden files show in a banner above the diff and a badge on the group; jumps (refs, drafts,
-  "N findings waiting", n/p) show the file they target; a new finding in a hidden file raises a
-  notice. View-only: the agent and the submit dialog see every file. The e2e harness turns the
-  default off (`showAllJS`) so other tests see the whole fixture; `filters_test.go` turns it back on.
+  each path gets at most one kind; everything else is code and never hidden.
+  - **Never hidden**, whatever the rules say: agent instructions and settings (`CLAUDE.md`,
+    `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, anything under `.claude/`,
+    `.cursor/`, `.gemini/`, `.codex/`, `.agents/`, `.opencode/`, `prompts/`); CI (`.github/workflows/`,
+    `.gitlab-ci.yml`, `.circleci/`); `CODEOWNERS`; licences; dependency manifests (`package.json`,
+    `go.mod`, `Cargo.toml`, `pyproject.toml`, `requirements*.txt`, `Gemfile`, `pom.xml`,
+    `build.gradle*`); Docker, compose, `*.tf`, nginx/apache `.conf` and the non-code files under
+    k8s/helm/charts/deploy/terraform/infra; API contracts (`openapi*`/`swagger*` YAML or JSON);
+    translations (`.po`, `.strings`, `locales/`, `i18n/`).
+  - **generated** (wins over the rest): lock files and `go.sum`; root `vendor/` and any
+    `node_modules/`; `__snapshots__/`, `*.pb.go`, `*_generated.*`, `*.gen.*`, `*.min.js|css`, source
+    maps; under `dist/` the build output (non-code files, JS, CSS, maps, `.d.ts`; a Go package named
+    `dist` is code); non-code files in a nested `vendor/` (code there stays visible).
+  - **tests**: test names (`*_test.go`, `*.test.ts`/`*.spec.ts` with a code extension only, so
+    `openapi.spec.yaml` isn't one, `test_*.py`, `*_spec.rb`, `*Test.java`); everything under `test/`,
+    `tests/`, `__tests__/`, `testdata/`; non-code files under `e2e/` (code there only by name); Ruby
+    files under `spec/`.
+  - **config** means editor, lint, format and tooling settings only (`.editorconfig`, prettier,
+    eslint, `tsconfig*.json`, `.golangci.yml`, `.vscode/`, `.devcontainer/`,
+    `.github/ISSUE_TEMPLATE/`, `.github/dependabot.yml`, renovate, `.pre-commit-config.yaml`…).
+    Plain YAML, TOML and INI aren't hidden.
+  - **docs**: Markdown, MDX, reST, changelogs, and doc-like files (text, images) under `docs/`;
+    code under `docs/` is code.
+  - Hidden kinds: a default in `localStorage` (`lgtme.hideFiles`, out of the box all four) and a
+    per-PR override in the per-PR prefs, from the tree header's popover (which lists what each kind
+    covers and what is never hidden) or, in windows too narrow for the tree, the header's "N hidden"
+    button; `h` shows everything for this visit.
+  - Hidden files render nothing in the diff (one per-path computed, so toggling re-renders only the
+    files that change) and sit in the tree's collapsed "Hidden (n)" group; clicking one shows it for
+    the visit. j/k, the cursor and the viewed count skip them.
+  - Nothing is buried: threads and drafts in hidden files show in a banner above the diff and a
+    badge on the group; while a finding or permission there waits, the banner turns amber and sticks
+    to the top of the diff. Jumps (refs, drafts, the header's waiting button, n/p) show the file they
+    target; the header's waiting count includes permission requests in hidden files; a new finding or
+    permission request in a hidden file raises a notice with Show. View-only: the agent and the
+    submit dialog see every file. The e2e harness turns the default off (`showAllJS`) so other tests
+    see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with
   http/https only).
