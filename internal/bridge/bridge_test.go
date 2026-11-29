@@ -184,11 +184,16 @@ func TestReportDesign(t *testing.T) {
 			t.Errorf("%s enum = %v, want %s", field, got, want)
 		}
 	}
-	// Values outside the enums never reach LGTMe.
+	// Values outside the enums never reach LGTMe. Each case is invalid in one
+	// field only: the schema validator reports fields in no fixed order.
 	h.gotSession = ""
-	bad := map[string]any{"summary": "x", "items": []any{map[string]any{"kind": "method", "name": "F", "change": "new", "path": "a.go", "line": 1}}}
+	bad := map[string]any{"summary": "x", "items": []any{map[string]any{"kind": "method", "name": "F", "change": "added", "path": "a.go", "line": 1}}}
 	if text, isErr := call(t, cs, "report_design", bad); !isErr || h.gotSession != "" || !strings.Contains(text, "[type function interface flow config other]") {
 		t.Fatalf("invalid kind: %q err=%v reached=%v", text, isErr, h.gotSession != "")
+	}
+	badChange := map[string]any{"summary": "x", "items": []any{map[string]any{"kind": "type", "name": "F", "change": "new", "path": "a.go", "line": 1}}}
+	if text, isErr := call(t, cs, "report_design", badChange); !isErr || h.gotSession != "" || !strings.Contains(text, "[added changed removed]") {
+		t.Fatalf("invalid change: %q err=%v reached=%v", text, isErr, h.gotSession != "")
 	}
 
 	args := map[string]any{
