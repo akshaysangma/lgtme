@@ -1,6 +1,7 @@
 // Package agent is LGTMe's tool-neutral interface to AI coding agent CLIs.
-// The review core only uses these types; each harness (Claude Code now, ACP
-// agents next) adapts its own protocol to them.
+// The review core only uses these types; each harness (Claude Code over its
+// stream-json protocol, OpenCode and Gemini CLI over ACP) adapts its own
+// protocol to them.
 package agent
 
 import (
@@ -63,6 +64,13 @@ type Spec struct {
 	Instructions string   // stable system instructions
 	Model        string   // optional
 	Bridge       []string // command + args that start LGTMe's MCP bridge for this session
+
+	// Approve asks LGTMe whether the agent may run a tool call (policy, remembered
+	// "Allow for this PR" actions, then the user). tool uses LGTMe's policy vocabulary
+	// (Bash, Read, Edit, Write, WebFetch, …); input follows Claude Code's shapes
+	// (Bash: {"command": …}, Edit/Write: {"file_path": …, …}). message explains a denial
+	// to the agent.
+	Approve func(ctx context.Context, tool string, input map[string]any) (allow bool, message string)
 }
 
 type Session interface {

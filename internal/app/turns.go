@@ -464,6 +464,9 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 			Instructions: prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, co.Dir),
 			Model:        a.cfg.Model,
 			Bridge:       a.cfg.BridgeCommand(ps.key),
+			Approve: func(ctx context.Context, tool string, input map[string]any) (bool, string) {
+				return a.approve(ctx, ps.key, tool, input)
+			},
 		})
 		if err != nil {
 			a.setAgentState(ps, "error", err.Error())
@@ -538,7 +541,11 @@ func friendlyTool(name string) string {
 func friendlyAgentError(agentName, kind, detail string) string {
 	switch kind {
 	case "auth":
-		return agentName + " isn't logged in. Run its login command in a terminal (for Claude Code: claude auth login), then ask again."
+		login := map[string]string{"Claude Code": "claude auth login", "OpenCode": "opencode auth login", "Gemini CLI": "gemini"}[agentName]
+		if login == "" {
+			return agentName + " isn't logged in. Run its login command in a terminal, then ask again."
+		}
+		return agentName + " isn't logged in. Run `" + login + "` in a terminal, then ask again."
 	case "rate_limit":
 		return agentName + " hit a usage or rate limit. Your drafts are safe; try again later. Details: " + detail
 	case "overloaded":

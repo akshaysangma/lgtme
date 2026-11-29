@@ -22,7 +22,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akshaysangma/lgtme/internal/agent"
 	"github.com/akshaysangma/lgtme/internal/app"
 	"github.com/akshaysangma/lgtme/internal/bridge"
 	"github.com/akshaysangma/lgtme/internal/buildinfo"
@@ -130,11 +129,16 @@ func runServe(ctx context.Context, args []string) int {
 	}
 	cwd, _ := os.Getwd()
 	gh := github.New(token)
+	harness, err := newHarness(log)
+	if err != nil {
+		return fail(err)
+	}
+	log.Info("agent", "name", harness.Name())
 	a, err := app.New(ctx, app.Config{
 		Store:     st,
 		GitHub:    gh,
 		Workspace: &workspace.Workspace{Layout: l, Token: func() string { return token }, Log: log},
-		Harness:   &agent.Claude{Binary: os.Getenv("LGTME_AGENT_BIN"), Log: log, AlwaysAsk: os.Getenv("LGTME_ALWAYS_ASK") == "1"},
+		Harness:   harness,
 		Model:     os.Getenv("LGTME_AGENT_MODEL"),
 		LaunchDir: cwd,
 		BridgeCommand: func(session string) []string {

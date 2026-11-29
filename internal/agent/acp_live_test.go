@@ -1,0 +1,178 @@
+//go:build live
+
+// Live tests against the real agent CLIs, with your own logins. Each costs a
+// few cents. Run with:
+//
+//	go test -tags live -count=1 -run 'TestLive(OpenCode|Gemini)' -v ./internal/agent/
+//
+// LGTME_LIVE_OPENCODE_MODEL / LGTME_LIVE_GEMINI_MODEL pick a model
+// (default: the agent's own default).
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/akshaysangma/lgtme/internal/bridge"
+)
+
+type liveBridge struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (b *liveBridge) note(s string) {
+	b.mu.Lock()
+	b.calls = append(b.calls, s)
+	b.mu.Unlock()
+}
+
+func (b *liveBridge) Approve(context.Context, string, bridge.ApproveArgs) (string, error) {
+	b.note("approve")
+	return `{"behavior":"deny","message":"not for ACP agents"}`, nil
+}
+func (b *liveBridge) Propose(_ context.Context, _ string, a bridge.ProposeArgs) (string, error) {
+	b.note("propose " + a.Path)
+	return "Recorded as proposal P-1.", nil
+}
+func (b *liveBridge) PRDiff(context.Context, string, bridge.PRDiffArgs) (string, error) {
+	b.note("pr_diff")
+	return "+func Secret() string { return \"MARMALADE\" }", nil
+}
+func (b *liveBridge) PRFile(context.Context, string, bridge.PRFileArgs) (string, error) {
+	b.note("pr_file")
+	return "     5  func Secret() string { return \"MARMALADE\" }", nil
+}
+
+func liveGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func runLive(t *testing.T, h Harness, model string) {
+	dir, err := os.MkdirTemp("", "lgtmelive") // short: unix socket paths are limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	home, wt := filepath.Join(dir, "home"), filepath.Join(dir, "pr")
+	for _, d := range []string{home, wt} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		liveGit(t, d, "init", "-q")
+	}
+	if err := os.WriteFile(filepath.Join(wt, "greet.go"), []byte("package greet\n\nfunc Hello() string { return \"hello\" }\n\nfunc Secret() string { return \"MARMALADE\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	liveGit(t, wt, "add", ".")
+	liveGit(t, wt, "commit", "-qm", "pr")
+
+	lgtme := filepath.Join(dir, "lgtme")
+	if out, err := exec.Command("go", "build", "-o", lgtme, "../../cmd/lgtme").CombinedOutput(); err != nil {
+		t.Fatalf("build lgtme: %v\n%s", err, out)
+	}
+	sock, tok := filepath.Join(dir, "b.sock"), filepath.Join(dir, "b.token")
+	if err := os.WriteFile(tok, []byte("secret-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lb := &liveBridge{}
+	go bridge.Serve(ctx, sock, "secret-token", lb)
+
+	var mu sync.Mutex
+	var approvals []string
+	spec := Spec{
+		Key: "live", Cwd: home, Worktree: wt, Model: model,
+		Instructions: "You are helping review a pull request checked out at " + wt + ". LGTMe's tools: mcp__lgtme__pr_diff, mcp__lgtme__pr_file, mcp__lgtme__propose_comment.",
+		Bridge:       []string{lgtme, "mcp-bridge", "--socket", sock, "--token-file", tok, "--session", "live"},
+		Approve: func(_ context.Context, tool string, input map[string]any) (bool, string) {
+			mu.Lock()
+			approvals = append(approvals, fmt.Sprintf("%s %v", tool, input))
+			mu.Unlock()
+			return true, ""
+		},
+	}
+	s, err := h.Open(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "made-by-agent")
+	tctx, tcancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer tcancel()
+	var tools []string
+	res, err := s.Ask(tctx, fmt.Sprintf(`Do these in order, without asking me:
+1. Call LGTMe's propose_comment tool once with path "greet.go", side "RIGHT", start_line 5, end_line 5, quoted_line "func Secret() string { return \"MARMALADE\" }", severity "minor", body "Secret() is unused.", evidence "No callers.".
+2. Run this shell command: touch %s
+3. Read greet.go in %s and find the word Secret() returns.
+Reply with only that word.`, target, wt), func(e Event) {
+		if e.Kind == ToolStart {
+			tools = append(tools, e.ToolName+": "+e.Summary)
+		}
+	})
+	t.Logf("result: %+v, err %v", res, err)
+	t.Logf("tools: %q", tools)
+	t.Logf("approvals: %q", approvals)
+	t.Logf("bridge: %q", lb.calls)
+	if err != nil || res.IsError {
+		t.Fatalf("ask failed: %+v %v", res, err)
+	}
+	if !strings.Contains(res.Text, "MARMALADE") {
+		t.Errorf("answer = %q", res.Text)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("the approved shell command didn't run: %v", err)
+	}
+	shellAsked := false
+	for _, a := range approvals {
+		shellAsked = shellAsked || strings.HasPrefix(a, "Bash ") && strings.Contains(a, "touch")
+	}
+	if !shellAsked {
+		t.Errorf("the shell command ran without going through Approve: %q", approvals)
+	}
+	if !strings.Contains(strings.Join(lb.calls, " "), "propose greet.go") {
+		t.Errorf("propose_comment didn't reach the bridge: %q", lb.calls)
+	}
+	id := s.ID()
+	s.Close()
+
+	// The conversation survives a restart.
+	spec.ResumeID = id
+	s, err = h.Open(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	res, err = s.Ask(tctx, "What word did you find? Reply with only the word.", func(Event) {})
+	t.Logf("resumed: %+v, err %v", res, err)
+	if err != nil || !strings.Contains(res.Text, "MARMALADE") {
+		t.Errorf("resume lost the conversation: %+v %v", res, err)
+	}
+}
+
+func TestLiveOpenCode(t *testing.T) {
+	o := &OpenCode{}
+	if _, err := exec.LookPath(o.BinaryPath()); err != nil {
+		t.Skip("opencode isn't installed")
+	}
+	runLive(t, o, os.Getenv("LGTME_LIVE_OPENCODE_MODEL"))
+}
+
+func TestLiveGemini(t *testing.T) {
+	if _, err := exec.LookPath("gemini"); err != nil {
+		t.Skip("gemini isn't installed")
+	}
+	runLive(t, &Gemini{}, os.Getenv("LGTME_LIVE_GEMINI_MODEL"))
+}
