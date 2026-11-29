@@ -52,6 +52,11 @@ func (b *liveBridge) PRFile(context.Context, string, bridge.PRFileArgs) (string,
 	return "     5  func Secret() string { return \"MARMALADE\" }", nil
 }
 
+func (b *liveBridge) ReportDesign(context.Context, string, bridge.DesignArgs) (string, error) {
+	b.note("report_design")
+	return "Recorded.", nil
+}
+
 func liveGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

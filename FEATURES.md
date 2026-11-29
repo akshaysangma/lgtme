@@ -64,7 +64,8 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
 | Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). "Always allow" rules are stored by LGTMe | MVP |
-| Model and effort picker per PR | v1 |
+| Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode and Gemini CLI report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
+| Effort picker per PR | v1 |
 | "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
 | Channels mode (interactive Claude session) as an alternative to streaming mode | Later |
 

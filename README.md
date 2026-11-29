@@ -122,8 +122,14 @@ starts:
 LGTME_AGENT=opencode lgtme serve   # or gemini; claude is the default
 ```
 
-`LGTME_AGENT_MODEL` picks a model in the agent's own naming; otherwise the
-agent's default applies. Whichever agent you use, it works in its own folder
+To pick a model, click the model chip next to the agent in the PR header (or
+press `m`). It lists what your agent offers: `sonnet`, `opus`, `haiku` or any
+name Claude Code takes, and whatever list OpenCode or Gemini CLI report. The
+choice sticks to the PR, and "Use as default" makes it the default for that
+agent. Switching keeps the conversation, and each answer shows which model wrote
+it. `LGTME_AGENT_MODEL` replaces the default while it's set.
+
+Whichever agent you use, it works in its own folder
 with the PR attached for reading, gets only LGTMe's tools on top of its own,
 and goes through the same approvals:
 
