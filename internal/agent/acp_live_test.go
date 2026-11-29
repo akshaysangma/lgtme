@@ -47,6 +47,11 @@ func (b *liveBridge) PRDiff(_ context.Context, session string, _ bridge.PRDiffAr
 	b.note("pr_diff " + session)
 	return "+func Secret() string { return \"MARMALADE\" }", nil
 }
+func (b *liveBridge) ReportDesign(context.Context, string, bridge.DesignArgs) (string, error) {
+	b.note("report_design")
+	return "recorded", nil
+}
+
 func (b *liveBridge) PRFile(context.Context, string, bridge.PRFileArgs) (string, error) {
 	b.note("pr_file")
 	return "     5  func Secret() string { return \"MARMALADE\" }", nil
