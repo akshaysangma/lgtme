@@ -3,7 +3,11 @@
 package devserver
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
 )
 
@@ -229,3 +233,103 @@ const linesAnswer = "No. Four gaps, most serious first:\n\n" +
 const followupAnswer = "Yes: rebuild the body with `req.GetBody()` before each retry, and only retry when it's non-nil. `http.NewRequest` sets `GetBody` for `bytes.Reader` bodies, so `cmd/sync` needs no change."
 
 const prAnswer = "The PR is small and focused: one new type, its backoff helper and two call sites. The riskiest part is retrying a **POST** in `cmd/sync`."
+
+// DocPath is the Markdown document Options.WithDoc adds to the PR.
+const DocPath = "docs/RETRIES.md"
+
+const docOld = `# Retries
+
+The fetch client retries transient failures.
+
+## When it retries
+
+- 5xx responses from the upstream
+
+## Backoff
+
+Delays double after each attempt.
+
+| Setting | Default |
+|---|---|
+| MaxAttempts | 3 |
+| BaseDelay | 200ms |
+`
+
+const docNew = `# Retries
+
+The fetch client retries transient failures.
+
+## When it retries
+
+- 5xx responses from the upstream
+- Network errors, such as a reset connection
+- [x] Covered by tests
+- [ ] Context cancellation
+
+## Backoff
+
+Delays grow exponentially with full jitter, capped at ` + "`MaxDelay`" + `.
+
+| Setting | Default |
+|---|---|
+| MaxAttempts | 4 |
+| BaseDelay | 200ms |
+
+> Requests with a body are retried only when ` + "`GetBody`" + ` is set.
+
+![Retry flow](retry-flow.png)
+`
+
+// docFile diffs docOld and docNew into one hunk (a small LCS line diff).
+func docFile() File {
+	a := strings.Split(strings.TrimSuffix(docOld, "\n"), "\n")
+	b := strings.Split(strings.TrimSuffix(docNew, "\n"), "\n")
+	lcs := make([][]int, len(a)+1)
+	for i := range lcs {
+		lcs[i] = make([]int, len(b)+1)
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				lcs[i][j] = lcs[i+1][j+1] + 1
+			} else {
+				lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
+			}
+		}
+	}
+	h := Hunk{Header: fmt.Sprintf("@@ -1,%d +1,%d @@", len(a), len(b))}
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			h.Lines = append(h.Lines, Line{K: "ctx", O: i + 1, N: j + 1, T: a[i]})
+			i, j = i+1, j+1
+		case i < len(a) && (j == len(b) || lcs[i+1][j] >= lcs[i][j+1]):
+			// Removals before additions, as git prints them.
+			h.Lines = append(h.Lines, Line{K: "del", O: i + 1, T: a[i]})
+			i++
+		default:
+			h.Lines = append(h.Lines, Line{K: "add", N: j + 1, T: b[j]})
+			j++
+		}
+	}
+	ad, de := count([]Hunk{h})
+	return File{Path: DocPath, Status: "modified", Additions: ad, Deletions: de, Hunks: []Hunk{h}}
+}
+
+// docImagePNG is a small diagram-like PNG for the document's image.
+func docImagePNG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 240, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 240; x++ {
+			c := color.RGBA{0x24, 0x27, 0x30, 0xff}
+			if (x/80)%2 == 0 && y > 25 && y < 65 && x%80 > 10 && x%80 < 70 {
+				c = color.RGBA{0x6c, 0x6f, 0xf0, 0xff}
+			}
+			img.Set(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}

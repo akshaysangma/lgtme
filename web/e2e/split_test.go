@@ -72,3 +72,57 @@ func TestSplitView(t *testing.T) {
 	}
 	h.noConsoleErrors()
 }
+
+// The rendered view of a Markdown file: the document, changed blocks marked,
+// removed text where it was; selecting a changed block asks about its lines.
+func TestRenderedMarkdown(t *testing.T) {
+	h := quick(t, "rendered", devserver.Options{NoSeed: true, WithDoc: true}, "dark", "acme/payments/482")
+	card := `.file-card[data-path="` + devserver.DocPath + `"]`
+	h.click(card + ` button[data-act="rendered"]`)
+	h.waitJS("rendered document", `document.querySelector('`+card+` .doc h1')`)
+	if s := h.text(card + " .doc h1"); s != "Retries" {
+		t.Errorf("h1 = %q", s)
+	}
+	for _, sel := range []string{".doc table", ".doc blockquote", ".doc li.task .tick", ".doc h2"} {
+		if h.count(card+" "+sel) == 0 {
+			t.Errorf("no %s", sel)
+		}
+	}
+	h.waitJS("image from the checkout", `(document.querySelector('`+card+` img.doc-img') || {}).src?.startsWith('blob:')`)
+	if h.count(card+" .doc-block.changed") == 0 || h.count(card+" .doc-block.added") == 0 {
+		t.Errorf("changed %d, added %d", h.count(card+" .doc-block.changed"), h.count(card+" .doc-block.added"))
+	}
+	if h.count(card+" .doc-removed") == 0 {
+		t.Error("no removed-text marker")
+	}
+	h.eval(`document.querySelector('`+card+` .doc').scrollIntoView({block: "start"}), document.getElementById('diff').scrollBy(0, -50), ""`, new(string))
+	h.shot("document")
+	h.eval(`document.querySelector('`+card+` .doc-block.added:last-of-type, `+card+` img.doc-img').scrollIntoView({block: "center"}), ""`, new(string))
+	h.shot("document-end")
+
+	// The unchanged heading has no change mark (it's context inside the hunk,
+	// so it can still be selected).
+	if cls := h.str(`document.querySelector('` + card + ` .doc-block[data-lines="1-1"]').className`); strings.Contains(cls, "added") || strings.Contains(cls, "changed") {
+		t.Errorf("the unchanged heading is marked: %q", cls)
+	}
+
+	// The changed list: Ask AI about its lines; the thread shows in the document.
+	h.click(card + ` .doc-block.changed .doc-bar`)
+	h.click(card + ` .doc-actions button[data-act="ask"]`)
+	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	if lbl := h.text(card + " .line-composer .loc"); !strings.Contains(lbl, "RETRIES.md") {
+		t.Errorf("composer label %q", lbl)
+	}
+	h.run(input.InsertText("Is the cancellation case really untested?"))
+	h.key(kb.Enter, input.ModifierCtrl)
+	h.waitJS("thread in the document", `document.querySelector('`+card+` .doc .ai-thread .msg-q')`)
+	if h.count(card+" .doc-actions") != 0 {
+		t.Error("the block's action bar stayed open after asking")
+	}
+	h.shot("thread")
+
+	// Back to the code view.
+	h.click(card + ` button[data-act="rendered"]`)
+	h.waitJS("code view", `!document.querySelector('`+card+` .doc') && document.querySelector('`+card+` table.diff')`)
+	h.noConsoleErrors()
+}

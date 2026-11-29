@@ -127,7 +127,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	return nil
 }
 
-const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com https://*.githubusercontent.com; " +
+const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://avatars.githubusercontent.com https://*.githubusercontent.com; " +
 	"connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
 
 // Handler is the full HTTP handler with security checks applied.
@@ -141,6 +141,8 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/prs/{owner}/{repo}/{number}/threads", s.handleCreateThread)
 	api("POST /api/prs/{owner}/{repo}/{number}/drafts", s.handleCreateDraft)
 	api("POST /api/prs/{owner}/{repo}/{number}/submit", s.handleSubmit)
+	api("GET /api/prs/{owner}/{repo}/{number}/file", s.handleFile)
+	api("GET /api/prs/{owner}/{repo}/{number}/image", s.handleImage)
 	api("POST /api/threads/{id}/ask", s.handleAsk)
 	api("POST /api/threads/{id}/stop", s.handleStop)
 	api("POST /api/permissions/{id}", s.handlePermission)
@@ -588,4 +590,38 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleFile returns a PR file's text, for rendering (e.g. Markdown).
+// ?path=… &side=new|old
+func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	text, err := s.App.FileText(r.Context(), ref, r.URL.Query().Get("path"), r.URL.Query().Get("side"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+}
+
+// handleImage returns a raster image from the PR checkout (?path=…). The UI
+// fetches it with its token and shows it as a blob: URL.
+func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	b, typ, err := s.App.FileImage(ref, r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", typ)
+	w.Header().Set("Content-Disposition", "attachment")
+	_, _ = w.Write(b) // #nosec G705 -- raster image types only (no SVG), nosniff, served as an attachment
 }

@@ -189,6 +189,8 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
 | `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?}` → `Draft` · `{}` |
+| `GET /api/prs/{o}/{r}/{n}/file?path=…&side=new\|old` | → `{text}`: a PR file's text in the PR or at the merge base (UTF-8, ≤ 1 MB), for rendering Markdown |
+| `GET /api/prs/{o}/{r}/{n}/image?path=…` | → image bytes (PNG, JPEG, GIF, WebP only; no SVG), from the PR checkout; the UI fetches with its token and shows a `blob:` URL |
 | `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
 
 ```ts

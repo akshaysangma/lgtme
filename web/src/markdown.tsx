@@ -87,12 +87,16 @@ function list(lines: string[], i: number, k: number): [VNode, number] {
     }
     break;
   }
-  const lis = items.map((it, n) => (
-    <li key={n}>
-      {inline(it.text)}
-      {it.kids}
-    </li>
-  ));
+  const lis = items.map((it, n) => {
+    const task = /^\[([ xX])\]\s+/.exec(it.text);
+    return (
+      <li key={n} class={task ? "task" : undefined}>
+        {task ? <span class="tick" aria-label={task[1] === " " ? "not done" : "done"}>{task[1] === " " ? "☐" : "☑"}</span> : null}
+        {inline(task ? it.text.slice(task[0].length) : it.text)}
+        {it.kids}
+      </li>
+    );
+  });
   return [
     ordered ? (
       <ol key={k} start={start === 1 ? undefined : start}>
@@ -112,14 +116,49 @@ export function Markdown({ text, class: cls }: { text: string; class?: string })
 }
 
 export function blocks(src: string): VNode[] {
+  return parseBlocks(src, false).map((b) => b.node);
+}
+
+/** A rendered block and the source lines (1-based, inclusive) it came from. */
+export interface DocBlock {
+  start: number;
+  end: number;
+  node: VNode;
+}
+
+/**
+ * Renders a Markdown document (a file in the PR) block by block, keeping each
+ * block's source lines so it can be mapped back to the diff. Headings are real
+ * headings; images go through `image` (relative paths only, fetched from the PR
+ * checkout); raw HTML stays text.
+ */
+export function docBlocks(src: string, image: (src: string, alt: string, key: number) => VNode): DocBlock[] {
+  docImage = image;
+  try {
+    return parseBlocks(src, true);
+  } finally {
+    docImage = null;
+  }
+}
+
+/** Set only while rendering a document: agent text never loads images. */
+let docImage: ((src: string, alt: string, key: number) => VNode) | null = null;
+
+const QUOTE = /^ {0,3}> ?(.*)$/;
+
+function parseBlocks(src: string, doc: boolean): DocBlock[] {
+  // HTML comments (PR templates are full of them) are dropped, keeping their
+  // newlines so line numbers still match the file.
   const lines = src
     .replace(/\r\n?/g, "\n")
-    .replace(/<!--[\s\S]*?(-->|$)/g, "")
+    .replace(/<!--[\s\S]*?(-->|$)/g, (m) => m.replace(/[^\n]/g, ""))
     .split("\n");
-  const out: VNode[] = [];
+  const out: DocBlock[] = [];
+  const add = (start: number, end: number, node: VNode) => out.push({ start: start + 1, end: end + 1, node });
   let i = 0;
   while (i < lines.length) {
     const l = lines[i];
+    const from = i;
     const fm = l.match(FENCE);
     if (fm) {
       const marker = fm[1];
@@ -134,7 +173,9 @@ export function blocks(src: string): VNode[] {
         buf.push(lines[i]);
         i++;
       }
-      out.push(
+      add(
+        from,
+        i - 1,
         <pre key={out.length}>
           <code class={fm[2] ? `lang-${fm[2]}` : undefined}>{buf.join("\n")}</code>
         </pre>,
@@ -146,23 +187,37 @@ export function blocks(src: string): VNode[] {
       continue;
     }
     if (RULE.test(l)) {
-      out.push(<hr key={out.length} />);
+      add(from, i, <hr key={out.length} />);
       i++;
       continue;
     }
     const hm = l.match(HEADING);
     if (hm) {
-      out.push(
-        <p key={out.length} class="md-h">
-          <strong>{inline(hm[1])}</strong>
-        </p>,
-      );
+      if (doc) {
+        const level = Math.min(6, (l.trimStart().match(/^#+/) || ["#"])[0].length);
+        const H = `h${level}` as "h1";
+        add(from, i, <H key={out.length}>{inline(hm[1])}</H>);
+      } else {
+        add(
+          from,
+          i,
+          <p key={out.length} class="md-h">
+            <strong>{inline(hm[1])}</strong>
+          </p>,
+        );
+      }
       i++;
+      continue;
+    }
+    if (QUOTE.test(l)) {
+      const buf: string[] = [];
+      while (i < lines.length && QUOTE.test(lines[i])) buf.push(lines[i++].match(QUOTE)![1]);
+      add(from, i - 1, <blockquote key={out.length}>{parseBlocks(buf.join("\n"), doc).map((b) => b.node)}</blockquote>);
       continue;
     }
     if (UL.test(l) || OL.test(l)) {
       const [node, j] = list(lines, i, out.length);
-      out.push(node);
+      add(from, j - 1, node);
       i = j;
       continue;
     }
@@ -172,7 +227,9 @@ export function blocks(src: string): VNode[] {
       i += 2;
       const rows: string[][] = [];
       while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(cells(lines[i++]));
-      out.push(
+      add(
+        from,
+        i - 1,
         <div class="md-table" key={out.length}>
           <table>
             <thead>
@@ -201,11 +258,11 @@ export function blocks(src: string): VNode[] {
       continue;
     }
     const buf: string[] = [];
-    while (i < lines.length && lines[i].trim() && (buf.length === 0 || !startsBlock(lines[i]))) {
+    while (i < lines.length && lines[i].trim() && (buf.length === 0 || (!startsBlock(lines[i]) && !QUOTE.test(lines[i])))) {
       buf.push(lines[i].trim());
       i++;
     }
-    out.push(<p key={out.length}>{inline(buf.join(" "))}</p>);
+    add(from, i - 1, <p key={out.length}>{inline(buf.join(" "))}</p>);
   }
   return out;
 }
@@ -284,6 +341,15 @@ export function inline(s: string): ComponentChildren[] {
           i = end + 1;
           continue;
         }
+      }
+    }
+    if (c === "!" && s[i + 1] === "[" && docImage) {
+      const m = /^!\[([^\]\n]*)\]\(([^()\s]+)(?:\s+"[^"]*")?\)/.exec(s.slice(i));
+      if (m) {
+        flush();
+        out.push(docImage(m[2], m[1], out.length));
+        i += m[0].length;
+        continue;
       }
     }
     if (c === "[") {

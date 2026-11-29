@@ -10,6 +10,7 @@ import { Component, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, SevChip, SourceChip, Sr } from "./bits";
 import { Composer } from "./composer";
+import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
 import { Markdown, plain } from "./markdown";
 import { Overview } from "./overview";
 import { isViewed, setViewed } from "./prefs";
@@ -251,6 +252,17 @@ function FileHeader({ fm, collapsed }: { fm: FileModel; collapsed: boolean }) {
         <span class="a">+{f.additions}</span> <span class="d">−{f.deletions}</span>
       </span>
       <span class="spacer" />
+      {isMarkdown(f.path) && !f.binary && f.status !== "removed" && (
+        <button
+          class={`btn sm view-btn ${renderedFiles.value.has(f.path) ? "on" : ""}`}
+          data-act="rendered"
+          aria-pressed={renderedFiles.value.has(f.path)}
+          onClick={() => toggleRendered(f.path)}
+          title="Show this document rendered, with changes marked"
+        >
+          <Icon name="doc" /> Rendered
+        </button>
+      )}
       <label class={`viewed ${viewed ? "on" : ""}`} title="Mark as viewed: the file folds and counts towards your progress (v)">
         <input type="checkbox" data-act="viewed" checked={viewed} onChange={() => toggleViewed(fm)} /> Viewed
       </label>
@@ -288,6 +300,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
   const ranges = useMemo(() => rowRanges(anchors, fm), [anchors, fm]);
   // Files where every line is added or removed would leave one side empty.
   const split = splitView.value && !fm.only;
+  const rendered = renderedFiles.value.has(f.path) && isMarkdown(f.path) && !f.binary;
   const est = useMemo(() => estimate(fm, split), [fm, split]);
 
   const fileLevel = anchors?.at.get("FILE");
@@ -323,7 +336,9 @@ function DiffFile({ fm }: { fm: FileModel }) {
               ))}
             </div>
           )}
-          {!f.binary &&
+          {rendered && <DocView fm={fm} />}
+          {!rendered &&
+            !f.binary &&
             !f.tooLarge &&
             split &&
             fm.pairChunks.map((c) => {
@@ -343,7 +358,8 @@ function DiffFile({ fm }: { fm: FileModel }) {
                 />
               );
             })}
-          {!f.binary &&
+          {!rendered &&
+            !f.binary &&
             !f.tooLarge &&
             !split &&
             fm.chunks.map((c) => {
@@ -362,14 +378,14 @@ function DiffFile({ fm }: { fm: FileModel }) {
                 />
               );
             })}
-          {mySel && mySel.bar && !myComposer && <SelBar lo={mySel.lo} hi={mySel.hi} />}
+          {!rendered && mySel && mySel.bar && !myComposer && <SelBar lo={mySel.lo} hi={mySel.hi} />}
         </>
       )}
     </div>
   );
 }
 
-function Extras({ b }: { b: Bucket }) {
+export function Extras({ b }: { b: Bucket }) {
   return (
     <>
       {b.drafts.map((id) => (
@@ -658,7 +674,7 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
 }
 
 /** Ask AI or write a comment about the selected lines. */
-function LineComposer({ c }: { c: ComposerState }) {
+export function LineComposer({ c }: { c: ComposerState }) {
   const [sev, setSev] = useState<Severity>("minor");
   const ask = c.mode === "ask";
   const done = (ok: boolean) => {

@@ -721,3 +721,27 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 @media (max-width: 1000px) {
   .wordmark { display: none; }
 }
+
+/* rendered Markdown: the document as it reads, changed blocks marked in the gutter */
+.doc { padding: var(--s-3) var(--s-4) var(--s-4) 0; font: var(--fs-md)/1.6 var(--font-ui); max-width: 980px; }
+.doc-block { display: grid; grid-template-columns: 22px minmax(0, 1fr); }
+.doc-bar { border: 0; padding: 0; margin: 0 8px 0 6px; width: 4px; background: transparent; cursor: pointer; border-radius: 2px; }
+.doc-block:hover .doc-bar { background: var(--accent-tint-2); }
+.doc-block.added .doc-bar { background: var(--add-mark); }
+.doc-block.changed .doc-bar { background: var(--accent); }
+.doc-block.sel { background: var(--sel-bg); border-radius: 6px; }
+.doc-body > :first-child { margin-top: 0; }
+.doc-body > * { margin: 0 0 var(--s-3); }
+.doc-body h1, .doc-body h2 { padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.doc-body h1 { font-size: 1.6em; } .doc-body h2 { font-size: 1.3em; } .doc-body h3 { font-size: 1.1em; }
+.doc-body blockquote { margin-left: 0; padding-left: var(--s-3); border-left: 3px solid var(--border); color: var(--text-muted); }
+.doc-img { max-width: 100%; border-radius: 6px; }
+.doc-img-alt { color: var(--text-muted); font-style: italic; }
+.doc-removed { margin: 0 0 var(--s-3) 22px; }
+.doc-removed summary { cursor: pointer; color: var(--del-mark); font-size: var(--fs-sm); }
+.doc-removed pre { background: var(--del-bg); padding: var(--s-2) var(--s-3); border-radius: 6px; white-space: pre-wrap; }
+.doc-actions { display: flex; align-items: center; gap: var(--s-2); margin: 0 0 var(--s-3) 22px; padding: 4px 6px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--surface); width: fit-content; }
+.doc-actions .lbl { font-size: var(--fs-sm); color: var(--text-muted); padding: 0 4px; }
+.doc-composer, .doc-extras { margin: 0 0 var(--s-3) 22px; }
+.md li.task { list-style: none; margin-left: -1.2em; }
+.md li.task .tick { margin-right: 6px; }
