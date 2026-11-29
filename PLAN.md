@@ -58,8 +58,14 @@ with your own agent safely and reliably, and post one review.
   push protection, CodeQL, Dependabot, private vulnerability reporting,
   rulesets on `main` and `develop`); the name and logo trademark check (low
   risk; lgtme.dev registered).
-- To do: the review's fixes (M2 hidden code that runs; M1, M3, L1, L5 agent
-  permissions and docs); merge the release PR (#6).
+- Done: the review's fixes: hidden code that runs is never hidden or skipped
+  silently (#30, M2); calls whose input LGTMe can't see are allow-once only,
+  Codex older than 0.149 is refused, OpenCode runs LGTMe's own agent, and the
+  docs say plainly what approvals show (#32, M1, M3, L1, L5). Sessions load
+  your own MCP servers, connectors and skills like a local session; the PR's
+  agent config never loads.
+- To do: merge the release PR (#6). Gemini review findings L2–L4 wait for
+  after v0.1.0 (Gemini CLI is experimental).
 
 Deferred to after v0.1.0 (user decision): the Mac (Apple Silicon) check
 (`docs/testing/mac.md`) and the Gemini CLI and Codex live tests. Until then,
