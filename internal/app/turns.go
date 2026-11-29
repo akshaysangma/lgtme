@@ -458,6 +458,7 @@ func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Messa
 	a.setAgentState(ps, "busy", "")
 	p := prContext(meta, co.MergeBase, files, "").Message() + "\n\n" + j.prompt
 	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
+	a.noteMode(sess)
 	if res.Model == "" {
 		res.Model = want
 	}
@@ -476,6 +477,7 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		p = contextMsg + "\n\n" + p
 	}
 	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
+	a.noteMode(sess)
 	if res.Model == "" {
 		// The agent didn't say: record the model LGTMe asked for.
 		ps.mu.Lock()
@@ -607,6 +609,7 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		ps.lastSess, ps.lastLoaded = &store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir}, true
 		ps.mu.Unlock()
 		a.noteModels(sess)
+		a.noteMode(sess)
 	}
 	if sessHead == meta.HeadSHA {
 		return sess, "", "", nil

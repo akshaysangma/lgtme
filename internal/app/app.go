@@ -62,9 +62,6 @@ type App struct {
 	permMu sync.Mutex
 	perms  map[string]*Permission
 	permN  int64
-	// allowed holds the actions allowed for a whole PR (prKey + "\x00" +
-	// rememberKey) since LGTMe started; the store keeps them across restarts.
-	allowed map[string]bool
 
 	launchMu   sync.Mutex
 	launchDirs map[string]string // PR key → folder `lgtme open` ran in
@@ -77,6 +74,7 @@ type App struct {
 	modelMu  sync.Mutex
 	defModel string  // LGTMe's saved default model for the harness ("" = the agent's own)
 	catalog  catalog // what the agent last reported about its models
+	mode     string  // the permission mode the agent last reported
 
 	hlMu sync.Mutex
 	hl   map[string]*Highlight // code colours by merge base, head and path
@@ -127,7 +125,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, fmt.Errorf("GitHub login: %w", err)
 	}
 	actx, cancel := context.WithCancel(context.Background())
-	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, allowed: map[string]bool{}, launchDirs: map[string]string{}}
+	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDirs: map[string]string{}}
 	if err := a.loadModelSettings(ctx); err != nil {
 		cancel()
 		return nil, err
@@ -474,9 +472,8 @@ type AgentInfo struct {
 	// support it): cd into the agent's folder, then the agent's own resume
 	// command. It holds local paths: it's shown to the local user only.
 	ResumeCommand string `json:"resumeCommand,omitempty"`
-	// PermissionMode is the agent's permission mode once a session is open:
-	// "default" asks before actions; others (from the user's own agent
-	// settings) ask less or never.
+	// PermissionMode is the open session's permission mode, as the agent CLI
+	// reports it (see agent.ModeReporter).
 	PermissionMode string `json:"permissionMode,omitempty"`
 	// Model is the model picker's state.
 	Model *ModelState `json:"model,omitempty"`

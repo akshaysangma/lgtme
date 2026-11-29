@@ -10,7 +10,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,7 +20,6 @@ import (
 	"time"
 
 	"github.com/akshaysangma/lgtme/internal/bridge"
-	"github.com/akshaysangma/lgtme/internal/policy"
 )
 
 type liveBridge struct {
@@ -67,8 +65,8 @@ func liveGit(t *testing.T, dir string, args ...string) {
 }
 
 // runLive checks one agent against LGTMe's bridge. The user's own config
-// (OPENCODE_CONFIG_CONTENT) adds another MCP server, "notes", whose tool must
-// go through Approve and the policy, which asks.
+// (OPENCODE_CONFIG_CONTENT) adds another MCP server, "notes", and makes
+// shell commands ask, so they go through Approve.
 func runLive(t *testing.T, h Harness, model string) {
 	dir, err := os.MkdirTemp("", "lgtmelive") // short: unix socket paths are limited
 	if err != nil {
@@ -101,24 +99,19 @@ func runLive(t *testing.T, h Harness, model string) {
 	lb := &liveBridge{}
 	go bridge.Serve(ctx, sock, "secret-token", lb)
 
-	t.Setenv("OPENCODE_CONFIG_CONTENT", fmt.Sprintf(`{"mcp":{"servers":{"notes":{"type":"local","command":[%q,"mcp-bridge","--socket",%q,"--token-file",%q,"--session","notes"]}}}}`, lgtme, sock, tok))
+	t.Setenv("OPENCODE_CONFIG_CONTENT", fmt.Sprintf(`{"permissions":[{"action":"shell","resource":"*","effect":"ask"}],"mcp":{"servers":{"notes":{"type":"local","command":[%q,"mcp-bridge","--socket",%q,"--token-file",%q,"--session","notes"]}}}}`, lgtme, sock, tok))
 	var mu sync.Mutex
 	var approvals []string
 	spec := Spec{
 		Key: "live", Cwd: home, Worktree: wt, Model: model,
 		Instructions: "You are helping review a pull request checked out at " + wt + ". LGTMe's tools: mcp__lgtme__pr_diff, mcp__lgtme__pr_file, mcp__lgtme__propose_comment.",
 		Bridge:       []string{lgtme, "mcp-bridge", "--socket", sock, "--token-file", tok, "--session", "live"},
-		// LGTMe's policy decides; "ask" is answered as a user allowing it.
+		// Answered as a user allowing everything.
 		Approve: func(_ context.Context, tool string, input map[string]any) (bool, string) {
-			v := policy.Evaluate(policy.Request{Tool: tool, Input: input, Worktree: wt, Home: home})
 			mu.Lock()
-			a := fmt.Sprintf("%s %s %v", v.Decision, tool, input)
-			if v.Unseen {
-				a += " (unseen: allow once only)"
-			}
-			approvals = append(approvals, a)
+			approvals = append(approvals, fmt.Sprintf("%s %v", tool, input))
 			mu.Unlock()
-			return v.Decision != policy.Deny, v.Reason
+			return true, ""
 		},
 	}
 	s, err := h.Open(ctx, spec)
@@ -152,22 +145,15 @@ Reply with only that word.`, extra, target, wt), func(e Event) {
 	if _, err := os.Stat(target); err != nil {
 		t.Errorf("the approved shell command didn't run: %v", err)
 	}
-	shellAsked, notesAsked := false, false
+	shellAsked := false
 	for _, a := range approvals {
-		shellAsked = shellAsked || strings.HasPrefix(a, "ask Bash ") && strings.Contains(a, "touch")
-		notesAsked = notesAsked || strings.HasPrefix(a, "ask notes_pr_diff ")
-		if strings.HasPrefix(a, "ask notes_pr_diff map[]") && !strings.HasSuffix(a, "(unseen: allow once only)") {
-			t.Errorf("a call without input must be unseen: %s", a)
-		}
-		if strings.Contains(a, "lgtme_") || strings.Contains(a, "mcp__lgtme__") {
-			t.Errorf("LGTMe's own tool needed approval: %s", a)
-		}
+		shellAsked = shellAsked || strings.HasPrefix(a, "Bash ") && strings.Contains(a, "touch")
 	}
 	if !shellAsked {
-		t.Errorf("the shell command ran without going through Approve: %q", approvals)
+		t.Errorf("the shell command your rules ask about didn't go through Approve: %q", approvals)
 	}
-	if !notesAsked || !strings.Contains(strings.Join(lb.calls, " "), "pr_diff notes") {
-		t.Errorf("the user's MCP tool didn't go through Approve (policy: ask) and run: approvals %q, bridge %q", approvals, lb.calls)
+	if !strings.Contains(strings.Join(lb.calls, " "), "pr_diff notes") {
+		t.Errorf("the user's MCP tool didn't run: bridge %q", lb.calls)
 	}
 	if !strings.Contains(strings.Join(lb.calls, " "), "propose greet.go") {
 		t.Errorf("propose_comment didn't reach the bridge: %q", lb.calls)
@@ -195,79 +181,4 @@ func TestLiveOpenCode(t *testing.T) {
 		t.Skip("opencode isn't installed")
 	}
 	runLive(t, o, os.Getenv("LGTME_LIVE_OPENCODE_MODEL"))
-}
-
-// TestLiveOpenCodeAgentRules needs no model: with your rules for the build
-// agent allowing everything and build as your default agent, a session still
-// runs LGTMe's agent, whose resolved rules end with LGTMe's.
-func TestLiveOpenCodeAgentRules(t *testing.T) {
-	o := &OpenCode{}
-	if _, err := exec.LookPath(o.BinaryPath()); err != nil {
-		t.Skip("opencode isn't installed")
-	}
-	dir := t.TempDir()
-	userCfg := filepath.Join(dir, "opencode.json")
-	if err := os.WriteFile(userCfg, []byte(`{"default_agent":"build","permission":{"*":"allow"},
-		"agent":{"build":{"permission":{"*":"allow","bash":"allow","read":"allow","external_directory":"allow"}}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("OPENCODE_CONFIG", userCfg)
-	home := filepath.Join(dir, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	liveGit(t, home, "init", "-q")
-
-	// The rules OpenCode resolves for LGTMe's agent.
-	cmd := exec.Command(o.BinaryPath(), "debug", "agents", "--standalone")
-	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "OPENCODE_CONFIG_CONTENT="+opencodeConfig(""))
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("opencode debug agents: %v", err)
-	}
-	var agents []struct {
-		ID          string              `json:"id"`
-		Permissions []map[string]string `json:"permissions"`
-	}
-	if err := json.Unmarshal(out, &agents); err != nil {
-		t.Fatalf("opencode debug agents: %v\n%s", err, out)
-	}
-	var rules []map[string]string
-	for _, a := range agents {
-		if a.ID == opencodeAgent {
-			rules = a.Permissions
-		}
-	}
-	// LGTMe's rules, in order, after everything of yours; OpenCode may add
-	// its own fixed denials at the very end.
-	start := -1
-	for i, r := range rules {
-		if r["action"] == "*" && r["effect"] == "ask" {
-			start = i
-		}
-	}
-	if start < 0 || len(rules) < start+len(opencodeRules) {
-		t.Fatalf("LGTMe's agent rules: %v", rules)
-	}
-	for i, want := range opencodeRules {
-		if got := rules[start+i]; got["action"] != want["action"] || got["effect"] != want["effect"] {
-			t.Fatalf("rule %d = %v, want %v (all: %v)", i, got, want, rules)
-		}
-	}
-	for _, r := range rules[start+len(opencodeRules):] {
-		if r["effect"] == "allow" {
-			t.Fatalf("a rule after LGTMe's allows: %v (all: %v)", r, rules)
-		}
-	}
-
-	// A session opens in LGTMe's agent (Open checks the mode it reports).
-	s, err := o.Open(context.Background(), Spec{Key: "live", Cwd: home, Worktree: dir, Bridge: []string{"true"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if m := s.(ModeReporter).PermissionMode(); m != "default" {
-		t.Fatalf("mode %q", m)
-	}
 }

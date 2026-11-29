@@ -87,20 +87,15 @@ type Thread struct {
 }
 
 type Permission struct {
-	ID          string `json:"id"`
-	ThreadID    string `json:"threadId"`
-	MessageID   string `json:"messageId"`
-	Tool        string `json:"tool"`
-	Summary     string `json:"summary"`
-	Detail      string `json:"detail,omitempty"`
-	RunsCode    bool   `json:"runsCode,omitempty"`
-	Reason      string `json:"reason"`
-	State       string `json:"state"` // pending | allowed | denied | cancelled
-	Unseen      bool   `json:"unseen,omitempty"`
-	CanRemember bool   `json:"canRemember"`
-	Remembered  bool   `json:"remembered,omitempty"`
-	pr          string
-	decided     chan string
+	ID        string `json:"id"`
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
+	Tool      string `json:"tool"`
+	Summary   string `json:"summary"`
+	Detail    string `json:"detail,omitempty"`
+	State     string `json:"state"` // pending | allowed | denied | cancelled
+	pr        string
+	decided   chan string
 }
 
 type Proposal struct {
@@ -159,7 +154,7 @@ type AgentState struct {
 	Name           string      `json:"name"`
 	State          string      `json:"state"`
 	Error          string      `json:"error,omitempty"`
-	PermissionMode string      `json:"permissionMode,omitempty"` // "default": LGTMe asks; else the user's Claude Code setting
+	PermissionMode string      `json:"permissionMode,omitempty"` // as the agent CLI reports it
 	SessionID      string      `json:"sessionId,omitempty"`
 	ResumeCommand  string      `json:"resumeCommand,omitempty"`
 	Model          *ModelState `json:"model,omitempty"`
@@ -587,21 +582,7 @@ func (s *Server) AddPermission(threadID, summary string) string {
 	defer s.mu.Unlock()
 	th := s.threads[threadID]
 	p := &Permission{ID: s.id("perm"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Tool: "Bash", Summary: summary,
-		RunsCode: true, Reason: "Running tests executes code from this PR.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
-	s.perms[p.ID] = p
-	s.emit("permission.upserted", p)
-	return p.ID
-}
-
-// AddUnseenPermission adds a pending request for a tool call whose input
-// LGTMe can't see (an MCP tool the agent called without arguments), as the
-// server reports it: unseen, and never "Allow for this PR".
-func (s *Server) AddUnseenPermission(threadID, tool string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	th := s.threads[threadID]
-	p := &Permission{ID: s.id("perm"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Tool: tool, Summary: "Use " + tool,
-		Reason: "tools from other MCP servers need your approval", State: "pending", Unseen: true, pr: th.pr, decided: make(chan string, 1)}
+		State: "pending", pr: th.pr, decided: make(chan string, 1)}
 	s.perms[p.ID] = p
 	s.emit("permission.upserted", p)
 	return p.ID
@@ -625,7 +606,7 @@ func (s *Server) SetHome(kind, dir, reason string) {
 	s.emit("agent.state", s.agentFor(s.lastPR))
 }
 
-// SetPermissionMode sets the agent's permission mode (as if from the user's Claude Code settings) and announces it.
+// SetPermissionMode sets the agent's permission mode (as if the agent CLI reported it) and announces it.
 func (s *Server) SetPermissionMode(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -742,6 +723,8 @@ func (s *Server) routes() {
 	api("GET /api/home/prs", s.homePRs)
 	api("GET /api/home/recent", s.recent)
 	api("POST /api/open", s.openPR)
+	api("GET /api/agent", s.agentOverview)
+	api("PUT /api/agent/model", s.setDefaultModel)
 	m.HandleFunc("GET /api/prs/{o}/{r}/{n}/image", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
@@ -1034,8 +1017,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if e := decode(r, &req); e != nil {
 		return nil, e
 	}
-	if req.Decision != "allow" && req.Decision != "always" && req.Decision != "deny" {
-		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "decision must be allow, always or deny"}
+	if req.Decision != "allow" && req.Decision != "deny" {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "decision must be allow or deny"}
 	}
 	time.Sleep(s.opt.DecideDelay) // a busy server
 	s.mu.Lock()
@@ -1044,12 +1027,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if !ok {
 		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such permission"}
 	}
-	if req.Decision == "always" && !p.CanRemember {
-		return nil, &apiErr{status: http.StatusBadRequest, code: "decision", msg: "This action can't be allowed for the whole PR"}
-	}
 	if p.State == "pending" {
-		p.State = map[string]string{"allow": "allowed", "always": "allowed", "deny": "denied"}[req.Decision]
-		p.Remembered = req.Decision == "always"
+		p.State = map[string]string{"allow": "allowed", "deny": "denied"}[req.Decision]
 		s.emit("permission.upserted", p)
 		p.decided <- req.Decision
 	}
@@ -1518,9 +1497,8 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		i := tool("Bash", "go test ./internal/fetch/ -run Retry -v")
 		s.mu.Lock()
 		p := &Permission{ID: s.id("perm"), ThreadID: th.ID, MessageID: m.ID, Tool: "Bash", Summary: "go test ./internal/fetch/ -run Retry -v",
-			Detail:   "cd " + Worktree + " && GOFLAGS=-mod=mod go test ./internal/fetch/ -run Retry -v -count=1 -timeout 120s",
-			RunsCode: true, CanRemember: true,
-			Reason: "Running tests executes code from this PR. It isn't on the read-only list.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
+			Detail: "cd " + Worktree + " && GOFLAGS=-mod=mod go test ./internal/fetch/ -run Retry -v -count=1 -timeout 120s",
+			State:  "pending", pr: th.pr, decided: make(chan string, 1)}
 		s.perms[p.ID] = p
 		s.emit("permission.upserted", p)
 		s.mu.Unlock()

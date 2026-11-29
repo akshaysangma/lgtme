@@ -50,3 +50,25 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, o)
 }
+
+// handleAgent describes the agent for the home page.
+func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.App.Agent())
+}
+
+// handleDefaultModel saves the agent's default model ("": the agent's own).
+func (s *Server) handleDefaultModel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	o, err := s.App.SetDefaultModel(r.Context(), req.Model)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}

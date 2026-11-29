@@ -24,7 +24,8 @@ type Event struct {
 	DurationMS   int64   `json:"duration_ms,omitempty"`
 
 	// type=system subtype=init
-	Model string `json:"model,omitempty"`
+	Model          string `json:"model,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 
 	// type=system subtype=api_retry
 	Attempt      int   `json:"attempt,omitempty"`

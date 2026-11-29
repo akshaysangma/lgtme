@@ -8,15 +8,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/akshaysangma/lgtme/internal/buildinfo"
+	"github.com/akshaysangma/lgtme/internal/claude"
 	"github.com/akshaysangma/lgtme/internal/codexapp"
 )
 
@@ -25,13 +25,7 @@ import (
 type Codex struct {
 	Binary string // default "codex"
 	Log    *slog.Logger
-	// AlwaysAsk makes LGTMe ask before actions even if the user's Codex is
-	// set to a mode that doesn't (LGTME_ALWAYS_ASK=1).
-	AlwaysAsk bool
 }
-
-// Codex's own variables and the model-provider credentials it may use.
-var codexEnvKeep = []string{"CODEX_", "OPENAI_", "AZURE_OPENAI_", "AWS_"}
 
 func (c *Codex) Name() string { return "Codex" }
 func (c *Codex) ID() string   { return "codex" }
@@ -96,7 +90,7 @@ func (c *Codex) Open(ctx context.Context, spec Spec) (Session, error) {
 		Binary:  c.Binary,
 		Args:    codexArgs(spec),
 		Dir:     spec.Cwd,
-		Env:     agentEnv(os.Environ(), codexEnvKeep),
+		Env:     claude.AgentEnv(os.Environ()),
 		Handler: s.handle,
 		Observe: s.observe,
 		Logger:  s.log,
@@ -110,7 +104,7 @@ func (c *Codex) Open(ctx context.Context, spec Spec) (Session, error) {
 	s.conn = conn
 	sctx, cancel := context.WithTimeout(ctx, codexStartTimeout)
 	defer cancel()
-	if err := s.start(sctx, spec, c.AlwaysAsk); err != nil {
+	if err := s.start(sctx, spec); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -148,52 +142,6 @@ func (s *codexSession) ID() string             { return s.threadID }
 func (s *codexSession) PermissionMode() string { return s.mode }
 func (s *codexSession) Close() error           { return s.conn.Close() }
 
-// codexMode is the user's own approval and sandbox setting for the folder.
-type codexMode struct {
-	approval    string          // "" if unset or not a plain string (granular)
-	approvalRaw json.RawMessage // as configured, for passing back
-	sandbox     string
-}
-
-type codexModeConfig struct {
-	ApprovalPolicy json.RawMessage `json:"approval_policy"`
-	SandboxMode    string          `json:"sandbox_mode"`
-}
-
-func (m *codexMode) apply(c codexModeConfig) {
-	if len(c.ApprovalPolicy) > 0 && string(c.ApprovalPolicy) != "null" {
-		m.approvalRaw = c.ApprovalPolicy
-		m.approval = ""
-		_ = json.Unmarshal(c.ApprovalPolicy, &m.approval)
-	}
-	if c.SandboxMode != "" {
-		m.sandbox = c.SandboxMode
-	}
-}
-
-// userMode reads the user's effective Codex settings as seen from the
-// working folder (config.toml in CODEX_HOME, the active profile, and trusted
-// project layers), the way Codex itself resolves them.
-func (s *codexSession) userMode(ctx context.Context) codexMode {
-	var resp struct {
-		Config struct {
-			codexModeConfig
-			Profile  string                     `json:"profile"`
-			Profiles map[string]codexModeConfig `json:"profiles"`
-		} `json:"config"`
-	}
-	var m codexMode
-	if err := s.conn.Call(ctx, "config/read", map[string]any{"cwd": s.cwd}, &resp); err != nil {
-		s.log.Warn("couldn't read the Codex configuration; LGTMe will ask before actions", "err", err)
-		return m
-	}
-	m.apply(resp.Config.codexModeConfig)
-	if p, ok := resp.Config.Profiles[resp.Config.Profile]; ok && resp.Config.Profile != "" {
-		m.apply(p)
-	}
-	return m
-}
-
 // checkLogin reports whether Codex has credentials (or needs none). If it
 // can't tell, it says yes and lets the turn report the problem.
 func (s *codexSession) checkLogin(ctx context.Context) bool {
@@ -208,46 +156,19 @@ func (s *codexSession) checkLogin(ctx context.Context) bool {
 	return !resp.RequiresOpenaiAuth || len(resp.Account) > 0 && string(resp.Account) != "null"
 }
 
-func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) error {
+func (s *codexSession) start(ctx context.Context, spec Spec) error {
 	client := map[string]any{"name": "lgtme", "title": "LGTMe", "version": buildinfo.Version}
-	var init struct {
-		UserAgent string `json:"userAgent"`
-	}
-	if err := s.conn.Call(ctx, "initialize", map[string]any{"clientInfo": client}, &init); err != nil {
+	if err := s.conn.Call(ctx, "initialize", map[string]any{"clientInfo": client}, nil); err != nil {
 		return s.startErr("initialize", err)
 	}
 	if err := s.conn.Notify("initialized", nil); err != nil {
 		return s.startErr("initialized", err)
 	}
-	user := s.userMode(ctx)
 	s.loggedIn = s.checkLogin(ctx)
 
-	// The user's own mode applies: if their Codex never asks or runs with
-	// full access, LGTMe doesn't add prompts. Otherwise (or with AlwaysAsk)
-	// pin "untrusted" (every command asks, so it goes to LGTMe's policy,
-	// then the user, unless one of the user's own Codex rules allows it) and
-	// a read-only sandbox, which can read the PR worktree but write nothing.
-	respect := !alwaysAsk && (user.approval == "never" || user.sandbox == "danger-full-access")
-	if !respect {
-		if err := checkCodexVersion(init.UserAgent); err != nil {
-			return err
-		}
-		if _, ok := codexVersion(init.UserAgent); !ok {
-			s.log.Warn("couldn't tell the Codex version; older versions than "+codexMinVersion+" run some commands without asking", "userAgent", init.UserAgent)
-		}
-	}
+	// No approval policy or sandbox: the user's own Codex settings for the
+	// folder apply.
 	params := map[string]any{"cwd": spec.Cwd}
-	if respect {
-		if user.approvalRaw != nil {
-			params["approvalPolicy"] = user.approvalRaw
-		}
-		if user.sandbox != "" {
-			params["sandbox"] = user.sandbox
-		}
-	} else {
-		params["approvalPolicy"] = "untrusted"
-		params["sandbox"] = "read-only"
-	}
 	if spec.Instructions != "" {
 		params["developerInstructions"] = spec.Instructions
 	}
@@ -285,68 +206,36 @@ func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) err
 	s.threadID = resp.Thread.ID
 	s.model = resp.Model
 	s.listModels(ctx)
-	s.mode = "default"
-	if respect {
-		var approval string
-		_ = json.Unmarshal(resp.ApprovalPolicy, &approval)
-		switch {
-		case resp.Sandbox.Type == "dangerFullAccess":
-			s.mode = "bypassPermissions"
-		case approval == "never":
-			s.mode = "dontAsk"
-		}
-	}
+	s.mode = codexModeName(resp.ApprovalPolicy, resp.Sandbox.Type)
 	s.log.Info("codex thread ready", "thread", s.threadID, "resumed", spec.ResumeID != "", "model", s.model,
 		"mode", s.mode, "approval", string(resp.ApprovalPolicy), "sandbox", resp.Sandbox.Type,
 		"instructions", resp.InstructionSources, "loggedIn", s.loggedIn)
 	return nil
 }
 
-// codexMinVersion is the oldest Codex LGTMe asks before actions with.
-// Before 0.149.0, the "untrusted" approval policy ran Codex's own list of
-// "known safe" commands (cat, ls, rg, git show…) without asking, and the
-// read-only sandbox lets them read any file on disk (~/.ssh, ~/.config/gh…).
-// Since then, every command asks unless the user's own rules allow it.
-const codexMinVersion = "0.149.0"
-
-var codexVersionRE = regexp.MustCompile(`^[^/\s]+/(\d+)\.(\d+)\.(\d+)`)
-
-// codexVersion reads the version from initialize's userAgent
-// ("<originator>/<version> (<os>…) …").
-func codexVersion(userAgent string) ([3]int, bool) {
-	m := codexVersionRE.FindStringSubmatch(userAgent)
-	if m == nil {
-		return [3]int{}, false
+// codexModeName shows the approval policy and sandbox a thread runs with,
+// in config.toml's spelling: "approval on-request, sandbox workspace-write".
+// A granular approval policy (an object) shows as "granular".
+func codexModeName(approval json.RawMessage, sandbox string) string {
+	var parts []string
+	var a string
+	switch {
+	case json.Unmarshal(approval, &a) == nil && a != "":
+		parts = append(parts, "approval "+a)
+	case len(approval) > 0 && approval[0] == '{':
+		parts = append(parts, "approval granular")
 	}
-	var v [3]int
-	for i := range v {
-		n, err := strconv.Atoi(m[i+1])
-		if err != nil {
-			return [3]int{}, false
-		}
-		v[i] = n
-	}
-	return v, true
-}
-
-// checkCodexVersion refuses a Codex older than codexMinVersion (one whose
-// version can't be read is let through).
-func checkCodexVersion(userAgent string) error {
-	v, ok := codexVersion(userAgent)
-	if !ok {
-		return nil
-	}
-	minV, _ := codexVersion("codex/" + codexMinVersion)
-	for i := range v {
-		if v[i] != minV[i] {
-			if v[i] < minV[i] {
-				return fmt.Errorf("this Codex CLI (%d.%d.%d) runs some commands without asking, and they can read any file on disk; "+
-					"update Codex to %s or later to review with it", v[0], v[1], v[2], codexMinVersion)
+	if sandbox != "" {
+		var b strings.Builder
+		for _, r := range sandbox {
+			if unicode.IsUpper(r) {
+				b.WriteByte('-')
 			}
-			return nil
+			b.WriteRune(unicode.ToLower(r))
 		}
+		parts = append(parts, "sandbox "+b.String())
 	}
-	return nil
+	return strings.Join(parts, ", ")
 }
 
 // listModels reads Codex's model picker list (model/list, every page). A
@@ -839,7 +728,7 @@ var (
 	codexDecline = map[string]any{"decision": "decline"}
 )
 
-// handle answers Codex's requests: approvals go to LGTMe (Spec.Approve);
+// handle answers Codex's requests: approvals go to the user (Spec.Approve);
 // anything else is declined.
 func (s *codexSession) handle(ctx context.Context, req codexapp.Request) (any, *codexapp.RPCError) {
 	switch req.Method {
@@ -880,8 +769,8 @@ func (s *codexSession) approvalContext(ctx context.Context, id json.RawMessage) 
 	}
 }
 
-// ask runs one action past LGTMe. Without an approval handler, everything
-// that needs approval is declined.
+// ask asks the user about one action. Without an approval handler,
+// everything that needs approval is declined.
 func (s *codexSession) ask(ctx context.Context, tool string, input map[string]any) bool {
 	if s.approve == nil {
 		s.log.Warn("no approval handler; declining", "tool", tool)
@@ -924,16 +813,18 @@ func (s *codexSession) approveCommand(ctx context.Context, req codexapp.Request)
 			url = p.Network.Protocol + "://" + url
 		}
 		tool, input = "WebFetch", map[string]any{"url": url}
-	case p.Command != nil && strings.TrimSpace(*p.Command) != "":
-		tool, input = "Bash", map[string]any{"command": s.policyCommand(*p.Command, p.Cwd)}
+	default:
+		cmd := ""
+		if p.Command != nil {
+			cmd = s.displayCommand(*p.Command, p.Cwd)
+		}
+		tool, input = "Bash", map[string]any{"command": cmd}
 		if p.Cwd != "" {
 			input["cwd"] = s.local(p.Cwd)
 		}
 		if p.Reason != "" {
 			input["description"] = p.Reason
 		}
-	default:
-		return codexDecline, nil
 	}
 	if s.ask(actx, tool, input) {
 		return codexAccept, nil
@@ -941,10 +832,10 @@ func (s *codexSession) approveCommand(ctx context.Context, req codexapp.Request)
 	return codexDecline, nil
 }
 
-// policyCommand turns a command as Codex runs it (`bash -lc '<script>'` in
-// some folder) into the script LGTMe's policy checks, which assumes it starts
-// in the agent's folder.
-func (s *codexSession) policyCommand(cmd, cwd string) string {
+// displayCommand turns a command as Codex runs it (`bash -lc '<script>'` in
+// some folder) into the script it runs, prefixed with `cd <folder> && ` when
+// that isn't the agent's folder.
+func (s *codexSession) displayCommand(cmd, cwd string) string {
 	script := shellScript(cmd)
 	if cwd == "" || filepath.Clean(cwd) == filepath.Clean(s.cwd) {
 		return script
@@ -955,7 +846,7 @@ func (s *codexSession) policyCommand(cmd, cwd string) string {
 	}
 	q, err := syntax.Quote(cwd, syntax.LangBash)
 	if err != nil {
-		return cmd // unquotable folder: the policy asks about the raw command
+		return cmd // unquotable folder: show the raw command
 	}
 	return "cd " + q + " && " + script
 }
@@ -1043,8 +934,9 @@ func codexRoots(dirs ...string) []codexRoot {
 }
 
 // local returns the absolute path p in LGTMe's spelling: Codex may report
-// paths with symlinks resolved (macOS's /var is /private/var), which LGTMe's
-// policy would otherwise see as outside the agent folder and the worktree.
+// paths with symlinks resolved (macOS's /var is /private/var), which the
+// card would otherwise show in full rather than inside the agent folder or
+// the worktree.
 func (s *codexSession) local(p string) string {
 	p = filepath.Clean(p)
 	for _, r := range s.roots {
@@ -1083,11 +975,7 @@ func resolvePath(p string) string {
 	}
 }
 
-type codexCheck struct {
-	tool  string
-	input map[string]any
-}
-
+// approveFileChange asks once for all the files a change touches.
 func (s *codexSession) approveFileChange(ctx context.Context, req codexapp.Request) (any, *codexapp.RPCError) {
 	var p struct {
 		ItemID    string `json:"itemId"`
@@ -1097,45 +985,44 @@ func (s *codexSession) approveFileChange(ctx context.Context, req codexapp.Reque
 		return nil, invalidParams(err)
 	}
 	s.mu.Lock()
-	changes, known := s.files[p.ItemID]
+	changes := s.files[p.ItemID]
 	s.mu.Unlock()
-	if !known && p.GrantRoot == "" {
-		s.log.Warn("codex asked to change files LGTMe hasn't seen; declining", "item", p.ItemID)
-		return codexDecline, nil
-	}
-	var checks []codexCheck
+	var paths []string
+	var edits []any
 	for _, c := range changes {
 		path := s.abs("", c.Path)
-		switch c.Kind.Type {
-		case "add":
-			checks = append(checks, codexCheck{"Write", map[string]any{"file_path": path, "content": c.Diff}})
-		case "delete":
-			checks = append(checks, codexCheck{"Edit", map[string]any{"file_path": path, "old_string": c.Diff, "new_string": ""}})
-		default:
-			checks = append(checks, codexCheck{"Edit", map[string]any{"file_path": path, "old_string": "", "new_string": c.Diff}})
-			if c.Kind.MovePath != "" {
-				checks = append(checks, codexCheck{"Write", map[string]any{"file_path": s.abs("", c.Kind.MovePath), "content": c.Diff}})
-			}
+		paths = append(paths, path)
+		edits = append(edits, map[string]any{"file_path": path, "new_string": c.Diff})
+		if c.Kind.MovePath != "" {
+			paths = append(paths, s.abs("", c.Kind.MovePath))
 		}
 	}
 	if p.GrantRoot != "" {
-		checks = append(checks, codexCheck{"Write", map[string]any{"file_path": s.abs("", p.GrantRoot), "content": ""}})
+		paths = append(paths, s.abs("", p.GrantRoot))
 	}
-	if len(checks) == 0 {
-		return codexDecline, nil
+	tool, input := "Edit", map[string]any{}
+	switch {
+	case len(paths) == 1 && len(changes) == 1 && changes[0].Kind.Type == "add":
+		tool, input = "Write", map[string]any{"file_path": paths[0], "content": changes[0].Diff}
+	case len(paths) == 1 && len(changes) == 1 && changes[0].Kind.Type == "delete":
+		input = map[string]any{"file_path": paths[0], "old_string": changes[0].Diff, "new_string": ""}
+	case len(paths) == 1 && len(changes) == 1:
+		input = map[string]any{"file_path": paths[0], "old_string": "", "new_string": changes[0].Diff}
+	case len(paths) == 1:
+		tool, input = "Write", map[string]any{"file_path": paths[0], "content": ""}
+	case len(paths) > 1:
+		input = map[string]any{"file_path": paths[0], "file_paths": paths, "edits": edits}
 	}
 	actx, done := s.approvalContext(ctx, req.ID)
 	defer done()
-	for _, c := range checks {
-		if !s.ask(actx, c.tool, c.input) {
-			return codexDecline, nil
-		}
+	if s.ask(actx, tool, input) {
+		return codexAccept, nil
 	}
-	return codexAccept, nil
+	return codexDecline, nil
 }
 
-// approvePermissions grants the subset of extra sandbox permissions LGTMe
-// (then the user) allows: reads as Read, writes as Write, network as WebFetch.
+// approvePermissions grants the extra sandbox permissions the user allows,
+// one card each: reads as Read, writes as Write, network as WebFetch.
 func (s *codexSession) approvePermissions(ctx context.Context, req codexapp.Request) (any, *codexapp.RPCError) {
 	type entry struct {
 		Access string `json:"access"`
@@ -1197,10 +1084,12 @@ func (s *codexSession) approvePermissions(ctx context.Context, req codexapp.Requ
 			switch {
 			case e.Access == "deny":
 				entries = append(entries, raw) // only restricts
-			case e.Path.Type == "path" && (e.Access == "read" || e.Access == "write") && allowPath(e.Access, e.Path.Path):
+			case e.Path.Type == "path" && (e.Access == "read" || e.Access == "write"):
+				if allowPath(e.Access, e.Path.Path) {
+					entries = append(entries, raw)
+				}
+			case s.ask(actx, "Permission", map[string]any{"entry": raw}):
 				entries = append(entries, raw)
-			default:
-				s.log.Info("not granting a codex permission LGTMe can't check", "entry", string(raw))
 			}
 		}
 		if len(read) > 0 {

@@ -130,11 +130,10 @@ type Spec struct {
 	Model        string   // the model to use; "" = the agent's own default
 	Bridge       []string // command + args that start LGTMe's MCP bridge for this session
 
-	// Approve asks LGTMe whether the agent may run a tool call (policy, remembered
-	// "Allow for this PR" actions, then the user). tool uses LGTMe's policy vocabulary
-	// (Bash, Read, Edit, Write, WebFetch, …); input follows Claude Code's shapes
-	// (Bash: {"command": …}, Edit/Write: {"file_path": …, …}). message explains a denial
-	// to the agent.
+	// Approve asks the user whether the agent may run a tool call its CLI asks
+	// about. tool uses Claude Code's names (Bash, Read, Edit, Write, WebFetch, …);
+	// input follows Claude Code's shapes (Bash: {"command": …}, Edit/Write:
+	// {"file_path": …, …}). message explains a denial to the agent.
 	Approve func(ctx context.Context, tool string, input map[string]any) (allow bool, message string)
 }
 
@@ -146,9 +145,9 @@ type Session interface {
 	Close() error
 }
 
-// ModeReporter is implemented by sessions that know their permission mode
-// ("default" asks before actions; others, e.g. "acceptEdits" or
-// "bypassPermissions", ask less or never).
+// ModeReporter is implemented by sessions that know their permission mode,
+// as the agent CLI reports it (Claude Code: "default", "acceptEdits"…;
+// Codex: its approval policy and sandbox; OpenCode: its agent).
 type ModeReporter interface {
 	PermissionMode() string
 }

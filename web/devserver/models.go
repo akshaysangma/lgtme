@@ -191,6 +191,37 @@ func (s *Server) chooseModel(w http.ResponseWriter, r *http.Request) (any, *apiE
 	return a, nil
 }
 
+// AgentOverview mirrors the home page's Agent card (internal/app.AgentOverview).
+type AgentOverview struct {
+	Name           string     `json:"name"`
+	PermissionMode string     `json:"permissionMode,omitempty"`
+	Model          ModelState `json:"model"`
+}
+
+func (s *Server) agentOverview(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return AgentOverview{Name: s.agent.Name, PermissionMode: s.agent.PermissionMode, Model: s.modelState("")}, nil
+}
+
+func (s *Server) setDefaultModel(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Model string `json:"model"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	if req.Model != "" && (len(req.Model) > 200 || !modelNameRE.MatchString(req.Model)) {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_model", msg: "\"" + req.Model + "\" isn't a model name"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := req.Model
+	s.modelReqs = append(s.modelReqs, ModelRequest{Model: &m, SetDefault: true})
+	s.defModel = req.Model
+	return AgentOverview{Name: s.agent.Name, PermissionMode: s.agent.PermissionMode, Model: s.modelState("")}, nil
+}
+
 // RefuseTerminal makes POST …/terminal answer 409 busy, as when a question
 // starts between the UI's last update and the copy.
 func (s *Server) RefuseTerminal(refuse bool) {

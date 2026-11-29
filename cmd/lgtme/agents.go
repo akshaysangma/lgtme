@@ -28,22 +28,22 @@ type agentCLI struct {
 	loginStatus []string
 	login       string
 	// harness builds the adapter; nil means LGTMe can't drive it yet.
-	harness func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness
+	harness func(bin string, log *slog.Logger) agent.Harness
 }
 
 var agentCLIs = []agentCLI{
 	{id: "claude", aliases: []string{"claude-code"}, name: "Claude Code", binEnv: "LGTME_AGENT_BIN", bin: "claude",
-		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
-			return &agent.Claude{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
+		harness: func(bin string, log *slog.Logger) agent.Harness {
+			return &agent.Claude{Binary: bin, Log: log}
 		}},
 	{id: "opencode", name: "OpenCode", binEnv: "LGTME_OPENCODE_BIN", bin: "opencode", fallback: ".opencode/bin/opencode",
-		harness: func(bin string, log *slog.Logger, _ bool) agent.Harness {
+		harness: func(bin string, log *slog.Logger) agent.Harness {
 			return &agent.OpenCode{Binary: bin, Log: log}
 		}},
 	{id: "codex", name: "Codex", binEnv: "LGTME_CODEX_BIN", bin: "codex",
 		loginStatus: []string{"login", "status"}, login: "codex login",
-		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
-			return &agent.Codex{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
+		harness: func(bin string, log *slog.Logger) agent.Harness {
+			return &agent.Codex{Binary: bin, Log: log}
 		}},
 }
 
@@ -105,7 +105,7 @@ func newHarness(log *slog.Logger) (agent.Harness, error) {
 	if bin == "" {
 		bin = a.path() // "" lets the adapter report it as not installed
 	}
-	return a.harness(bin, log, os.Getenv("LGTME_ALWAYS_ASK") == "1"), nil
+	return a.harness(bin, log), nil
 }
 
 // version runs `<bin> --version` briefly.

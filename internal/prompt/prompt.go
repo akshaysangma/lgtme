@@ -22,7 +22,7 @@ Your working directory is NOT the PR. Use these to look at the PR:
 - mcp__lgtme__pr_diff shows the PR's changes (optionally one file).
 - mcp__lgtme__pr_file reads a file as it is in the PR, with line numbers.
 - Read, Grep and Glob work on files under %[4]s.
-Read-only shell commands inside %[4]s (git show/diff/log/blame, grep, cat) are allowed. Use absolute paths or git -C %[4]s rather than cd, so every command shows where it runs. Anything that runs code (tests, builds) or writes files needs the user's approval: ask only when it would really change your answer.
+Use absolute paths or git -C %[4]s rather than cd, so every command shows where it runs. Run code (tests, builds) or write files only when it would really change your answer; the user may be asked to approve it.
 
 How to review:
 - Help the user understand the change: what it does, why, and how it fits the code around it. They read the code; you make that faster, not optional.

@@ -380,39 +380,24 @@ func TestDesignJumpRevealsHiddenFile(t *testing.T) {
 	h.noConsoleErrors()
 }
 
-// Hidden code that runs isn't skipped silently: a "runs code" permission card
-// names the hidden tests and generated code you haven't opened, and the submit
-// dialog names every hidden file you haven't opened.
+// Hidden files aren't skipped silently: the submit dialog names every hidden
+// file you haven't opened.
 func TestHiddenFilesYouHaventOpened(t *testing.T) {
 	const pbPath = "api/v1/retry.pb.go"
 	h := filtersHarness(t, "filters-unopened", func(h *harness) {
 		h.srv.SetFiles(append(h.srv.Files(), devserver.File{Path: pbPath, Status: "added", Additions: 1, Hunks: []devserver.Hunk{
 			{Header: "@@ -0,0 +1,1 @@", Lines: []devserver.Line{{K: "add", N: 1, T: "package v1"}}},
 		}}))
-		thread := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/retry.go", Side: "RIGHT", Line: 64}, "Does Do retry 5xx?", "Yes, up to MaxAttempts.")
-		h.srv.AddPermission(thread, "go test ./internal/fetch/ -run Retry")
 	})
-	h.waitJS("permission card", `document.querySelector('.perm [data-flag="runs-code"]')`)
-	h.waitJS("hidden-run note", `document.querySelector('.perm [data-note="hidden-run"]')`)
-	if s := h.text(`.perm [data-note="hidden-run"]`); !strings.Contains(s, "1 hidden test file and 1 hidden generated code file aren't opened yet and will run") {
-		t.Errorf("note %q", s)
-	}
-	h.eval(`document.querySelector('.perm').scrollIntoView({block: "center"}), ""`, new(string))
-	h.shot("card")
-	h.click(`.perm [data-act="show-hidden-run"]`)
-	h.waitJS("both shown", `document.querySelector('`+card(testFile)+`') && document.querySelector('`+card(pbPath)+`')`)
-	h.waitJS("note gone", `!document.querySelector('.perm [data-note="hidden-run"]')`)
-
-	// The submit dialog: the rest weren't opened.
 	h.click(`[data-act="open-submit"]`)
 	h.waitJS("submit dialog", `document.activeElement && document.activeElement.closest('#submit-dialog')`)
-	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "4 hidden files weren't opened (docs 2, config 1, generated 1)") {
+	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "6 hidden files weren't opened (tests 1, docs 2, config 1, generated 2)") {
 		t.Errorf("submit note %q", s)
 	}
 	h.shot("submit")
 	h.click(`#submit-dialog [data-act="show-unopened"]`)
 	h.waitJS("all shown", `document.querySelectorAll('.file-card').length === 10`)
-	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "4 files are now shown in the diff") {
+	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "6 files are now shown in the diff") {
 		t.Errorf("submit note after Show %q", s)
 	}
 	h.key(kb.Escape)

@@ -10,8 +10,10 @@
 //	[approve]         ask to run `go test ./...` (in the server's folder, or in
 //	[approve:DIR]     DIR) and report "decision: <answer>"
 //	[network]         ask for network access to example.com
-//	[edit:FILE]       propose a change to FILE and ask to apply it
-//	[permissions:DIR] ask for network, read DIR and write /etc; report the grant
+//	[edit:FILES]      propose a change to each of FILES (comma-separated) and
+//	                  ask to apply them
+//	[permissions:DIR] ask for network, read DIR, write /etc and a special
+//	                  entry; report the grant
 //	[mcp]             LGTMe tool calls: propose_comment (ok), pr_file (failed)
 //	[hang]            stream, then wait for turn/interrupt
 //	[stuck]           stream, then ignore everything
@@ -33,9 +35,9 @@
 //	FAKE_CODEX_LOG        file that receives every line the client sends
 //	FAKE_CODEX_ARGS       file that receives the command-line arguments
 //	FAKE_CODEX_LOGGED_OUT account/read reports no login
-//	FAKE_CODEX_APPROVAL   approval_policy in config/read
-//	FAKE_CODEX_SANDBOX    sandbox_mode in config/read
-//	FAKE_CODEX_USER_AGENT initialize's userAgent (default "lgtme/0.172.0 (fake)")
+//	FAKE_CODEX_APPROVAL   the user's approval_policy (default on-request), used
+//	                      when thread/start names none
+//	FAKE_CODEX_SANDBOX    the user's sandbox_mode (default read-only), likewise
 //
 // Unknown thread "missing" can't be resumed.
 package codextest
@@ -148,20 +150,7 @@ func (f *fakeCodex) request(id json.RawMessage, method string, raw json.RawMessa
 	str := func(k string) string { s, _ := p[k].(string); return s }
 	switch method {
 	case "initialize":
-		ua := os.Getenv("FAKE_CODEX_USER_AGENT")
-		if ua == "" {
-			ua = "lgtme/0.172.0 (fake)"
-		}
-		f.reply(id, map[string]any{"userAgent": ua, "codexHome": "/tmp", "platformFamily": "unix", "platformOs": "linux"})
-	case "config/read":
-		cfg := map[string]any{"approval_policy": nil, "sandbox_mode": nil, "profiles": map[string]any{}}
-		if v := os.Getenv("FAKE_CODEX_APPROVAL"); v != "" {
-			cfg["approval_policy"] = v
-		}
-		if v := os.Getenv("FAKE_CODEX_SANDBOX"); v != "" {
-			cfg["sandbox_mode"] = v
-		}
-		f.reply(id, map[string]any{"config": cfg})
+		f.reply(id, map[string]any{"userAgent": "lgtme/0.172.0 (fake)", "codexHome": "/tmp", "platformFamily": "unix", "platformOs": "linux"})
 	case "account/read":
 		if os.Getenv("FAKE_CODEX_LOGGED_OUT") != "" {
 			f.reply(id, map[string]any{"account": nil, "requiresOpenaiAuth": true})
@@ -183,9 +172,16 @@ func (f *fakeCodex) request(id json.RawMessage, method string, raw json.RawMessa
 		}
 		approval := p["approvalPolicy"]
 		if approval == nil {
+			approval = os.Getenv("FAKE_CODEX_APPROVAL")
+		}
+		if approval == "" {
 			approval = "on-request"
 		}
-		sandbox := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess"}[str("sandbox")]
+		mode := str("sandbox")
+		if mode == "" {
+			mode = os.Getenv("FAKE_CODEX_SANDBOX")
+		}
+		sandbox := map[string]string{"read-only": "readOnly", "workspace-write": "workspaceWrite", "danger-full-access": "dangerFullAccess"}[mode]
 		if sandbox == "" {
 			sandbox = "readOnly"
 		}
@@ -339,9 +335,11 @@ func (f *fakeCodex) scenario(turn, prompt, history string, interrupt chan struct
 		f.delta(turn, "m1", "decision: "+d.Decision)
 		f.done(turn, "completed", nil)
 	case "edit":
-		f.item("item/started", turn, map[string]any{"type": "fileChange", "id": "f1", "status": "inProgress", "changes": []any{
-			map[string]any{"path": arg, "kind": map[string]any{"type": "update", "move_path": nil}, "diff": "@@ -1 +1 @@\n-a\n+b\n"},
-		}})
+		var changes []any
+		for _, path := range strings.Split(arg, ",") {
+			changes = append(changes, map[string]any{"path": path, "kind": map[string]any{"type": "update", "move_path": nil}, "diff": "@@ -1 +1 @@\n-a\n+b\n"})
+		}
+		f.item("item/started", turn, map[string]any{"type": "fileChange", "id": "f1", "status": "inProgress", "changes": changes})
 		res := f.ask("item/fileChange/requestApproval", map[string]any{"threadId": f.thread, "turnId": turn, "itemId": "f1", "startedAtMs": 1})
 		var d struct{ Decision string }
 		_ = json.Unmarshal(res, &d)
@@ -350,8 +348,10 @@ func (f *fakeCodex) scenario(turn, prompt, history string, interrupt chan struct
 		f.done(turn, "completed", nil)
 	case "permissions":
 		res := f.ask("item/permissions/requestApproval", map[string]any{"threadId": f.thread, "turnId": turn, "itemId": "p1", "startedAtMs": 1, "cwd": "/", "permissions": map[string]any{
-			"network":    map[string]any{"enabled": true},
-			"fileSystem": map[string]any{"read": []string{arg}, "write": []string{"/etc"}},
+			"network": map[string]any{"enabled": true},
+			"fileSystem": map[string]any{"read": []string{arg}, "write": []string{"/etc"}, "entries": []any{
+				map[string]any{"access": "read", "path": map[string]any{"type": "special", "value": ":minimal"}},
+			}},
 		}})
 		f.delta(turn, "m1", string(res))
 		f.done(turn, "completed", nil)

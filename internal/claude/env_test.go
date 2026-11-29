@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -15,86 +14,20 @@ func TestAgentEnv(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
 		"HOME=/home/me",
-		"GH_TOKEN=secret",
-		"GITHUB_TOKEN=secret",
+		"GH_TOKEN=gh",
+		"GITHUB_TOKEN=gh",
+		"SSH_AUTH_SOCK=/tmp/agent.sock",
+		"AWS_PROFILE=dev",
+		"NPM_TOKEN=npm",
 		"LGTME_GITHUB_TOKEN=secret",
 		"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1",
-		"ANTHROPIC_API_KEY=keep-for-api-key-users",
+		"ANTHROPIC_API_KEY=key",
 	}
 	got := AgentEnv(in)
-	want := append([]string{"PATH=/usr/bin", "HOME=/home/me", "ANTHROPIC_API_KEY=keep-for-api-key-users"}, gitHardening...)
+	want := append([]string{"PATH=/usr/bin", "HOME=/home/me", "GH_TOKEN=gh", "GITHUB_TOKEN=gh", "SSH_AUTH_SOCK=/tmp/agent.sock",
+		"AWS_PROFILE=dev", "NPM_TOKEN=npm", "ANTHROPIC_API_KEY=key"}, gitHardening...)
 	if !slices.Equal(got, want) {
 		t.Fatalf("AgentEnv = %v, want %v", got, want)
-	}
-}
-
-func TestAgentEnvStripsCredentials(t *testing.T) {
-	in := []string{
-		"PATH=/usr/bin",
-		"NPM_TOKEN=x",
-		"HOMEBREW_GITHUB_API_TOKEN=x",
-		"GITLAB_TOKEN=x",
-		"SSH_AUTH_SOCK=/tmp/agent.sock",
-		"OPENAI_API_KEY=x",
-		"OPENAI_APIKEY=x",
-		"DB_PASSWORD=x",
-		"MYSQL_PASSWD=x",
-		"CLIENT_SECRET=x",
-		"GOOGLE_APPLICATION_CREDENTIALS=/k.json",
-		"BASIC_AUTH=x",
-		"npm_config__auth=x",
-		"AWS_ACCESS_KEY_ID=x",
-		"AWS_SECRET_ACCESS_KEY=x",
-		"AWS_PROFILE=x",
-		"GOOGLE_CLOUD_PROJECT=x",
-		"CLOUDSDK_CONFIG=x",
-		"CLAUDE_CODE_OAUTH_TOKEN=keep",
-		"ANTHROPIC_AUTH_TOKEN=keep",
-		"EDITOR=vi",
-	}
-	got := AgentEnv(in)
-	want := append([]string{"PATH=/usr/bin", "CLAUDE_CODE_OAUTH_TOKEN=keep", "ANTHROPIC_AUTH_TOKEN=keep", "EDITOR=vi"}, gitHardening...)
-	if !slices.Equal(got, want) {
-		t.Fatalf("AgentEnv = %v, want %v", got, want)
-	}
-}
-
-func TestAgentEnvCloudProviders(t *testing.T) {
-	aws := []string{"AWS_ACCESS_KEY_ID=x", "AWS_SECRET_ACCESS_KEY=x", "AWS_BEARER_TOKEN_BEDROCK=x", "AWS_REGION=us-east-1"}
-	gcp := []string{"GOOGLE_APPLICATION_CREDENTIALS=/k.json", "CLOUDSDK_CORE_PROJECT=p"}
-	base := slices.Concat(aws, gcp, []string{"NPM_TOKEN=x"})
-	has := func(env []string, kvs []string) bool {
-		for _, kv := range kvs {
-			if !slices.Contains(env, kv) {
-				return false
-			}
-		}
-		return true
-	}
-	for name, tc := range map[string]struct {
-		flag     string
-		aws, gcp bool
-	}{
-		"none":         {"", false, false},
-		"bedrock":      {"CLAUDE_CODE_USE_BEDROCK=1", true, false},
-		"vertex":       {"CLAUDE_CODE_USE_VERTEX=true", false, true},
-		"bedrock off":  {"CLAUDE_CODE_USE_BEDROCK=0", false, false},
-		"vertex empty": {"CLAUDE_CODE_USE_VERTEX=", false, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got := AgentEnv(append(slices.Clone(base), tc.flag))
-			if has(got, aws) != tc.aws {
-				t.Errorf("AWS variables kept: %v, want %v (%v)", !tc.aws, tc.aws, got)
-			}
-			if has(got, gcp) != tc.gcp {
-				t.Errorf("Google variables kept: %v, want %v (%v)", !tc.gcp, tc.gcp, got)
-			}
-			for _, kv := range got {
-				if strings.HasPrefix(kv, "NPM_TOKEN") {
-					t.Errorf("NPM_TOKEN kept")
-				}
-			}
-		})
 	}
 }
 

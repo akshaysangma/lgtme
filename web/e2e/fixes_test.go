@@ -2,7 +2,7 @@
 
 // Regression tests for the web review fixes: layout, reconnects, focus,
 // selection, drafts and the contract additions (new commits, permission
-// details, "Allow for this PR", foreign pending comments).
+// details, foreign pending comments).
 package e2e
 
 import (
@@ -326,14 +326,14 @@ func TestNewCommits(t *testing.T) {
 	h.noConsoleErrors()
 }
 
-// Contract: permission details, "Runs code", "Allow for this PR" and cancelled requests.
+// Contract: permission details, Allow once and Deny only, and cancelled requests.
 func TestPermissionCard(t *testing.T) {
 	for _, theme := range []string{"dark", "light"} {
 		h := quick(t, "permission-"+theme, devserver.Options{}, theme, "acme/payments/482")
 		h.ask(0, 48, 52)
-		h.waitJS("permission", `document.querySelector('.perm button[data-act="always"]')`)
-		if h.count(`.perm [data-flag="runs-code"]`) != 1 {
-			t.Error(`no "Runs code from this PR" label`)
+		h.waitJS("permission", `document.querySelector('.perm button[data-act="allow"]')`)
+		if h.count(`.perm button`) != 2 || h.count(`.perm button[data-act="deny"]`) != 1 {
+			t.Error("the card should offer only Allow once and Deny")
 		}
 		if h.str(`document.querySelector('.perm-detail').open ? "open" : "closed"`) != "closed" {
 			t.Error("the full command should start folded")
@@ -349,8 +349,8 @@ func TestPermissionCard(t *testing.T) {
 		}
 		h.run(chromedp.ScrollIntoView(`.perm`, chromedp.ByQuery))
 		h.shot("permission")
-		h.click(`.perm button[data-act="always"]`)
-		h.waitJS("allowed for the PR", `document.querySelector('.perm.done') && document.querySelector('.perm.done').textContent.includes('allowed for this PR')`)
+		h.click(`.perm button[data-act="allow"]`)
+		h.waitJS("allowed once", `document.querySelector('.perm.done') && document.querySelector('.perm.done').textContent.includes('allowed once')`)
 		h.waitJS("answer", `document.querySelector('.ai-thread:not(.pr-level) .msg-a.st-done')`)
 		h.waitJS("tool steps folded", `document.querySelector('.ai-thread:not(.pr-level) .tools .more')`)
 		h.click(`.ai-thread:not(.pr-level) .tools .more`)
@@ -372,46 +372,19 @@ func TestPermissionCard(t *testing.T) {
 	}
 }
 
-// A call whose input LGTMe can't see: the card says so and offers only
-// Allow once and Deny.
-func TestUnseenPermissionCard(t *testing.T) {
-	for _, theme := range []string{"dark", "light"} {
-		h := quick(t, "permission-unseen-"+theme, devserver.Options{}, theme, "")
-		th := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/fetch.go", Side: "RIGHT", Line: 20}, "Post a summary?", "Asking first.")
-		h.open("acme/payments/482")
-		h.srv.AddUnseenPermission(th, "github_add_issue_comment")
-		h.click(`[data-thread="` + th + `"] .mini-open`)
-		h.waitJS("permission", `document.querySelector('.perm [data-flag="unseen"]')`)
-		if s := h.text(`.perm [data-flag="unseen"]`); !strings.Contains(s, "can't see what this call will send") {
-			t.Errorf("unseen warning %q", s)
-		}
-		if h.count(`.perm button[data-act="always"]`) != 0 {
-			t.Error(`"Allow for this PR" offered for a call LGTMe can't see`)
-		}
-		if h.count(`.perm button[data-act="allow"]`) != 1 || h.count(`.perm button[data-act="deny"]`) != 1 {
-			t.Error("Allow once and Deny should be offered")
-		}
-		h.run(chromedp.ScrollIntoView(`.perm`, chromedp.ByQuery))
-		h.shot("unseen")
-		h.click(`.perm button[data-act="allow"]`)
-		h.waitJS("allowed once", `document.querySelector('.perm.done') && document.querySelector('.perm.done').textContent.includes('allowed once')`)
-		h.noConsoleErrors()
-	}
-}
-
 // An answered permission card shows only its outcome: its buttons leave the
 // DOM at once, even while the server is slow to confirm the answer.
 func TestPermissionAnswerDropsButtons(t *testing.T) {
 	h := quick(t, "permission-answered", devserver.Options{DecideDelay: 1500 * time.Millisecond}, "dark", "acme/payments/482")
 	h.ask(0, 48, 52)
-	h.waitJS("permission", `document.querySelector('.perm button[data-act="always"]')`)
-	h.click(`.perm button[data-act="always"]`)
+	h.waitJS("permission", `document.querySelector('.perm button[data-act="allow"]')`)
+	h.click(`.perm button[data-act="allow"]`)
 	var left int
 	h.eval(`document.querySelectorAll('.perm button').length`, &left)
 	if left != 0 {
 		t.Fatalf("%d buttons left on the answered card right after the click", left)
 	}
-	if s := h.text(".perm.done"); !strings.Contains(s, "allowed for this PR") {
+	if s := h.text(".perm.done"); !strings.Contains(s, "allowed once") {
 		t.Errorf("outcome %q", s)
 	}
 	h.waitJS("answer", `document.querySelector('.ai-thread:not(.pr-level) .msg-a.st-done')`)

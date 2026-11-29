@@ -15,9 +15,11 @@ import (
 // Where the model picker's choices live: LGTMe's default model per agent
 // (settings "model.default.<harness>"), the models an agent last listed
 // ("models.<harness>", so the menu has them before the first question after
-// a restart), and each PR's own choice (pr_models).
+// a restart), and each PR's own choice (pr_models). "mode.<harness>" is the
+// permission mode the agent last reported, for the home page.
 func defaultModelKey(harness string) string { return "model.default." + harness }
 func catalogKey(harness string) string      { return "models." + harness }
+func modeKey(harness string) string         { return "mode." + harness }
 
 // ModelState is what the model picker shows for a PR.
 type ModelState struct {
@@ -77,8 +79,9 @@ func (a *App) loadModelSettings(ctx context.Context) error {
 	if b, err := a.cfg.Store.Setting(ctx, catalogKey(id)); err == nil {
 		_ = json.Unmarshal([]byte(b), &cat)
 	}
+	mode, _ := a.cfg.Store.Setting(ctx, modeKey(id))
 	a.modelMu.Lock()
-	a.defModel, a.catalog = def, cat
+	a.defModel, a.catalog, a.mode = def, cat, mode
 	a.modelMu.Unlock()
 	return nil
 }
@@ -171,13 +174,19 @@ func (a *App) wantedModel(ps *prState) string {
 
 // modelStateLocked builds the picker's state; ps.mu is held.
 func (a *App) modelStateLocked(ps *prState) *ModelState {
+	return a.modelState(ps.prModel, ps.sess, ps.modelErr)
+}
+
+// modelState builds the picker's state for a PR's choice (nil: none) and
+// open session (nil: none).
+func (a *App) modelState(prModel *string, sess agent.Session, modelErr string) *ModelState {
 	a.modelMu.Lock()
 	def := a.defModel
 	a.modelMu.Unlock()
-	ms, live := a.models(ps.sess)
-	model, source := a.chosen(ps.prModel, def)
+	ms, live := a.models(sess)
+	model, source := a.chosen(prModel, def)
 	st := &ModelState{Model: model, Source: source, Default: def, Env: a.cfg.Model, AgentDefault: ms.Default,
-		Available: ms.Available, Custom: ms.Custom, Switch: ms.Switch, ResumeKeepsModel: ms.ResumeKeepsModel, Error: ps.modelErr}
+		Available: ms.Available, Custom: ms.Custom, Switch: ms.Switch, ResumeKeepsModel: ms.ResumeKeepsModel, Error: modelErr}
 	if live {
 		st.Active = ms.Current
 	}
@@ -222,6 +231,75 @@ func (a *App) noteModels(sess agent.Session) {
 	}
 }
 
+// noteMode keeps the permission mode the agent reported, for the home page.
+func (a *App) noteMode(sess agent.Session) {
+	mr, ok := sess.(agent.ModeReporter)
+	if !ok {
+		return
+	}
+	m := mr.PermissionMode()
+	a.modelMu.Lock()
+	changed := m != "" && m != a.mode
+	if changed {
+		a.mode = m
+	}
+	a.modelMu.Unlock()
+	if changed {
+		if err := a.cfg.Store.PutSetting(context.Background(), modeKey(a.cfg.Harness.ID()), m); err != nil {
+			a.log.Warn("save permission mode", "err", err)
+		}
+	}
+}
+
+// AgentOverview is the home page's Agent card.
+type AgentOverview struct {
+	Name string `json:"name"`
+	// PermissionMode is the mode the agent reported last ("" before its first
+	// session).
+	PermissionMode string `json:"permissionMode,omitempty"`
+	// Model is the picker's state with no PR: Model is what PRs that don't
+	// choose one use.
+	Model *ModelState `json:"model"`
+}
+
+// Agent describes the agent for the home page.
+func (a *App) Agent() AgentOverview {
+	a.modelMu.Lock()
+	mode := a.mode
+	a.modelMu.Unlock()
+	return AgentOverview{Name: a.cfg.Harness.Name(), PermissionMode: mode, Model: a.modelState(nil, nil, "")}
+}
+
+// SetDefaultModel saves LGTMe's default model for the agent ("" = the
+// agent's own default), as the PR page's "Use as default" does.
+func (a *App) SetDefaultModel(ctx context.Context, model string) (AgentOverview, error) {
+	if err := checkModel(model); err != nil {
+		return AgentOverview{}, err
+	}
+	if err := a.saveDefaultModel(ctx, model); err != nil {
+		return AgentOverview{}, err
+	}
+	a.publishAgentStates()
+	return a.Agent(), nil
+}
+
+func (a *App) saveDefaultModel(ctx context.Context, model string) error {
+	key := defaultModelKey(a.cfg.Harness.ID())
+	var err error
+	if model == "" {
+		err = a.cfg.Store.DeleteSetting(ctx, key)
+	} else {
+		err = a.cfg.Store.PutSetting(ctx, key, model)
+	}
+	if err != nil {
+		return err
+	}
+	a.modelMu.Lock()
+	a.defModel = model
+	a.modelMu.Unlock()
+	return nil
+}
+
 func (a *App) setModelErr(ps *prState, msg string) {
 	ps.mu.Lock()
 	ps.modelErr = msg
@@ -252,17 +330,9 @@ func (a *App) ChooseModel(ctx context.Context, ref github.PRRef, model *string, 
 	id := a.cfg.Harness.ID()
 	st := a.cfg.Store
 	if setDefault {
-		if *model == "" {
-			err = st.DeleteSetting(ctx, defaultModelKey(id))
-		} else {
-			err = st.PutSetting(ctx, defaultModelKey(id), *model)
-		}
-		if err != nil {
+		if err := a.saveDefaultModel(ctx, *model); err != nil {
 			return AgentInfo{}, err
 		}
-		a.modelMu.Lock()
-		a.defModel = *model
-		a.modelMu.Unlock()
 		if a.cfg.Model == "" {
 			model = nil
 		}

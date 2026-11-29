@@ -73,8 +73,9 @@ func TestLiveClaudeMCPServers(t *testing.T) {
 	sc.Buffer(make([]byte, 1<<20), 4<<20)
 	for sc.Scan() {
 		var ev struct {
-			Type, Subtype string
-			MCPServers    []struct{ Name, Source string } `json:"mcp_servers"`
+			Type, Subtype  string
+			MCPServers     []struct{ Name, Source string } `json:"mcp_servers"`
+			PermissionMode string                          `json:"permissionMode"`
 		}
 		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "system" || ev.Subtype != "init" {
 			continue
@@ -91,6 +92,11 @@ func TestLiveClaudeMCPServers(t *testing.T) {
 			if strings.Contains(n, "from-pr") {
 				t.Errorf("the PR's MCP server loaded: %+v", ev.MCPServers)
 			}
+		}
+		// No --permission-mode and no defaultMode: Claude Code's own default,
+		// as the session reports it.
+		if m := s.(ModeReporter).PermissionMode(); ev.PermissionMode != "default" || m != ev.PermissionMode {
+			t.Errorf("init permissionMode %q, session reports %q", ev.PermissionMode, m)
 		}
 		return
 	}

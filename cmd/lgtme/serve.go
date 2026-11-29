@@ -405,6 +405,7 @@ func runBridge(ctx context.Context, args []string) int {
 	socket := fl.String("socket", "", "LGTMe bridge socket")
 	tokenFile := fl.String("token-file", "", "file containing the bridge token")
 	session := fl.String("session", "", "PR session key")
+	approve := fl.Bool("approve", false, "serve the approve tool (Claude Code's permission prompt tool)")
 	if err := fl.Parse(args); err != nil {
 		return 2
 	}
@@ -412,7 +413,7 @@ func runBridge(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "mcp-bridge is started by the agent; it needs --socket, --token-file and --session")
 		return 2
 	}
-	if err := bridge.RunMCP(ctx, *socket, *tokenFile, *session); err != nil && !errors.Is(err, context.Canceled) {
+	if err := bridge.RunMCP(ctx, *socket, *tokenFile, *session, *approve); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, "lgtme mcp-bridge:", err)
 		return 1
 	}

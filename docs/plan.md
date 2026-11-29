@@ -28,13 +28,14 @@ in place, and post only what you agree with. Consequences for every decision:
 - Reading comes first: the UI optimises for understanding a diff quickly, not
   for generating the most findings.
 
-**Permissions (user decisions, Nov 27).** The agent's permission mode is the
-user's own: if their Claude Code default mode doesn't ask (acceptEdits,
-bypassPermissions, auto…), LGTMe doesn't add prompts, and the UI says which
-mode is active. Otherwise LGTMe pins `default`: read-only inspection of the PR
-is allowed silently, anything else asks inline, with "Allow once", "Allow for
-this PR" (remembered for that exact action) and "Deny". `LGTME_ALWAYS_ASK=1`
-forces asking regardless of the user's mode.
+**Permissions (user decision, Nov 30; replaces Nov 27's).** An LGTMe session
+behaves like a new local CLI session: the agent's own permission mode, rules and
+config decide what runs, and agent processes see the user's full environment.
+LGTMe adds no rules, decisions or environment stripping of its own (the PR
+worktree still never is the working folder). Whatever the agent asks about
+shows inline with "Allow once" and "Deny"; the UI shows the mode the agent
+reports. The earlier policy, "Allow for this PR", the credential stripping and
+`LGTME_ALWAYS_ASK=1` are gone; the notes below that describe them are history.
 
 ## Release plan (Nov 29, user decision)
 

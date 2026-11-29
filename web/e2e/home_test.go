@@ -168,3 +168,52 @@ func TestHomeOffline(t *testing.T) {
 	h.waitJS("home", `location.hash === '#/' && document.querySelector('#paste')`)
 	h.noConsoleErrors()
 }
+
+// The Agent card: the agent, its permission mode as the agent reported it
+// (read-only), and the default model, which PRs that don't choose one use.
+func TestHomeAgentCard(t *testing.T) {
+	h := newHarness(t, "home-agent")
+	h.theme("dark")
+	h.srv.SetPermissionMode("acceptEdits")
+	h.run(chromedp.Navigate(h.base + "/#k=" + h.srv.NewKey()))
+	h.waitJS("agent card", `document.querySelector('#agent .agent-card select#default-model')`)
+	if s := h.text(`#agent [data-field="agent"]`); s != "Claude Code" {
+		t.Errorf("agent %q", s)
+	}
+	if s := h.text(`#agent [data-field="mode"]`); !strings.Contains(s, "acceptEdits (accepts edits)") || !strings.Contains(s, "from your Claude Code settings") {
+		t.Errorf("mode %q", s)
+	}
+	if n := h.count(`#agent [data-field="mode"] select, #agent [data-field="mode"] input, #agent [data-field="mode"] button`); n != 0 {
+		t.Errorf("the mode has %d controls; it's read-only", n)
+	}
+	var opts string
+	h.eval(`[...document.querySelectorAll('#default-model option')].map(o => o.value || "(agent)").join(",") + " = " + (document.getElementById('default-model').value || "(agent)")`, &opts)
+	if opts != "(agent),sonnet,opus,haiku = (agent)" {
+		t.Errorf("options %s", opts)
+	}
+	h.shot("agent-card")
+
+	h.eval(`(() => { const s = document.getElementById('default-model'); s.value = 'opus'; s.dispatchEvent(new Event('change', {bubbles: true})); return ""; })()`, new(string))
+	h.waitJS("saved", `document.querySelector('#agent [data-note="default-model"]')?.textContent.includes('Saved as your default model.')`)
+	if reqs := h.srv.ModelRequests(); len(reqs) != 1 || reqs[0].Model == nil || *reqs[0].Model != "opus" || !reqs[0].SetDefault {
+		t.Fatalf("model requests %+v", reqs)
+	}
+	h.run(chromedp.SendKeys(`#agent input[aria-label="Other model"]`, "claude-opus-5-5", chromedp.ByQuery))
+	h.click(`#agent [data-act="default-model-other"]`)
+	h.waitJS("custom default listed", `document.getElementById('default-model').value === 'claude-opus-5-5'`)
+
+	// A PR that doesn't choose a model follows the default.
+	h.open("acme/payments/482")
+	if s := h.text("#model-chip .mc-v"); s != "claude-opus-5-5" {
+		t.Errorf("PR model chip %q", s)
+	}
+	// The PR page shows the same mode, with no way to change it.
+	if s := h.text("#agent-mode"); s != "accepts edits" {
+		t.Errorf("mode chip %q", s)
+	}
+	h.openAgentMenu()
+	if s := h.field("mode"); s != "acceptEdits (accepts edits)" || h.count(`#agent-menu [data-field="mode"] button, #agent-menu [data-field="mode"] select`) != 0 {
+		t.Errorf("agent details mode %q", s)
+	}
+	h.noConsoleErrors()
+}

@@ -67,9 +67,9 @@ puts the problem better than I can.)
 - **Keeps you in charge:** comments are drafts until you submit one review,
   under your name. Small fixes come as suggested changes the author applies in
   one click. "Ask fresh" gets a second opinion from a new session.
-- **Asks before it acts:** reading the PR is silent; running anything (tests, a
-  build, a web fetch) asks first and shows the full command. What you allow
-  runs as you, so it can reach your credentials.
+- **Runs like your own terminal session:** your agent's own permission mode
+  and rules decide what runs; whenever it would ask you, LGTMe shows the
+  request with the full command, to allow once or deny.
 - **Shows the shape first:** "Explain the design" lists the new and changed
   types, signatures and the call flow, each linked to its lines.
 - **Helps you read:** code colours, split view, rendered Markdown, keyboard
@@ -105,6 +105,8 @@ hidden files) are in the [demo gallery](docs/demo/README.md).
 The home page lists the PRs waiting for your review, your own, and the ones you
 opened in LGTMe before; paste any PR link (or `owner/repo#123`) to open it. Press
 `/` to paste, `j`/`k` to move, Enter to open. The logo on a PR page brings you back.
+Its Agent card shows the agent, the permission mode it reported, and the default
+model, which you can change there.
 
 Run `lgtme open` from inside your clone of the repo and the agent works there,
 with your repo's `CLAUDE.md` and skills (as long as they match the default
@@ -121,9 +123,9 @@ branch). From anywhere else, it gets a clean folder of its own.
 
 Claude Code is the default agent; `LGTME_AGENT=opencode lgtme serve` (or
 `codex`) picks another. The model chip in the PR header (or `m`)
-switches the model and keeps the conversation. How each agent is set up, what
-asks for permission, and the environment variables:
-[docs/agents.md](docs/agents.md).
+switches the model and keeps the conversation. How each agent is set up and the
+environment variables: [docs/agents.md](docs/agents.md); what your agent's own
+permission settings mean for other people's PRs: [SECURITY.md](SECURITY.md).
 
 LGTMe keeps its data (checkouts, drafts, conversations) in `~/.lgtme`, or in
 `$LGTME_HOME` if you set it. Each machine keeps its own; nothing is synced anywhere.

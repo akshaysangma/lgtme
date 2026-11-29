@@ -63,7 +63,6 @@ type Options struct {
 	PermissionPrompts string
 
 	AppendSystemPrompt string
-	PermissionMode     string // "" lets Claude Code decide
 	AllowedTools       []string
 	Model              string
 	ExtraArgs          []string
@@ -93,9 +92,6 @@ func (o Options) args() []string {
 	}
 	if o.AppendSystemPrompt != "" {
 		a = append(a, "--append-system-prompt", o.AppendSystemPrompt)
-	}
-	if o.PermissionMode != "" {
-		a = append(a, "--permission-mode", o.PermissionMode)
 	}
 	if len(o.AllowedTools) > 0 {
 		a = append(a, "--allowedTools", strings.Join(o.AllowedTools, ","))

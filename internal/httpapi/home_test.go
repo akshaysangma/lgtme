@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/akshaysangma/lgtme/internal/agent"
 	"github.com/akshaysangma/lgtme/internal/app"
 	"github.com/akshaysangma/lgtme/internal/github"
 	"github.com/akshaysangma/lgtme/internal/store"
@@ -90,5 +91,43 @@ func TestHomeLists(t *testing.T) {
 	w = do(h, s, http.MethodGet, "/api/home/recent", "", tok)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
 		t.Errorf("recent: %d %s", w.Code, w.Body)
+	}
+}
+
+// The home page's Agent card reads the agent and saves its default model;
+// a permission answer is allow or deny, nothing else.
+func TestAgentAndPermissionEndpoints(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "lgtme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":{"viewer":{"login":"me"}}}`)
+	}))
+	defer gh.Close()
+	a, err := app.New(context.Background(), app.Config{Store: st, GitHub: github.NewWithBaseURL("tok", gh.URL), Harness: &agent.Claude{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	s, h := newServer(t)
+	s.App = a
+	tok := session(t, s, h)
+
+	var out struct {
+		Name  string
+		Model struct{ Model, Source string }
+	}
+	w := do(h, s, http.MethodGet, "/api/agent", "", tok)
+	if err := json.NewDecoder(w.Body).Decode(&out); err != nil || w.Code != http.StatusOK || out.Name != "Claude Code" || out.Model.Source != "agent" {
+		t.Fatalf("agent: %d %+v %v", w.Code, out, err)
+	}
+	w = do(h, s, http.MethodPut, "/api/agent/model", `{"model":"opus"}`, tok)
+	if err := json.NewDecoder(w.Body).Decode(&out); err != nil || w.Code != http.StatusOK || out.Model.Model != "opus" || out.Model.Source != "default" {
+		t.Fatalf("set default: %d %+v %v", w.Code, out, err)
+	}
+	if w := do(h, s, http.MethodPost, "/api/permissions/perm-1", `{"decision":"always"}`, tok); w.Code != http.StatusBadRequest {
+		t.Fatalf("always: %d %s", w.Code, w.Body)
 	}
 }
