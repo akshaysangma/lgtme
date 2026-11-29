@@ -55,8 +55,8 @@ more screenshots in [`docs/demo/`](docs/demo/).
 
 - **Asks your own agent, on your machine.** LGTMe drives the coding agent you
   already pay for and are logged in to: Claude Code, OpenCode, Gemini CLI or
-  OpenAI's Codex CLI. It never proxies or
-  resells AI usage, and your code only goes where your agent already sends it.
+  OpenAI's Codex CLI (experimental). It never proxies or resells AI usage, and
+  your code only goes where your agent already sends it.
 - **Works on the real checkout.** Each PR gets its own worktree at the exact head
   commit, so the agent can read callers, tests and history, not just the diff.
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
@@ -78,7 +78,7 @@ more screenshots in [`docs/demo/`](docs/demo/).
 
 You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
 logged in: Claude Code (`claude`), OpenCode (`opencode auth login`), Gemini CLI
-or Codex (`codex login`).
+or Codex (`codex login`; experimental).
 
 Only release candidates exist so far, and the repository is still private, so
 for now install with `gh` (logged in with access to the repo):
