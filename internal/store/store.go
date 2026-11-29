@@ -141,6 +141,12 @@ var migrations = []string{
 	// 4: posted drafts are kept (marked) rather than deleted, so their ids
 	// (used in GitHub markers) are never reused for new drafts.
 	`ALTER TABLE drafts ADD COLUMN posted_at INTEGER;`,
+	// 5: the agent's design overview of a PR (report_design), kept per head.
+	`CREATE TABLE design_reports (
+		id INTEGER PRIMARY KEY, pr_key TEXT NOT NULL, head_sha TEXT NOT NULL,
+		thread_id INTEGER REFERENCES threads(id) ON DELETE SET NULL,
+		json TEXT NOT NULL, created_at INTEGER NOT NULL);
+	CREATE INDEX design_reports_pr ON design_reports(pr_key, head_sha);`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -663,4 +669,64 @@ func (s *Store) MarkPosted(ctx context.Context, draftIDs []int64) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// ---- design reports
+
+// DesignReport is a stored design overview. JSON is the report as the app
+// built it; the store doesn't look inside.
+type DesignReport struct {
+	ID        int64
+	PRKey     string
+	HeadSHA   string
+	ThreadID  int64 // 0 if it wasn't reported during a thread
+	JSON      string
+	CreatedAt time.Time
+}
+
+// PutDesignReport stores a PR's design overview for a head, replacing any
+// earlier one for the same head.
+func (s *Store) PutDesignReport(ctx context.Context, r DesignReport) (*DesignReport, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM design_reports WHERE pr_key = ? AND head_sha = ?`, r.PRKey, r.HeadSHA); err != nil {
+		return nil, err
+	}
+	thread := sql.NullInt64{Int64: r.ThreadID, Valid: r.ThreadID != 0}
+	created := now()
+	res, err := tx.ExecContext(ctx, `INSERT INTO design_reports(pr_key, head_sha, thread_id, json, created_at) VALUES(?, ?, ?, ?, ?)`,
+		r.PRKey, r.HeadSHA, thread, r.JSON, created)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	r.ID, _ = res.LastInsertId()
+	r.CreatedAt = time.UnixMilli(created)
+	return &r, nil
+}
+
+// DesignReport returns a PR's design overview: the latest one for head if
+// there is one, else the latest for any earlier head (the caller shows it as
+// outdated). ErrNotFound if the PR has none.
+func (s *Store) DesignReport(ctx context.Context, prKey, head string) (*DesignReport, error) {
+	var r DesignReport
+	var thread sql.NullInt64
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, pr_key, head_sha, thread_id, json, created_at FROM design_reports
+		WHERE pr_key = ? ORDER BY head_sha = ? DESC, id DESC LIMIT 1`, prKey, head).
+		Scan(&r.ID, &r.PRKey, &r.HeadSHA, &thread, &r.JSON, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.ThreadID = thread.Int64
+	r.CreatedAt = time.UnixMilli(created)
+	return &r, nil
 }

@@ -107,7 +107,7 @@ func evaluate(r Request) Verdict {
 		sum := oneLine(fmt.Sprintf("Use %s tool %s", server, tool))
 		if server == "lgtme" {
 			switch tool {
-			case "propose_comment", "pr_diff", "pr_file":
+			case "propose_comment", "pr_diff", "pr_file", "report_design":
 				return verdict(Allow, reasonOwnTool, sum)
 			case "approve":
 				// Called directly, it would show the user a fake prompt.

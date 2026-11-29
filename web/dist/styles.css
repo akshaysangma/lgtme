@@ -347,6 +347,53 @@ textarea::placeholder { color: var(--text-subtle); }
 .pr-body.clipped .pr-md { mask-image: linear-gradient(to bottom, #000 55%, transparent); }
 .pr-body .link { margin-top: 2px; font-size: var(--fs-sm); }
 
+/* the design view: the AI's overview of the change's shape, above the conversation */
+.design-panel {
+  margin-bottom: var(--s-3); font-size: var(--fs-md); overflow-wrap: anywhere;
+  background: var(--raised); border: 1px solid var(--accent-border); border-radius: var(--r-3); box-shadow: var(--shadow-1);
+}
+.dp-h { display: flex; align-items: center; gap: var(--s-2); padding: 4px var(--s-2) 4px var(--s-3); }
+.dp-toggle {
+  display: flex; flex: 0 1 auto; min-width: 0; gap: var(--s-2); align-items: center; padding: 2px 0; text-align: left;
+  background: none; border: 0; color: var(--text-muted); font: var(--fs-sm) var(--font-ui);
+}
+.dp-toggle > .ico { color: var(--accent); }
+.dp-toggle b { color: var(--text); font-weight: 600; }
+.dp-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dp-chev .ico { transition: transform 0.15s; }
+.dp-chev[aria-expanded="false"] .ico { transform: rotate(-90deg); }
+.tag.warn { color: var(--warning); border-color: var(--warning); background: var(--warning-tint); }
+.dp-body { padding: var(--s-3) var(--s-4); border-top: 1px solid var(--border); }
+.dp-summary { margin: 0; max-width: 920px; line-height: 1.55; color: var(--text); }
+.dp-note { margin: 0 0 var(--s-3); font-size: var(--fs-sm); color: var(--text-muted); }
+.dp-note.warn > .ico { color: var(--warning); }
+.dg { margin-top: var(--s-4); }
+.dg h4 { margin: 0 0 var(--s-1); font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: var(--text-subtle); }
+.dg h4 .n { letter-spacing: 0; font-weight: 600; }
+.dg ul, .dg ol { margin: 0; padding: 0; }
+.dg-items { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: var(--s-1) var(--s-5); }
+.di { min-width: 0; padding: 3px 0; }
+.di-h { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.di-name { padding: 0; text-align: left; background: none; border: 0; color: var(--text); font: 600 var(--fs-code) var(--font-mono); }
+.di-name:hover { color: var(--accent); text-decoration: underline; }
+.design-panel .loc.link { color: var(--text-subtle); }
+.design-panel .loc.link:hover { color: var(--accent); }
+.di-sig { display: block; margin-top: 2px; font: var(--fs-sm) var(--font-mono); color: var(--text-muted); white-space: pre-wrap; }
+.di-note { margin-top: 2px; font-size: var(--fs-sm); color: var(--text-muted); }
+.chg { font-size: var(--fs-xs); font-weight: 600; line-height: 16px; padding: 0 6px; border: 1px solid; border-radius: var(--r-pill); white-space: nowrap; }
+.chg-added { color: var(--success); border-color: var(--success); background: var(--success-tint); }
+.chg-changed { color: var(--info); border-color: var(--info); background: var(--info-tint); }
+.chg-removed { color: var(--danger); border-color: var(--danger); background: var(--danger-tint); }
+.dg ol.dflow { display: flex; flex-direction: column; gap: 3px; padding-left: var(--s-5); }
+.dflow li { padding-left: 2px; }
+.dflow li::marker { color: var(--text-subtle); font: var(--fs-sm) var(--font-mono); }
+.concerns ul { list-style: none; display: flex; flex-direction: column; gap: var(--s-1); }
+.concerns li { display: flex; flex-wrap: wrap; gap: 2px var(--s-2); align-items: baseline; padding: 2px var(--s-2); border-left: 2px solid var(--border-strong); }
+.concerns .link { font-size: var(--fs-sm); white-space: nowrap; }
+.dp-summary code, .di-note code, .df-t code, .dc-t code { font-size: 0.92em; background: var(--raised-2); border: 1px solid var(--border); border-radius: var(--r-1); padding: 0 4px; }
+.dp-foot { margin: var(--s-4) 0 0; font-size: var(--fs-xs); color: var(--text-subtle); }
+.dp-foot .link, .dp-note .link { font-size: inherit; }
+
 .hint-line { margin: 0 0 var(--s-3); padding: 0 var(--s-1); font-size: var(--fs-sm); color: var(--text-subtle); }
 .hint-line b { color: var(--text-muted); font-weight: 600; }
 

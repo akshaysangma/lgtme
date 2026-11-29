@@ -1,8 +1,10 @@
-// The top of the scroll column: what the PR is (description), the conversation
-// about the whole PR, and a one-line hint until you've asked about any lines.
+// The top of the scroll column: what the PR is (description), its design
+// overview, the conversation about the whole PR, and a one-line hint until
+// you've asked about any lines.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./bits";
 import { Composer } from "./composer";
+import { DesignButton, DesignPanel } from "./design";
 import { Markdown } from "./markdown";
 import { setThreadCollapsed } from "./prefs";
 import { key, pr, prThreads, threads } from "./store";
@@ -13,6 +15,7 @@ export function Overview() {
   return (
     <>
       <Description />
+      <DesignPanel />
       <PRConversation />
       <Hint />
     </>
@@ -43,6 +46,7 @@ function Description() {
         </span>
         {info.isOwn && <span class="tag">Your PR</span>}
         <span class="spacer" />
+        <DesignButton />
         <a href={info.url} target="_blank" rel="noopener noreferrer" class="gh-link">
           View on GitHub <Icon name="ext" />
         </a>

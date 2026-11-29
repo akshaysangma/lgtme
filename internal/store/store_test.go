@@ -133,3 +133,76 @@ func TestFailStaleMessages(t *testing.T) {
 		t.Fatalf("stale message = %+v", got.Messages[0])
 	}
 }
+
+// A version-4 database (before design reports) is backed up and migrated.
+func TestMigrateDesignReports(t *testing.T) {
+	ctx := context.Background()
+	_, path := openTemp(t)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE design_reports`, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := os.Stat(path + ".bak-v4"); err != nil {
+		t.Fatalf("no backup before migrating: %v", err)
+	}
+	var v int
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 5 {
+		t.Fatalf("schema_version = %d, %v", v, err)
+	}
+	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {
+		t.Fatalf("design_reports after migrating: %v", err)
+	}
+}
+
+func TestDesignReports(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTemp(t)
+	const pr = "o/r/1"
+	if _, err := s.DesignReport(ctx, pr, "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty: %v", err)
+	}
+	th, _ := s.CreateThread(ctx, pr, "design", nil)
+	r1, err := s.PutDesignReport(ctx, DesignReport{PRKey: pr, HeadSHA: "a", ThreadID: th.ID, JSON: `{"n":1}`})
+	if err != nil || r1.ID == 0 || r1.CreatedAt.IsZero() {
+		t.Fatalf("put = %+v, %v", r1, err)
+	}
+	// A report without a thread (reported outside a turn) is fine.
+	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: pr, HeadSHA: "a", JSON: `{"n":2}`}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.DesignReport(ctx, pr, "a")
+	if err != nil || got.JSON != `{"n":2}` || got.ThreadID != 0 || got.HeadSHA != "a" {
+		t.Fatalf("latest for head a = %+v, %v", got, err)
+	}
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM design_reports WHERE pr_key = ?`, pr).Scan(&n)
+	if n != 1 {
+		t.Fatalf("%d reports kept for one head, want 1", n)
+	}
+	// The head moved: the old report is still returned (shown as outdated).
+	if got, _ := s.DesignReport(ctx, pr, "b"); got == nil || got.HeadSHA != "a" {
+		t.Fatalf("for head b = %+v", got)
+	}
+	s.PutDesignReport(ctx, DesignReport{PRKey: pr, HeadSHA: "b", ThreadID: th.ID, JSON: `{"n":3}`})
+	if got, _ := s.DesignReport(ctx, pr, "b"); got.JSON != `{"n":3}` || got.ThreadID != th.ID {
+		t.Fatalf("for head b = %+v", got)
+	}
+	// The head went back to a: the report for a wins over the newer one for b.
+	if got, _ := s.DesignReport(ctx, pr, "a"); got.HeadSHA != "a" {
+		t.Fatalf("for head a again = %+v", got)
+	}
+	if _, err := s.DesignReport(ctx, "o/r/2", "a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another PR: %v", err)
+	}
+}

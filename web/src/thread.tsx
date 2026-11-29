@@ -43,7 +43,7 @@ export function ThreadView({ id }: { id: string }) {
   const collapsed = threadCollapsed(id);
   const toggle = (v: boolean) => setThreadCollapsed(id, v);
   const where = isPR ? (
-    <span class="loc">About this PR</span>
+    <span class="loc">{t.kind === "design" ? "Design of this PR" : "About this PR"}</span>
   ) : (
     <button class="loc link" data-act="where" onClick={(e) => (e.stopPropagation(), jumpTo(t.anchor))} title="Show these lines">
       {anchorLabel(t.anchor)}
@@ -103,6 +103,7 @@ export function ThreadView({ id }: { id: string }) {
               props={propsByMsg.get(key(m.id)) || []}
               last={m === lastDone}
               anchor={isPR ? null : t.anchor}
+              findingsNote={t.kind !== "design"}
             />
           ),
         )}
@@ -122,7 +123,7 @@ function UserMsg({ m }: { m: Message }) {
   );
 }
 
-function AgentMsg({ m, perms, props, last, anchor }: { m: Message; perms: Permission[]; props: Proposal[]; last: boolean; anchor: Anchor | null }) {
+function AgentMsg({ m, perms, props, last, anchor, findingsNote }: { m: Message; perms: Permission[]; props: Proposal[]; last: boolean; anchor: Anchor | null; findingsNote: boolean }) {
   const streaming = m.status === "streaming";
   const done = m.status === "done";
   return (
@@ -148,7 +149,7 @@ function AgentMsg({ m, perms, props, last, anchor }: { m: Message; perms: Permis
       ))}
       {done && (
         <div class="at-foot">
-          {last && props.length === 0 && <span class="no-findings">No findings doesn't mean the code is correct.</span>}
+          {last && findingsNote && props.length === 0 && <span class="no-findings">No findings doesn't mean the code is correct.</span>}
           {last && anchor && m.text && (
             <button class="link" data-act="draft-from-answer" onClick={() => commentOn(anchor, m.text.trim())} title="Open a comment on these lines, pre-filled with this answer">
               Draft a comment from this answer
@@ -200,6 +201,8 @@ export function describeTool(t: ToolStep): { verb: string; what: string } {
       return { verb: "Edited", what: s };
     case "Write":
       return { verb: "Wrote", what: s };
+    case "report_design":
+      return { verb: "Sent the design overview", what: "" };
     case "propose_comment":
       return { verb: "Proposed a comment", what: s.replace(/^Proposed a comment on /, "on ") };
   }

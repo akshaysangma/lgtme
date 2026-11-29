@@ -472,6 +472,7 @@ type View struct {
 	Proposals   []store.Proposal `json:"proposals"`
 	Drafts      []store.Draft    `json:"drafts"`
 	Permissions []Permission     `json:"permissions"`
+	Design      *DesignReport    `json:"design"` // the latest design overview, or null
 	Agent       AgentInfo        `json:"agent"`
 	Workspace   WorkspaceInfo    `json:"workspace"`
 	// Seq is the last event this view includes; apply only later events.
@@ -510,6 +511,10 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
+	design, err := a.design(ctx, ps)
+	if err != nil {
+		return nil, err
+	}
 	ps.mu.Lock()
 	m := ps.meta
 	files := ps.files
@@ -536,7 +541,7 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	return &View{
 		PR: PRInfo{Owner: ref.Owner, Repo: ref.Repo, Number: ref.Number, Title: m.Title, URL: m.URL, Author: m.Author,
 			BaseRef: m.BaseRef, HeadRef: m.HeadRef, HeadSHA: m.HeadSHA, IsOwn: m.Author == a.viewer, Body: m.Body, Viewer: a.viewer},
-		Files: files, Threads: threads, Proposals: props, Drafts: drafts, Permissions: perms,
+		Files: files, Threads: threads, Proposals: props, Drafts: drafts, Permissions: perms, Design: design,
 		Agent: a.agentInfo(ps), Workspace: ps.workspaceInfo(), Seq: seq,
 	}, nil
 }

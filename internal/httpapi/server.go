@@ -139,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/prs/{owner}/{repo}/{number}", s.handleView)
 	api("GET /api/prs/{owner}/{repo}/{number}/events", s.handleEvents)
 	api("POST /api/prs/{owner}/{repo}/{number}/threads", s.handleCreateThread)
+	api("POST /api/prs/{owner}/{repo}/{number}/design", s.handleDesign)
 	api("POST /api/prs/{owner}/{repo}/{number}/drafts", s.handleCreateDraft)
 	api("POST /api/prs/{owner}/{repo}/{number}/submit", s.handleSubmit)
 	api("GET /api/prs/{owner}/{repo}/{number}/file", s.handleFile)
@@ -408,6 +409,29 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := s.App.CreateThread(r.Context(), ref, req.Anchor, req.Question, req.HeadSHA)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, t)
+}
+
+// handleDesign asks the agent for the PR's design overview; it arrives as a
+// design.upserted event.
+func (s *Server) handleDesign(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req struct {
+		HeadSHA string `json:"headSha"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	t, err := s.App.RequestDesign(r.Context(), ref, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -16,6 +16,7 @@ import (
 type fakeHandler struct {
 	gotSession string
 	gotPropose ProposeArgs
+	gotDesign  DesignArgs
 	approveErr error
 }
 
@@ -41,6 +42,14 @@ func (f *fakeHandler) PRDiff(ctx context.Context, s string, a PRDiffArgs) (strin
 
 func (f *fakeHandler) PRFile(ctx context.Context, s string, a PRFileArgs) (string, error) {
 	return "file " + a.Path, nil
+}
+
+func (f *fakeHandler) ReportDesign(ctx context.Context, s string, a DesignArgs) (string, error) {
+	f.gotSession, f.gotDesign = s, a
+	if len(a.Items) == 0 {
+		return "", errors.New("add at least one item")
+	}
+	return "Recorded the design overview.", nil
 }
 
 func setup(t *testing.T, h Handler, clientToken string) *mcp.ClientSession {
@@ -124,5 +133,81 @@ func TestWrongTokenIsRejected(t *testing.T) {
 	text, _ = call(t, cs, "approve", map[string]any{"tool_name": "Bash", "input": map[string]any{}})
 	if !strings.Contains(text, `"deny"`) {
 		t.Fatalf("approve with wrong token = %q", text)
+	}
+}
+
+func TestReportDesign(t *testing.T) {
+	h := &fakeHandler{}
+	cs := setup(t, h, "secret")
+
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema map[string]any
+	for _, tool := range tools.Tools {
+		if tool.Name == "report_design" {
+			b, _ := json.Marshal(tool.InputSchema)
+			json.Unmarshal(b, &schema)
+		}
+	}
+	if schema == nil {
+		t.Fatal("report_design isn't listed")
+	}
+	req := map[string]bool{}
+	for _, r := range schema["required"].([]any) {
+		req[r.(string)] = true
+	}
+	if !req["summary"] || !req["items"] || req["flow"] || req["concerns"] {
+		t.Fatalf("required = %v", schema["required"])
+	}
+	items := schema["properties"].(map[string]any)["items"].(map[string]any)["items"].(map[string]any)
+	ireq := map[string]bool{}
+	for _, r := range items["required"].([]any) {
+		ireq[r.(string)] = true
+	}
+	for _, f := range []string{"kind", "name", "change", "path", "line"} {
+		if !ireq[f] {
+			t.Errorf("item field %s should be required (%v)", f, items["required"])
+		}
+	}
+	if ireq["side"] || ireq["note"] || ireq["signature"] {
+		t.Errorf("optional item fields are required: %v", items["required"])
+	}
+	props := items["properties"].(map[string]any)
+	for field, want := range map[string]string{"kind": "type function interface flow config other", "change": "added changed removed"} {
+		var got []string
+		for _, v := range props[field].(map[string]any)["enum"].([]any) {
+			got = append(got, v.(string))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s enum = %v, want %s", field, got, want)
+		}
+	}
+	// Values outside the enums never reach LGTMe.
+	h.gotSession = ""
+	bad := map[string]any{"summary": "x", "items": []any{map[string]any{"kind": "method", "name": "F", "change": "new", "path": "a.go", "line": 1}}}
+	if text, isErr := call(t, cs, "report_design", bad); !isErr || h.gotSession != "" || !strings.Contains(text, "[type function interface flow config other]") {
+		t.Fatalf("invalid kind: %q err=%v reached=%v", text, isErr, h.gotSession != "")
+	}
+
+	args := map[string]any{
+		"summary":  "Adds a retrying client.",
+		"items":    []any{map[string]any{"kind": "type", "name": "RetryingClient", "change": "added", "path": "retry.go", "line": 34, "note": "wraps http.Client"}},
+		"flow":     []any{map[string]any{"label": "main builds it", "path": "main.go", "line": 21}},
+		"concerns": []any{"The factory has one implementation."},
+	}
+	text, isErr := call(t, cs, "report_design", args)
+	if isErr || !strings.Contains(text, "Recorded") || h.gotSession != "o/r/1" {
+		t.Fatalf("report_design: %q err=%v session=%q", text, isErr, h.gotSession)
+	}
+	d := h.gotDesign
+	if d.Summary != "Adds a retrying client." || len(d.Items) != 1 || d.Items[0].Line != 34 || d.Items[0].Name != "RetryingClient" ||
+		len(d.Flow) != 1 || d.Flow[0].Line != 21 || len(d.Concerns) != 1 {
+		t.Fatalf("args = %+v", d)
+	}
+	text, isErr = call(t, cs, "report_design", map[string]any{"summary": "x", "items": []any{}})
+	if !isErr || !strings.Contains(text, "at least one item") {
+		t.Fatalf("handler errors should come back as tool errors: %q %v", text, isErr)
 	}
 }

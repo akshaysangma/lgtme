@@ -1,9 +1,9 @@
 // UI-only state (selection, open panels, toasts) and the actions shared by components.
 import { batch, computed, effect, signal } from "@preact/signals";
 import { api, ApiError } from "./api";
-import { isViewed, prefs } from "./prefs";
-import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, reloadView, staleHead, upsertThread, type FileModel } from "./store";
-import type { Anchor, Severity } from "./types";
+import { isViewed, prefs, setThreadCollapsed } from "./prefs";
+import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, prThreads, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
+import type { Anchor, ID, Severity } from "./types";
 
 /** First questions, offered in the Ask box. */
 export const QUICK = [
@@ -109,6 +109,14 @@ export interface Composer {
 export const composer = signal<Composer | null>(null);
 /** Unsent text of every composer, by composer key, so closing one never loses what you typed. */
 export const composerTexts = new Map<string, string>();
+/** Bumped when text is put into a composer from elsewhere, so a mounted one shows it. */
+export const composerFill = signal<{ id: string; n: number } | null>(null);
+
+/** Puts text into a composer (replacing what was there) and shows it, if mounted. */
+export function fillComposer(id: string, text: string) {
+  composerTexts.set(id, text);
+  composerFill.value = { id, n: (composerFill.value?.n || 0) + 1 };
+}
 
 export const composerKey = (mode: string, a: Anchor) => `${mode}|${a.path}|${a.startSide || ""}${a.startLine || ""}|${a.side || ""}${a.line || ""}`;
 
@@ -219,6 +227,51 @@ export async function askNew(anchor: Anchor | null, question: string): Promise<b
     if (!headMoved(err)) toastError("Couldn't ask")(err);
     return false;
   }
+}
+
+/** Asks the agent for the PR's design overview (a new design thread). */
+export async function requestDesign(): Promise<boolean> {
+  const ref = prRef.value;
+  const info = pr.value;
+  if (!ref || !info) return false;
+  try {
+    upsertThread(await api.design(ref, info.headSha), false);
+    return true;
+  } catch (err) {
+    if (!headMoved(err)) toastError("Couldn't ask for the design")(err);
+    return false;
+  }
+}
+
+/** Expands a thread, scrolls to it and optionally focuses its reply box. */
+export async function showThread(id: ID, focus = false) {
+  const k = key(id);
+  setThreadCollapsed(k, false);
+  await nextRender();
+  const el = document.getElementById(`thread-${k}`);
+  if (!el) return;
+  el.scrollIntoView({ block: focus ? "nearest" : "start", behavior: scrollBehavior(el) });
+  if (focus) {
+    const ta = document.getElementById(`reply-${k}`) as HTMLTextAreaElement | null;
+    ta?.focus();
+    if (ta) ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+}
+
+/** Puts a question into the PR-level conversation's box: a reply in the given
+ * thread (the design thread), else in the latest PR thread, else a new question. */
+export async function prefillPRQuestion(text: string, threadId?: ID) {
+  const t = (threadId !== undefined && threads.value.get(key(threadId))) || prThreads.value[prThreads.value.length - 1];
+  if (!t) {
+    fillComposer("ask|pr", text);
+    await nextRender();
+    const ta = document.getElementById("pr-ask") as HTMLTextAreaElement | null;
+    ta?.scrollIntoView({ block: "nearest" });
+    ta?.focus();
+    return;
+  }
+  fillComposer(`reply|${key(t.id)}`, text);
+  await showThread(t.id, true);
 }
 
 export async function addComment(anchor: Anchor, body: string, severity: Severity): Promise<boolean> {

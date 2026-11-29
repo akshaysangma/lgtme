@@ -3,7 +3,7 @@
 // give O(1) lookups from a diff line (path → "SIDE:line") to what is anchored there.
 import { batch, computed, signal, untracked, type ReadonlySignal, type Signal } from "@preact/signals";
 import { api, ApiError, streamEvents, type PRRef } from "./api";
-import type { AgentState, Anchor, DiffFile, Draft, ID, Line, Message, Permission, PRInfo, PRUpdated, PRView, Proposal, Severity, Side, StreamEvent, Thread, WorkspaceState } from "./types";
+import type { AgentState, Anchor, DesignReport, DiffFile, Draft, ID, Line, Message, Permission, PRInfo, PRUpdated, PRView, Proposal, Severity, Side, StreamEvent, Thread, WorkspaceState } from "./types";
 
 export const key = (id: ID) => String(id);
 
@@ -173,6 +173,7 @@ const msgThread = new Map<string, string>();
 export const permissions = signal<Map<string, Permission>>(new Map());
 export const proposals = signal<Map<string, Proposal>>(new Map());
 export const drafts = signal<Map<string, Draft>>(new Map());
+export const design = signal<DesignReport | null>(null);
 export const agent = signal<AgentState>({ name: "", state: "idle" });
 export const workspace = signal<WorkspaceState>({ state: "preparing" });
 export const connection = signal<"connecting" | "live" | "reconnecting">("connecting");
@@ -272,6 +273,12 @@ export function anchorsOf(path: string): ReadonlySignal<PathAnchors | undefined>
   return s;
 }
 
+/** The latest design request's thread, if any. */
+export const designThread = computed(() => {
+  let last: ThreadMeta | undefined;
+  for (const t of threads.value.values()) if (t.kind === "design") last = t;
+  return last;
+});
 export const prThreads = computed(() => [...threads.value.values()].filter((t) => t.kind === "pr" || !t.anchor));
 export const pendingProposals = computed(() => [...proposals.value.values()].filter((p) => p.state === "proposed"));
 export const pendingPermissions = computed(() => [...permissions.value.values()].filter((p) => p.state === "pending"));
@@ -502,6 +509,7 @@ export function loadView(v: PRView) {
     for (const k of goneDrafts) if (!ids.has(k)) goneDrafts.delete(k);
     drafts.value = new Map(snapshot.filter((d) => !goneDrafts.has(key(d.id))).map((d) => [key(d.id), d]));
     permissions.value = new Map((v.permissions || []).map((p) => [key(p.id), p]));
+    design.value = v.design || null;
     if (first) {
       const open = new Set<string>();
       for (const p of v.proposals || []) if (p.state === "proposed") open.add(key(p.threadId));
@@ -545,6 +553,9 @@ export function applyEvent(e: StreamEvent) {
     case "draft.deleted":
       dropDraft(key((d as { id: ID }).id));
       break;
+    case "design.upserted":
+      design.value = d;
+      break;
     case "agent.state":
       agent.value = d;
       break;
@@ -580,6 +591,7 @@ export function resetStores() {
     permissions.value = new Map();
     proposals.value = new Map();
     drafts.value = new Map();
+    design.value = null;
     agent.value = { name: "", state: "idle" };
     workspace.value = { state: "preparing" };
     connection.value = "connecting";

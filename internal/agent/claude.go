@@ -61,7 +61,7 @@ func (c *Claude) ID() string   { return "claude-code" }
 
 // The LGTMe MCP tools are pre-allowed; everything else goes through the
 // approve tool (LGTMe's policy engine, then the user).
-var lgtmeTools = []string{"mcp__lgtme__propose_comment", "mcp__lgtme__pr_diff", "mcp__lgtme__pr_file"}
+var lgtmeTools = []string{"mcp__lgtme__propose_comment", "mcp__lgtme__pr_diff", "mcp__lgtme__pr_file", "mcp__lgtme__report_design"}
 
 func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	id := spec.ResumeID

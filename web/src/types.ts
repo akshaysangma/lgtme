@@ -58,7 +58,8 @@ export interface Message {
 
 export interface Thread {
   id: ID;
-  kind: "pr" | "lines";
+  /** design: a PR-level thread that asked for the design overview. */
+  kind: "pr" | "lines" | "design";
   anchor: Anchor | null;
   messages: Message[] | null;
 }
@@ -104,6 +105,45 @@ export interface Draft {
   outdated: boolean;
 }
 
+export type DesignKind = "type" | "function" | "interface" | "flow" | "config" | "other";
+
+/** A place in the code the overview points at. Items and flow steps follow one rule:
+ * anchored → its line; unanchored → its file if the PR changes it, else plain text. */
+export interface DesignPlace {
+  path?: string;
+  line?: number; // 0 or absent: no line
+  side?: Side;
+  /** No line, a line outside the diff, a line that doesn't contain the name, or a file the PR doesn't change. */
+  unanchored?: boolean;
+}
+
+/** A declaration in the design overview. */
+export interface DesignItem extends DesignPlace {
+  kind: DesignKind;
+  name: string;
+  change: "added" | "changed" | "removed";
+  path: string;
+  signature?: string;
+  note?: string;
+}
+
+/** A step of the call flow the PR touches. */
+export interface DesignStep extends DesignPlace {
+  label: string;
+}
+
+/** The agent's design overview of the PR (report_design). */
+export interface DesignReport {
+  headSha: string; // the head it describes
+  threadId?: ID; // the thread it was reported in
+  createdAt: string;
+  summary: string;
+  items: DesignItem[] | null;
+  flow: DesignStep[] | null;
+  concerns: string[] | null;
+  outdated: boolean;
+}
+
 export interface PRInfo {
   owner: string;
   repo: string;
@@ -141,6 +181,8 @@ export interface PRView {
   proposals: Proposal[] | null;
   drafts: Draft[] | null;
   permissions: Permission[] | null;
+  /** The latest design overview, or null. */
+  design?: DesignReport | null;
   agent: AgentState;
   workspace: WorkspaceState;
   seq: number; // events with seq <= this are already in the view

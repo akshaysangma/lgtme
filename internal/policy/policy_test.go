@@ -73,6 +73,7 @@ func TestEvaluateTools(t *testing.T) {
 		{"lgtme tool", "mcp__lgtme__propose_comment", map[string]any{"body": "x"}, Allow, "Use lgtme tool propose_comment", "LGTMe"},
 		{"lgtme pr_diff", "mcp__lgtme__pr_diff", nil, Allow, "", ""},
 		{"lgtme pr_file", "mcp__lgtme__pr_file", map[string]any{"path": "a.go"}, Allow, "", ""},
+		{"lgtme report_design", "mcp__lgtme__report_design", map[string]any{"summary": "x"}, Allow, "", ""},
 		{"lgtme approve", "mcp__lgtme__approve", map[string]any{"tool_name": "Bash"}, Deny, "", "permission check"},
 		{"lgtme other tool", "mcp__lgtme__submit_review", nil, Ask, "", "unknown"},
 		{"other mcp", "mcp__github__create_issue", nil, Ask, "Use github tool create_issue", "other MCP"},

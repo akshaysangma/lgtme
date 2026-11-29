@@ -101,6 +101,8 @@ export const api = {
   },
   // headSha is the head the user is looking at; the server answers 409 head_moved if it changed.
   createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question, headSha }),
+  /** Asks the agent for the design overview; returns the design thread (the report arrives as design.upserted). */
+  design: (r: PRRef, headSha: string) => call<Thread>("POST", `${prPath(r)}/design`, { headSha }),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
   // "always" allows the same action for the rest of the PR (only when canRemember).
