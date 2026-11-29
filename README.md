@@ -55,9 +55,10 @@ more screenshots in [`docs/demo/`](docs/demo/).
 
 - **Asks your own agent, on your machine.** LGTMe drives the coding agent you
   already pay for and are logged in to: Claude Code, OpenCode, Gemini CLI or
-  OpenAI's Codex CLI (experimental), with the model you pick per PR. It never
-  proxies or resells AI usage, and your code only goes where your agent already
-  sends it.
+  OpenAI's Codex CLI (experimental), with the model you pick per PR. It's your
+  agent as you use it locally: your own MCP servers, connectors and skills load
+  (the PR's own agent config never does). It never proxies or resells AI usage,
+  and your code only goes where your agent already sends it.
 - **Works on the real checkout.** Each PR gets its own worktree at the exact head
   commit, so the agent can read callers, tests and history, not just the diff.
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
@@ -65,8 +66,8 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Asks before it acts.** Reading the PR is silent. Running anything (tests, a
   build, a web fetch) asks first, with the full command shown when the agent
   sends it, and "Allow once", "Allow for this PR" or "Deny". What you allow runs
-  as you, so it can reach your credentials (`gh auth token`, `~/.ssh`). If your agent is set to a mode that doesn't
-  ask, LGTMe respects that.
+  as you, so it can reach your credentials (`gh auth token`, `~/.ssh`). If your
+  agent is set to a mode that doesn't ask, LGTMe respects that.
 - **Shows the shape first.** "Explain the design" asks the agent for the design
   of the change: new and changed types, signatures and the call flow, each
   linked to its line. You see what the PR builds before you read how.
