@@ -409,6 +409,9 @@ func (a *App) prepare(ps *prState) {
 		} else {
 			ps.wsState, ps.checkout, ps.home, ps.prepared = "ready", co, home, meta.HeadSHA
 			ps.wsMsg = home.Reason
+			if home.Reason != "" {
+				a.log.Info("agent folder: LGTMe's clean folder", "pr", ps.key, "why", home.Reason)
+			}
 		}
 		close(ready)
 		ps.mu.Unlock()

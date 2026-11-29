@@ -396,6 +396,15 @@ call again with corrected lines. Reports are stored per PR and head (store migra
 `design_reports`); a newer report for the same head replaces the older one, and a report for an older
 head is shown as outdated.
 
+Agent folder (`workspace.home`): the folder `lgtme open` ran in when it's a trusted clone of the PR's
+repository (`homeKind: "clone"`): on the default branch, which tracks a remote whose URL is
+`github.com/<owner>/<repo>`, with agent configuration (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+`.claude/`, `.mcp.json`, `opencode.json(c)`, `.opencode`, `.gemini`, `.codex`, `.agents`) identical to
+that remote's default branch and no local changes to it. A clone on any other branch isn't used: even
+with identical configuration, what that configuration runs (hooks, MCP servers, scripts and what they
+load) would come from the branch. Otherwise LGTMe's clean folder (`homeKind: "clean"`), and
+`workspace.message` says why the clone wasn't used; it's logged and shown in the agent pill's tooltip.
+
 Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
 silently; writes outside them are denied; anything else asks (unless the user's own agent mode
 doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces asking.

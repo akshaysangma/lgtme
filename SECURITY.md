@@ -20,6 +20,13 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   is never its working folder, so the PR's own agent config (`CLAUDE.md`,
   settings, skills) isn't loaded. Git runs with `safe.bareRepository=explicit`,
   and symlinks in a PR are checked out as plain files.
+- **Your clone only on the default branch.** If you run `lgtme open` inside your
+  clone, the agent works there only when it's on the default branch with agent
+  configuration (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json` and the like)
+  identical to it and no local changes. On any other branch, even identical
+  configuration would run the branch's code through what it loads (a hook's
+  script, an MCP server's modules), so the agent gets a clean folder instead,
+  and the agent pill says why.
 - **Asks before acting.** Read-only inspection inside the checkout is allowed;
   writes outside it are denied; anything that runs code asks you first, showing
   the full command. GitHub tokens, the SSH agent and other credential-looking

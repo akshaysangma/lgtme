@@ -150,6 +150,8 @@ type WorkspaceState struct {
 	State    string `json:"state"`
 	Message  string `json:"message,omitempty"`
 	Worktree string `json:"worktree,omitempty"`
+	Home     string `json:"home,omitempty"`
+	HomeKind string `json:"homeKind,omitempty"` // clone | clean
 }
 
 // DesignItem, DesignStep and DesignReport are the design overview (report_design).
@@ -525,6 +527,15 @@ func (s *Server) SetWorkspace(state, message string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.workspace = WorkspaceState{State: state, Message: message}
+	s.emit("workspace.state", s.workspace)
+}
+
+// SetHome sets the agent's working folder of a ready workspace (kind "clone"
+// or "clean", and why the clone wasn't used) and announces it.
+func (s *Server) SetHome(kind, dir, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.workspace = WorkspaceState{State: "ready", Worktree: Worktree, Home: dir, HomeKind: kind, Message: reason}
 	s.emit("workspace.state", s.workspace)
 }
 
