@@ -108,4 +108,30 @@ func TestACPPermissionRoundTrip(t *testing.T) {
 		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
 		return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, "ALLOWED")
 	})
+
+	// Another MCP server's tool (OpenCode asks for it under LGTMe's
+	// catch-all rule) reaches the policy, which asks the user.
+	th, err = e.app.CreateThread(ctx, e.ref, nil, "[perm-tool:notes_search]", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p *Permission
+	waitFor(t, "permission prompt for another server's tool", func() bool {
+		e.app.permMu.Lock()
+		defer e.app.permMu.Unlock()
+		for _, q := range e.app.perms {
+			p = q
+		}
+		return p != nil
+	})
+	if p.Tool != "notes_search" || p.ThreadID != th.ID {
+		t.Fatalf("permission = %+v", p)
+	}
+	if _, err := e.app.AnswerPermission(ctx, p.ID, "deny"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "denied", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, "DENIED")
+	})
 }

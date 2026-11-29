@@ -164,7 +164,7 @@ func TestACPStreamsTextAndTools(t *testing.T) {
 				t.Fatalf("instructions = %v", instr)
 			}
 			cfg := start["config"].(string)
-			for _, rule := range []string{`{"action":"shell","effect":"ask","resource":"*"}`, `{"action":"execute","effect":"deny","resource":"*"}`, `{"action":"lgtme_*","effect":"allow","resource":"*"}`} {
+			for _, rule := range []string{`{"action":"*","effect":"ask","resource":"*"}`, `{"action":"execute","effect":"deny","resource":"*"}`, `{"action":"lgtme_pr_diff","effect":"allow","resource":"*"}`} {
 				if !strings.Contains(cfg, rule) {
 					t.Fatalf("OPENCODE_CONFIG_CONTENT %s lacks %s", cfg, rule)
 				}
@@ -442,6 +442,28 @@ func TestOpenCodeConfig(t *testing.T) {
 	if err := json.Unmarshal([]byte(opencodeConfig("not json")), &cfg); err != nil || len(cfg.Permissions) != len(opencodeRules) {
 		t.Fatalf("bad user config: %+v, %v", cfg, err)
 	}
+	// Everything asks unless explicitly allowed, and LGTMe's tools are
+	// allowed by exact name only (a user's MCP server named lgtme_x must
+	// not get a free pass).
+	if r := opencodeRules[0]; r["action"] != "*" || r["effect"] != "ask" {
+		t.Fatalf("first rule = %v, want a catch-all ask", r)
+	}
+	allowed := map[string]bool{}
+	for _, r := range opencodeRules {
+		if strings.ContainsAny(r["action"], "*?") && r["action"] != "*" {
+			t.Errorf("wildcard action %q", r["action"])
+		}
+		if r["effect"] == "allow" {
+			allowed[r["action"]] = true
+		}
+	}
+	for a := range allowed {
+		switch a {
+		case "read", "glob", "grep", "question", "lgtme_propose_comment", "lgtme_pr_diff", "lgtme_pr_file":
+		default:
+			t.Errorf("unexpected allow rule for %q", a)
+		}
+	}
 }
 
 func TestPolicyCall(t *testing.T) {
@@ -454,11 +476,12 @@ func TestPolicyCall(t *testing.T) {
 	}{
 		{"shell in home", acp.ToolCall{Name: "shell", RawInput: map[string]any{"command": "go test", "cwd": "/home/x"}}, "Bash", map[string]any{"command": "go test"}},
 		{"shell elsewhere", acp.ToolCall{Name: "shell", RawInput: map[string]any{"command": "go test", "workdir": "/wt dir"}}, "Bash", map[string]any{"command": "cd '/wt dir' && go test"}},
-		{"shell title only", acp.ToolCall{Name: "shell", Title: "ls"}, "Bash", map[string]any{"command": "ls"}},
+		{"shell without command", acp.ToolCall{Name: "shell", Title: "git status"}, "shell", map[string]any{"kind": "", "title": "git status"}},
 		{"read", acp.ToolCall{Name: "read", RawInput: map[string]any{"path": "/etc/hostname"}}, "Read", map[string]any{"file_path": "/etc/hostname"}},
 		{"edit", acp.ToolCall{Name: "edit", RawInput: map[string]any{"filePath": "/wt/a.go", "oldString": "1", "newString": "2"}}, "Edit", map[string]any{"file_path": "/wt/a.go", "old_string": "1", "new_string": "2"}},
 		{"write", acp.ToolCall{Name: "write", RawInput: map[string]any{"path": "/x", "content": "hi"}}, "Write", map[string]any{"file_path": "/x", "content": "hi"}},
-		{"patch", acp.ToolCall{Name: "patch", RawInput: map[string]any{"patchText": "p"}, Locations: []acp.Location{{Path: "/home/x/a"}, {Path: "/etc/b"}}}, "Write", map[string]any{"file_path": "/etc/b", "content": "p"}},
+		{"patch", acp.ToolCall{Name: "patch", RawInput: map[string]any{"patchText": "p"}, Locations: []acp.Location{{Path: "/home/x/a"}, {Path: "/wt/b"}, {Path: "/etc/c"}}}, "Write", map[string]any{"file_path": "/etc/c", "content": "p"}},
+		{"patch inside", acp.ToolCall{Name: "patch", RawInput: map[string]any{"patchText": "p"}, Locations: []acp.Location{{Path: "/wt/b"}, {Path: "/home/x/a"}}}, "Write", map[string]any{"file_path": "/wt/b", "content": "p"}},
 		{"webfetch", acp.ToolCall{Name: "webfetch", RawInput: map[string]any{"url": "https://e.com"}}, "WebFetch", map[string]any{"url": "https://e.com"}},
 		{"own tool", acp.ToolCall{Name: "lgtme_propose_comment", RawInput: map[string]any{"path": "a.go"}}, "mcp__lgtme__propose_comment", map[string]any{"path": "a.go"}},
 		{"other tool", acp.ToolCall{Name: "jira_create"}, "jira_create", map[string]any{}},
@@ -466,11 +489,15 @@ func TestPolicyCall(t *testing.T) {
 		{"gemini write", acp.ToolCall{Kind: "edit", Content: []acp.ToolCallContent{{Type: "diff", Path: "/n.txt", NewText: "x"}}}, "Write", map[string]any{"file_path": "/n.txt", "content": "x"}},
 		{"gemini replace", acp.ToolCall{Kind: "edit", Content: []acp.ToolCallContent{{Type: "diff", Path: "/n.txt", OldText: &old, NewText: "b"}}}, "Edit", map[string]any{"file_path": "/n.txt", "old_string": "a", "new_string": "b"}},
 		{"gemini read", acp.ToolCall{Kind: "read", Locations: []acp.Location{{Path: "/etc/x"}}}, "Read", map[string]any{"file_path": "/etc/x"}},
+		{"gemini read many", acp.ToolCall{Kind: "read", Locations: []acp.Location{{Path: "/wt/a.go"}, {Path: "notes.md"}, {Path: "/home/x/../y/.ssh/id"}}}, "Read", map[string]any{"file_path": "/home/x/../y/.ssh/id"}},
+		{"gemini read inside", acp.ToolCall{Kind: "read", Locations: []acp.Location{{Path: "/wt/a.go"}, {Path: "notes.md"}}}, "Read", map[string]any{"file_path": "/wt/a.go"}},
+		{"gemini edit many", acp.ToolCall{Kind: "edit", Content: []acp.ToolCallContent{{Type: "diff", Path: "/home/x/a", NewText: "1"}, {Type: "diff", Path: "/etc/b", OldText: &old, NewText: "2"}}}, "Edit", map[string]any{"file_path": "/etc/b", "old_string": "a", "new_string": "2"}},
+		{"gemini move", acp.ToolCall{Kind: "move", Locations: []acp.Location{{Path: "/home/x/a"}, {Path: "/tmp/b"}}}, "Edit", map[string]any{"file_path": "/tmp/b"}},
 		{"gemini mcp", acp.ToolCall{Kind: "other", Title: "propose_comment (lgtme MCP Server)", Meta: map[string]json.RawMessage{"gemini-cli": json.RawMessage(`{"mcp":{"server_name":"lgtme","tool_name":"propose_comment"}}`)}}, "mcp__lgtme__propose_comment", map[string]any{}},
 		{"gemini fetch", acp.ToolCall{Kind: "fetch", Title: "https://e.com"}, "WebFetch", map[string]any{"url": "https://e.com"}},
 	}
 	for _, c := range cases {
-		tool, in := policyCall(c.tc, "/home/x")
+		tool, in := policyCall(c.tc, "/home/x", "/wt")
 		gotIn, _ := json.Marshal(in)
 		wantIn, _ := json.Marshal(c.in)
 		if tool != c.tool || string(gotIn) != string(wantIn) {
@@ -479,11 +506,11 @@ func TestPolicyCall(t *testing.T) {
 	}
 	// A read without a path would look like a read of the working folder,
 	// which the policy allows: it must become an unknown tool, which asks.
-	tool, in := policyCall(acp.ToolCall{Kind: "read", Title: "Read outside your workspace: /etc/shadow"}, "/home/x")
+	tool, in := policyCall(acp.ToolCall{Kind: "read", Title: "Read outside your workspace: /etc/shadow"}, "/home/x", "/wt")
 	if tool == "Read" || in["title"] == nil {
 		t.Fatalf("pathless read = %s %v", tool, in)
 	}
-	if tool, _ := policyCall(acp.ToolCall{Kind: "execute"}, "/home/x"); tool == "Bash" {
+	if tool, _ := policyCall(acp.ToolCall{Kind: "execute"}, "/home/x", "/wt"); tool == "Bash" {
 		t.Fatal("a shell call without a command must not be checked as an empty command")
 	}
 }

@@ -18,10 +18,11 @@ import (
 //     additional directories).
 //   - OpenCode's default policy allows everything, so LGTMe injects rules with
 //     OPENCODE_CONFIG_CONTENT (opencodeRules), which OpenCode applies after the
-//     global and project config files: shell, edits, web access and paths
-//     outside the working folder and the worktree ask. Each request then goes
-//     through LGTMe's policy (spec.Approve), which allows read-only
-//     inspection silently and asks the user for the rest.
+//     global and project config files: everything asks except reads inside
+//     the working folder and the worktree and LGTMe's own tools. Each request
+//     (shell, edits, web access, other MCP servers' tools, sub-agents,
+//     skills…) then goes through LGTMe's policy (spec.Approve), which allows
+//     read-only inspection silently and asks the user for the rest.
 //   - Code Mode is turned off so every tool call (LGTMe's own included) is a
 //     separate, visible and individually checked call.
 type OpenCode struct {
@@ -33,15 +34,23 @@ func (o *OpenCode) Name() string { return "OpenCode" }
 func (o *OpenCode) ID() string   { return "opencode" }
 
 // opencodeRules are LGTMe's permission rules, in OpenCode's V2 format. The
-// last matching rule wins.
+// last matching rule wins. Everything asks (and so reaches LGTMe's policy)
+// unless allowed here: reads, globs and greps (paths outside the working
+// folder and the worktree still ask, through external_directory) and
+// LGTMe's three tools, by exact name.
 var opencodeRules = []map[string]string{
-	{"action": "shell", "resource": "*", "effect": "ask"},
-	{"action": "edit", "resource": "*", "effect": "ask"},
-	{"action": "webfetch", "resource": "*", "effect": "ask"},
-	{"action": "websearch", "resource": "*", "effect": "ask"},
+	{"action": "*", "resource": "*", "effect": "ask"},
+	{"action": "read", "resource": "*", "effect": "allow"},
+	{"action": "glob", "resource": "*", "effect": "allow"},
+	{"action": "grep", "resource": "*", "effect": "allow"},
 	{"action": "external_directory", "resource": "*", "effect": "ask"},
+	// LGTMe offers no forms, so OpenCode cancels questions itself; asking
+	// first would only add a meaningless prompt.
+	{"action": "question", "resource": "*", "effect": "allow"},
 	{"action": "execute", "resource": "*", "effect": "deny"},
-	{"action": "lgtme_*", "resource": "*", "effect": "allow"},
+	{"action": "lgtme_propose_comment", "resource": "*", "effect": "allow"},
+	{"action": "lgtme_pr_diff", "resource": "*", "effect": "allow"},
+	{"action": "lgtme_pr_file", "resource": "*", "effect": "allow"},
 	// Only Claude Code uses the bridge's approve tool.
 	{"action": "lgtme_approve", "resource": "*", "effect": "deny"},
 }

@@ -24,8 +24,11 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   writes outside it are denied; anything that runs code asks you first, showing
   the full command. GitHub tokens, the SSH agent and other credential-looking
   variables are stripped from the agent's environment. Kept on purpose: the
-  agent's own Anthropic/Claude credentials, and the cloud credentials Claude
-  Code needs when it's set up for Amazon Bedrock or Google Vertex.
+  agent's own model-provider credentials (for Claude Code, its Anthropic
+  credentials, and the cloud credentials it needs when it's set up for Amazon
+  Bedrock or Google Vertex). OpenCode allows everything by default, so LGTMe
+  gives its sessions rules under which every action except reading the PR and
+  using LGTMe's own tools goes through the same approvals.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
   twice.

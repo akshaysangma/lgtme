@@ -59,15 +59,24 @@ type Spec struct {
   (the command, for shell), locations and diffs, plus `_meta["gemini-cli"].mcp` for MCP calls.
   Both map to `Bash`/`Read`/`Edit`/`Write`/`WebFetch`/`mcp__lgtme__<tool>`; a shell command run
   outside the agent's folder is checked as `cd <dir> && <command>`. Calls that can't be read
-  (no path, no command) become unknown tools, which always ask.
+  (no path, or a named shell call without `rawInput.command`: its title is only a label) become
+  unknown tools, which always ask; only Gemini's nameless `execute` calls use the title as the
+  command. When a call touches several files (a patch; Gemini read, edit, delete and move calls
+  with several locations or diffs), the first path outside the agent's folder and the worktree is
+  the one checked, so a read outside asks and a write outside is denied.
 - **OpenCode** (`opencode acp`, verified with 2.4.2): the worktree is attached with
   `additionalDirectories` (file access only; OpenCode loads config, commands and skills from the
   cwd, not from additional directories). OpenCode allows everything by default, so
   `OPENCODE_CONFIG_CONTENT` (applied after global and project config; the user's own inline
-  config is kept) adds: `shell`, `edit`, `webfetch`, `websearch`, `external_directory` → ask;
-  `execute` (Code Mode) → deny, so each tool call is separate and checked; `lgtme_*` → allow;
+  config is kept) adds, in order (last match wins): `*` → ask (so the user's own MCP servers'
+  tools, sub-agents, skills, shell, edits, web access and anything new reach LGTMe's policy);
+  `read`, `glob`, `grep` → allow, with `external_directory` → ask so paths outside the cwd and
+  the worktree still ask; `question` → allow (LGTMe offers no forms, so OpenCode cancels
+  questions); `execute` (Code Mode) → deny, so each tool call is separate and checked;
+  `lgtme_propose_comment`, `lgtme_pr_diff`, `lgtme_pr_file` → allow, by exact name;
   `lgtme_approve` → deny. Agent-specific rules in the user's config and their saved approvals
-  still apply after these. A rejected permission ends OpenCode's turn (`stopReason:
+  still apply after these. OpenCode's permission request for another server's MCP tool carries
+  no input, so the card shows only the tool's name. A rejected permission ends OpenCode's turn (`stopReason:
   cancelled`); LGTMe reports that as a finished answer with a note, not as "Stopped".
   Sub-agent (child session) updates are hidden; their permission requests are still answered.
 - **Gemini CLI** (`gemini --acp`, or `--experimental-acp` on versions whose `--help` lacks
