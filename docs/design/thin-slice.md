@@ -153,7 +153,7 @@ type Verdict struct {
 }
 func Evaluate(r Request) Verdict
 ```
-Rules: `mcp__lgtme__propose_comment|pr_diff|pr_file` allow, `mcp__lgtme__approve` deny (it's only
+Rules: `mcp__lgtme__propose_comment|pr_diff|pr_file|report_design` allow, `mcp__lgtme__approve` deny (it's only
 the permission prompt tool) · Read/Grep/Glob/LS allow when paths resolve inside Worktree or
 Home, else ask · Bash: parse with `mvdan.cc/sh/v3/syntax`; **allow** only when every simple
 command is on the read-only list (git `show|diff|log|blame|status|ls-files|rev-parse|merge-base|cat-file|grep`,
@@ -182,6 +182,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `GET /api/prs/{o}/{r}/{n}` | → `PRView`; `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
 | `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
 | `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
+| `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
 | `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`) |
@@ -197,13 +198,14 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headSha, isOwn, body, viewer},
            files: diff.File[], threads: Thread[], proposals: Proposal[], drafts: Draft[],
            permissions: Permission[],            // pending, and the most recent answered ones
+           design: DesignReport | null,          // the latest design overview (for this head if there is one)
            agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?,
                    permissionMode?},             // the user's own agent mode once a session is open:
                                                  // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
            workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
            seq }                                 // last event included; apply only events with a higher seq
 diff.File = {path, prevPath?, status, additions, deletions, binary?, tooLarge?, parseError?, hunks}
-Thread   = {id, kind: "pr"|"lines", anchor: Anchor|null, messages: Message[]}
+Thread   = {id, kind: "pr"|"lines"|"design", anchor: Anchor|null, messages: Message[]}  // design: a PR-level thread asking for the design overview
 Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streaming"|"done"|"error"|"stopped",
             tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?}
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
@@ -211,13 +213,27 @@ Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runs
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
             state: "proposed"|"accepted"|"dismissed"|"posted", draftId?}
 Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
+DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
+                items: {kind: "type"|"function"|"interface"|"flow"|"config"|"other", name,
+                        change: "added"|"changed"|"removed", signature?, note?, anchor: Anchor,
+                        unanchored?}[],                           // unanchored: the line isn't in the diff; links to the file
+                flow: {label, anchor?, unanchored?}[],              // the call flow, in order; steps may be outside the PR
+                concerns: string[]}                                 // design-level observations, phrased neutrally
 ```
 Ids are numbers except permission ids (strings). Event types (`data` is the full object unless
 noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, text}` to append),
 `permission.upserted`, `proposal.upserted`, `draft.upserted`, `draft.deleted` (`{id}`),
-`agent.state`, `workspace.state`, `pr.updated` (`{headSha, previousHeadSha}`: a refresh saw new
+`agent.state`, `workspace.state`, `design.upserted` (a `DesignReport`), `pr.updated` (`{headSha, previousHeadSha}`: a refresh saw new
 commits), `ping`. HTTP replies can be older than events already received; clients should prefer the
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
+
+Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
+(`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}], flow?: [{label, path?, line?}],
+concerns?: [string]}`). LGTMe checks every item against the PR's files: an unknown kind or change, an empty
+name or a file the PR doesn't change is refused (all problems listed together, so the agent can fix them
+in one call); a line outside the diff is kept but marked `unanchored`. Reports are stored per PR and head
+(store migration 5, `design_reports`); a newer report for the same head replaces the older one, and a
+report for an older head is shown as outdated.
 
 Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
 silently; writes outside them are denied; anything else asks (unless the user's own agent mode
