@@ -7,6 +7,7 @@ import { Composer } from "./composer";
 import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
 import { setThreadCollapsed } from "./prefs";
+import { SuggestionDiff, SuggestionEditor } from "./suggestion";
 import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
 import type { Anchor, ID, Message, Permission, Proposal, ToolStep } from "./types";
 import { commentOn, FOLLOW_UPS, jumpTo, threadCollapsed, toastError } from "./ui";
@@ -348,6 +349,7 @@ function PermissionCard({ p }: { p: Permission }) {
 function ProposalCard({ p }: { p: Proposal }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(p.body);
+  const [sugg, setSugg] = useState(p.suggestion || "");
   const [busy, setBusy] = useState(false);
   const editRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -364,9 +366,9 @@ function ProposalCard({ p }: { p: Proposal }) {
       setBusy(false);
     }
   };
-  const accept = (body?: string) =>
+  const accept = (edits?: { body: string; suggestion?: string }) =>
     run(async () => {
-      const d = await api.accept(p.id, body);
+      const d = await api.accept(p.id, edits);
       acceptedDraft(d);
       // The proposal.upserted event may already have arrived; only fill the gap.
       const cur = proposals.value.get(id);
@@ -427,8 +429,9 @@ function ProposalCard({ p }: { p: Proposal }) {
       {editing ? (
         <>
           <textarea value={text} aria-label="Edit the finding before adding it" onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} ref={editRef} />
+          {p.suggestion && <SuggestionEditor anchor={p.anchor} value={sugg} onInput={setSugg} />}
           <div class="acts">
-            <button class="btn sm primary" data-act="save" disabled={busy || !text.trim()} onClick={() => accept(text)}>
+            <button class="btn sm primary" data-act="save" disabled={busy || !text.trim()} onClick={() => accept({ body: text, suggestion: p.suggestion ? sugg : undefined })}>
               Add to drafts
             </button>
             <button
@@ -436,6 +439,7 @@ function ProposalCard({ p }: { p: Proposal }) {
               onClick={() => {
                 setEditing(false);
                 setText(p.body);
+                setSugg(p.suggestion || "");
               }}
             >
               Cancel
@@ -445,6 +449,7 @@ function ProposalCard({ p }: { p: Proposal }) {
       ) : (
         <>
           {p.state !== "dismissed" && <Markdown text={p.body} />}
+          {p.suggestion && p.state !== "dismissed" && <SuggestionDiff anchor={p.anchor} code={p.suggestion} />}
           {p.evidence && p.state !== "dismissed" && (
             <details class="evidence">
               <summary>Evidence</summary>

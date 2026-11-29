@@ -114,12 +114,13 @@ export const api = {
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
   // "always" allows the same action for the rest of the PR (only when canRemember).
   decide: (id: ID, decision: "allow" | "always" | "deny") => call<Permission>("POST", `/api/permissions/${enc(String(id))}`, { decision }),
-  accept: (id: ID, body?: string) => call<Draft>("POST", `/api/proposals/${enc(String(id))}/accept`, body === undefined ? {} : { body }),
+  /** Accepts a proposal; body and suggestion, when given, are the user's edits ("" suggestion removes it). */
+  accept: (id: ID, edits: { body?: string; suggestion?: string } = {}) => call<Draft>("POST", `/api/proposals/${enc(String(id))}/accept`, edits),
   dismiss: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/dismiss`),
   undo: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/undo`),
   createDraft: (r: PRRef, anchor: Anchor, body: string, severity: Severity, headSha: string) => call<Draft>("POST", `${prPath(r)}/drafts`, { anchor, body, severity, headSha }),
   // keepalive lets a save started while the page is being hidden or closed finish.
-  patchDraft: (id: ID, patch: { body?: string; severity?: Severity }, keepalive = false) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch, keepalive),
+  patchDraft: (id: ID, patch: { body?: string; severity?: Severity; suggestion?: string }, keepalive = false) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch, keepalive),
   deleteDraft: (id: ID) => call<object>("DELETE", `/api/drafts/${enc(String(id))}`),
   // includeForeign also publishes comments you started on github.com in the same pending review.
   submit: (r: PRRef, event: string, body: string, draftIds: ID[], includeForeign = false) =>

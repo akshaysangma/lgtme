@@ -112,19 +112,31 @@ type Proposal struct {
 	Evidence  string `json:"evidence"`
 	State     string `json:"state"`
 	DraftID   *int64 `json:"draftId,omitempty"`
-	pr        string
+	// Suggestion is the agent's replacement for the anchored lines.
+	Suggestion string `json:"suggestion,omitempty"`
+	pr         string
 }
 
 type Draft struct {
-	ID       int64  `json:"id"`
-	Anchor   Anchor `json:"anchor"`
-	Severity string `json:"severity"`
-	Body     string `json:"body"`
-	Source   string `json:"source"`
-	Unedited bool   `json:"unedited"`
-	Outdated bool   `json:"outdated"`
-	pr       string
-	original string
+	ID         int64  `json:"id"`
+	Anchor     Anchor `json:"anchor"`
+	Severity   string `json:"severity"`
+	Body       string `json:"body"`
+	Source     string `json:"source"`
+	Suggestion string `json:"suggestion,omitempty"`
+	Unedited   bool   `json:"unedited"`
+	Outdated   bool   `json:"outdated"`
+	pr         string
+	original   string
+	origSugg   string
+}
+
+// unedited: the comment, or a suggested change, is still the agent's.
+func (d *Draft) unedited() bool {
+	if d.Source != "agent" {
+		return false
+	}
+	return strings.TrimSpace(d.Body) == strings.TrimSpace(d.original) || d.Suggestion != "" && d.Suggestion == d.origSugg
 }
 
 type PRInfo struct {
@@ -402,6 +414,16 @@ func (s *Server) Submits() []SubmitRequest {
 	return slices.Clone(s.submits)
 }
 
+// DraftSuggestion returns a draft's suggested change.
+func (s *Server) DraftSuggestion(id int64) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.drafts[id]; ok {
+		return d.Suggestion
+	}
+	return ""
+}
+
 // DraftBody returns a draft's body and whether it is still unedited AI text.
 func (s *Server) DraftBody(id int64) (string, bool, bool) {
 	s.mu.Lock()
@@ -522,10 +544,15 @@ func (s *Server) AddDraft(pr string, a Anchor, body string) int64 {
 
 // AddFinding adds a proposed comment to a thread, as the agent would, and announces it.
 func (s *Server) AddFinding(threadID string, a Anchor, body string) string {
+	return s.AddSuggestion(threadID, a, body, "")
+}
+
+// AddSuggestion adds a proposed comment with a suggested change ("" for none).
+func (s *Server) AddSuggestion(threadID string, a Anchor, body, suggestion string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	th := s.threads[threadID]
-	p := &Proposal{ID: s.id("p"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Anchor: a, Severity: "major", Body: body, Evidence: "e", State: "proposed", pr: th.pr}
+	p := &Proposal{ID: s.id("p"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Anchor: a, Severity: "major", Body: body, Evidence: "e", State: "proposed", Suggestion: suggestion, pr: th.pr}
 	s.props[p.ID] = p
 	s.propOrder = append(s.propOrder, p.ID)
 	s.emit("proposal.upserted", p)
@@ -1003,7 +1030,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 
 func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	var req struct {
-		Body *string `json:"body"`
+		Body       *string `json:"body"`
+		Suggestion *string `json:"suggestion"`
 	}
 	if r.ContentLength != 0 {
 		if e := decode(r, &req); e != nil {
@@ -1027,8 +1055,11 @@ func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *a
 			body = *req.Body
 		}
 		d := s.newDraft(p.pr, p.Anchor, p.Severity, body, "agent")
-		d.original = p.Body
-		d.Unedited = body == p.Body
+		d.original, d.Suggestion, d.origSugg = p.Body, p.Suggestion, p.Suggestion
+		if req.Suggestion != nil {
+			d.Suggestion = strings.TrimRight(*req.Suggestion, "\n")
+		}
+		d.Unedited = d.unedited()
 		p.State = "accepted"
 		p.DraftID = &d.ID
 		s.emit("draft.upserted", d)
@@ -1102,8 +1133,9 @@ func (s *Server) draft(r *http.Request) (*Draft, *apiErr) {
 
 func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	var req struct {
-		Body     *string `json:"body"`
-		Severity *string `json:"severity"`
+		Body       *string `json:"body"`
+		Severity   *string `json:"severity"`
+		Suggestion *string `json:"suggestion"`
 	}
 	if e := decode(r, &req); e != nil {
 		return nil, e
@@ -1127,8 +1159,11 @@ func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiEr
 	}
 	if req.Body != nil {
 		d.Body = *req.Body
-		d.Unedited = d.Source == "agent" && strings.TrimSpace(d.Body) == strings.TrimSpace(d.original)
 	}
+	if req.Suggestion != nil {
+		d.Suggestion = strings.TrimRight(*req.Suggestion, "\n")
+	}
+	d.Unedited = d.unedited()
 	s.emit("draft.upserted", d)
 	b, _ := json.Marshal(d)
 	unlocked = true

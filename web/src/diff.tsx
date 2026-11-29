@@ -17,6 +17,7 @@ import { Markdown, plain } from "./markdown";
 import { Overview } from "./overview";
 import { isViewed, setViewed } from "./prefs";
 import { anchorsOf, deleteDraft, drafts, files, type Bucket, type Chunk, type FileModel, type Pair, type PairChunk, type PathAnchors, type Row } from "./store";
+import { SuggestionDiff } from "./suggestion";
 import { ThreadView } from "./thread";
 import type { Severity } from "./types";
 import {
@@ -770,6 +771,7 @@ function DraftMini({ id }: { id: string }) {
         </button>
       </div>
       <Markdown text={d.body} />
+      {d.suggestion && <SuggestionDiff anchor={d.anchor} code={d.suggestion} />}
     </div>
   ) : (
     <button class="mini" data-draft={id} onClick={() => setOpen(true)} aria-expanded="false">
