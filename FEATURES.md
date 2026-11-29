@@ -1,8 +1,8 @@
 # LGTMe: feature list
 
-Priority: **MVP** = release 1 (v0.1.0), the first usable version · **v1** = right after it · **Phase 2** = smarter review, still led by you · **Phase 3** = learning your review style, background pre-review, automation and author mode (all opt-in) · **Later** = nice to have.
+Priority: **MVP** = release 1 (v0.1.0), the first usable version · **v1** = right after it · **Phase 2** = smarter review, still led by you · **Phase 3** = learning your review style, background pre-review and automation (all opt-in) · **Later** = nice to have.
 
-**Phasing (Nov 29, user decision):** release 1 ships the core loop (install, open a PR, ask your own agent, propose, post one review), the reading views, the four agents and a simple home page. Re-review (GitHub threads, reply/resolve) and suggested changes move to phase 2 together with claim checking. Author mode, learning and background pre-review move to phase 3. Status of each release-1 item: PLAN.md, "Release plan".
+**Phasing (Nov 29, user decision):** release 1 ships the core loop (install, open a PR, ask your own agent, propose, post one review), the reading views, the four agents and a simple home page. Re-review (GitHub threads, reply/resolve), suggested changes and author mode (discuss posted comments, then approve a plan to apply) move to phase 2 together with claim checking. Learning, background pre-review and automation move to phase 3. Status of each release-1 item: PLAN.md, "Release plan".
 Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.md` (section 0 overrides later sections).
 
 ## 1. Accounts and setup
@@ -94,14 +94,14 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Proposals need **evidence** (quoted line plus proof); duplicates merged; ordered by severity | MVP |
 | **Correctness-first, quiet by default** agent instructions (no style nitpicks unless asked), configurable per repo | MVP |
 | Reads the repo's **`REVIEW.md`** (default branch only) as review guidance | MVP |
-| "**Were my comments addressed?**" on re-review: the agent proposes resolve or follow-up for each of your earlier threads | MVP |
+| "**Were my comments addressed?**" on re-review: the agent proposes resolve or follow-up for each of your earlier threads | Phase 2 |
 | "No findings isn't a guarantee" shown when the agent reports nothing | MVP |
-| Author mode: each agent change shown as a diff with undo and stop | Phase 3 |
+| Author mode: each applied change shown as a diff with undo and stop | Phase 2 |
 | Automation starts in **observe mode** until accuracy is proven | Phase 3 |
 | Review depth (Quick/Standard/Deep) and a daily budget for background pre-review | Phase 3 |
-| **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | MVP |
-| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | MVP |
-| **Author mode:** on your own PRs, Claude helps address reviewers' comments (edit, test and push from the PR worktree, each step with your approval) | Phase 3 |
+| **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | Phase 2 |
+| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | Phase 2 |
+| **Author mode:** on your own PR, **Discuss with AI** on each posted review comment (read-only, like a reviewer's thread); then **Make a plan** across the discussed comments; the agent applies it in the PR worktree only after you approve the plan; you review the diff and confirm the push. The plan can also be copied to apply elsewhere | Phase 2 |
 | Drafts on code that changed are marked **outdated, never lost** | MVP |
 | Clear message when Claude fails (including the usage limit) | MVP |
 | New commits mid-review: move the worktree and tell the agent; drafts on changed lines marked outdated | MVP |

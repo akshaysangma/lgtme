@@ -55,7 +55,9 @@ with your own agent safely and reliably, and post one review.
 
 **Phase 2: smarter review, still led by you.** Claim checking and the GitHub
 conversation (absorbs M6 re-review: threads, reply/resolve, Verify author
-replies, Double-check agent claims); check against intent; test sanity check;
+replies, Double-check agent claims); author mode (see 4.10: on your own PR,
+discuss the posted review comments with your agent, then approve a fix plan
+before anything is applied); check against intent; test sanity check;
 reading aids (syntax highlighting, expand context, intra-line highlights,
 images, rendered Markdown beside source); suggested changes (from M5); side
 remark to finding; fresh-context second opinion; "Why did CI fail?"; usage
@@ -63,8 +65,7 @@ limits; re-anchoring UI; full dashboard.
 
 **Phase 3: opt-in learning, background and automation.** Learning your review
 style (playbook, skill export, insights); background pre-review; automation
-(observe, level 2, level 3); author mode (from M7: the agent edits and pushes
-only with approval, a change of stance from read-only review).
+(observe, level 2, level 3).
 
 ---
 
@@ -660,14 +661,24 @@ type Session interface {
   ARIA labels on icon buttons, `prefers-reduced-motion` respected.
 - The mockup's look (colors, layout, components) is the visual spec.
 
-### 4.10 Author mode
-- Available on PRs you authored. Threads on reviewers' comments get "Ask the
-  agent to address this". The agent edits **in the PR worktree** (never your
-  clone), with permission prompts for edits and commands.
-- LGTMe shows the diff of the agent's changes. You approve, LGTMe commits
-  (message drafted by the agent, editable) and pushes to the PR branch **only
-  after explicit confirmation**. Push uses your git credentials. Replying "Done"
-  on the thread is optional.
+### 4.10 Author mode (phase 2; revised Nov 29, user decision)
+The author gets the same loop as the reviewer: discuss first, change later.
+- **Discuss.** On a PR you authored, the posted review comments (GitHub
+  threads, loaded by the phase 2 conversation work) show inline. Each one has
+  **Discuss with AI**: a thread with your agent, the same as a reviewer's, to
+  understand the comment, check whether the reviewer is right, and look at
+  options. The agent stays read-only here, like in review.
+- **Plan.** When you're done, **Make a plan** asks the agent for a fix plan
+  across the comments you discussed: per comment, what changes where and why,
+  or "no change" with a drafted reply. The plan is editable Markdown.
+- **Approve to apply.** Nothing is edited until you approve the plan. Then the
+  agent applies it **in the PR worktree** (never your clone), with the usual
+  permission prompts for commands. LGTMe shows the diff with undo and stop.
+- **Push.** You review the diff; LGTMe commits (message drafted, editable) and
+  pushes to the PR branch **only after explicit confirmation**, using your git
+  credentials. Replies to the reviewers are drafted, and posted when you say so.
+- **Or take the plan elsewhere:** copy it to apply with your agent in your own
+  checkout.
 - Fork PRs you authored: push to your fork's branch if the remote is known; otherwise disabled.
 
 ### 4.11 Re-review loop
