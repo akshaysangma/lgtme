@@ -6,7 +6,8 @@ import { Icon, SevChip, Spinner, Sr } from "./bits";
 import { Composer } from "./composer";
 import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
-import { setThreadCollapsed } from "./prefs";
+import { clock } from "./agentinfo";
+import { prefs, setThreadCollapsed } from "./prefs";
 import { SuggestionDiff, SuggestionEditor } from "./suggestion";
 import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
 import type { Anchor, ID, Message, Permission, Proposal, ToolStep } from "./types";
@@ -83,6 +84,13 @@ export function ThreadView({ id }: { id: string }) {
   }
 
   const lastDone = [...agentMsgs].reverse().find((m) => m.status === "done");
+  const term = prefs.value.terminal;
+  const termAfter = term && term.thread === id ? (msgs.some((m) => key(m.id) === term.after) ? term.after : key(msgs[msgs.length - 1]?.id ?? "")) : null;
+  const termNote = term && (
+    <div class="term-note" data-note="terminal" key="terminal">
+      <Icon name="term" /> Continued in terminal at {clock(term.at)}
+    </div>
+  );
   return (
     <div class={`ai-thread ${isPR ? "pr-level" : ""} ${waiting ? "waiting" : ""}`} id={`thread-${id}`} data-thread={id}>
       <div class="at-h">
@@ -101,7 +109,7 @@ export function ThreadView({ id }: { id: string }) {
       </div>
       <div class="at-msgs">
         {msgs.length === 0 && <div class="muted">Waiting for the question to arrive…</div>}
-        {msgs.map((m) =>
+        {msgs.map((m) => [
           m.role === "user" ? (
             <UserMsg key={key(m.id)} m={m} />
           ) : (
@@ -115,7 +123,8 @@ export function ThreadView({ id }: { id: string }) {
               findingsNote={t.kind !== "design"}
             />
           ),
-        )}
+          key(m.id) === termAfter && termNote,
+        ])}
       </div>
       {t.fresh ? (
         <FreshFoot threadId={t.id} busy={busy} />

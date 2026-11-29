@@ -285,6 +285,8 @@ textarea::placeholder { color: var(--text-subtle); }
 .pill.st-error .dot { background: var(--danger); }
 .pill.st-preparing { color: var(--warning); }
 .pill.warn { color: var(--warning); border-color: var(--warning); }
+button.pill.agent:hover { border-color: var(--accent-border); color: var(--text); }
+button.pill.agent[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-tint); }
 /* the agent's own permission mode, when it doesn't ask before actions */
 .mode { font-size: var(--fs-xs); color: var(--warning); border: 1px dashed var(--warning); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; cursor: help; }
 
@@ -331,6 +333,25 @@ textarea::placeholder { color: var(--text-subtle); }
 .mm-foot b { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .mm-def { flex: 1; min-width: 0; }
 .mm-foot .btn { flex: none; }
+
+/* agent details: the agent pill's panel, laid out like the model menu */
+.agent-menu { width: 440px; }
+.ad-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--s-3); margin: 0; padding: 0 var(--s-1); font-size: var(--fs-sm); }
+.ad-list dt { color: var(--text-subtle); }
+.ad-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+.ad-list code { font-size: var(--fs-xs); }
+.ad-term { display: flex; flex-direction: column; gap: var(--s-2); padding-top: var(--s-2); border-top: 1px solid var(--border); }
+.ad-term-h { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--s-1); font-size: var(--fs-sm); }
+.btn.is-disabled { opacity: 0.55; cursor: not-allowed; }
+.btn.is-disabled:hover { background: var(--raised-2); }
+.ad-cmd {
+  display: block; padding: var(--s-2); font-size: var(--fs-xs); line-height: 1.5; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-2);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
+}
+/* in a thread: where the conversation went on in a terminal */
+.term-note { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: var(--fs-xs); color: var(--text-muted); }
+.term-note .ico { width: 12px; height: 12px; }
 .model-used { font: var(--fs-xs) var(--font-mono); color: var(--text-subtle); }
 
 .banner { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: baseline; padding: 6px var(--s-5); font-size: var(--fs-md); border-bottom: 1px solid var(--border); flex: none; }

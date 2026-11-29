@@ -177,7 +177,10 @@ export interface AgentState {
   name: string;
   state: "idle" | "starting" | "busy" | "error";
   error?: string;
+  /** The PR's conversation: the open session's, else the one the next question resumes. */
   sessionId?: string;
+  /** The shell command that continues the conversation in a terminal (Claude Code, OpenCode). */
+  resumeCommand?: string;
   /** Once a session is open. "default": LGTMe asks before actions; anything else comes from the user's Claude Code settings. */
   permissionMode?: string;
   model?: ModelState;

@@ -166,6 +166,10 @@ choice sticks to the PR, and "Use as default" makes it the default for that
 agent. Switching keeps the conversation, and each answer shows which model wrote
 it. `LGTME_AGENT_MODEL` replaces the default while it's set.
 
+To carry on in your own terminal, click the agent in the PR header and copy the
+**Continue in terminal** command (Claude Code and OpenCode). It resumes the same
+conversation from the agent's folder; there, your agent's own rules apply.
+
 Whichever agent you use, it works in its own folder with the PR attached for
 reading, and goes through the same approvals. It feels like your own local
 session: your own MCP servers, connectors and skills load, with LGTMe's tools

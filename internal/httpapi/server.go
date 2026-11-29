@@ -141,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/prs/{owner}/{repo}/{number}/threads", s.handleCreateThread)
 	api("POST /api/prs/{owner}/{repo}/{number}/design", s.handleDesign)
 	api("PUT /api/prs/{owner}/{repo}/{number}/model", s.handleModel)
+	api("POST /api/prs/{owner}/{repo}/{number}/terminal", s.handleTerminal)
 	api("POST /api/prs/{owner}/{repo}/{number}/drafts", s.handleCreateDraft)
 	api("POST /api/prs/{owner}/{repo}/{number}/submit", s.handleSubmit)
 	api("GET /api/prs/{owner}/{repo}/{number}/file", s.handleFile)
@@ -468,6 +469,20 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.App.ChooseModel(r.Context(), ref, req.Model, req.SetDefault)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	info, err := s.App.ContinueInTerminal(r.Context(), ref)
 	if err != nil {
 		writeError(w, err)
 		return

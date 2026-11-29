@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/akshaysangma/lgtme/internal/agent"
 )
 
 // AgentModel is a model the fake agent offers.
@@ -109,7 +111,40 @@ func (s *Server) agentFor(pr string) AgentState {
 	a := s.agent
 	m := s.modelState(pr)
 	a.Model = &m
+	if s.hasThreads(pr) {
+		a.SessionID = SessionID
+		if s.opt.Agent == "opencode" {
+			a.SessionID = OpenCodeSessionID
+		}
+		var h agent.TerminalResumer
+		switch s.opt.Agent {
+		case "":
+			h = &agent.Claude{}
+		case "opencode":
+			h = &agent.OpenCode{}
+		}
+		if w := s.workspace; h != nil && w.State == "ready" && w.Home != "" {
+			a.ResumeCommand = "cd " + agent.ShellQuote(w.Home) + " && " + h.ResumeCommand(a.SessionID, w.Worktree)
+		}
+	}
 	return a
+}
+
+// The fake conversation's ids (Claude Code, OpenCode), once the PR has a
+// thread, and the agent's folder (LGTMe's clean folder) until SetHome.
+const (
+	SessionID         = "5f0c1a2e-7b3d-4e8f-9a6b-1c2d3e4f5a6b"
+	OpenCodeSessionID = "ses_dd823523dffeARZG0HfNB538YZ"
+	CleanHome         = "/home/dev/.lgtme/home/acme/payments"
+)
+
+func (s *Server) hasThreads(pr string) bool {
+	for _, t := range s.threads {
+		if t.pr == pr {
+			return true
+		}
+	}
+	return false
 }
 
 // ModelRequests returns what the UI sent to PUT …/model.
@@ -154,4 +189,33 @@ func (s *Server) chooseModel(w http.ResponseWriter, r *http.Request) (any, *apiE
 	a := s.agentFor(k)
 	s.emit("agent.state", a)
 	return a, nil
+}
+
+// RefuseTerminal makes POST …/terminal answer 409 busy, as when a question
+// starts between the UI's last update and the copy.
+func (s *Server) RefuseTerminal(refuse bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.terminalBusy = refuse
+}
+
+// TerminalCopies is how often the UI reported copying the resume command.
+func (s *Server) TerminalCopies() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.terminals
+}
+
+func (s *Server) continueInTerminal(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, _, e := s.pr(r)
+	if e != nil {
+		return nil, e
+	}
+	if s.agent.State == "busy" || s.terminalBusy {
+		return nil, &apiErr{status: http.StatusConflict, code: "busy", msg: "Wait for the answer to finish, then copy the command again."}
+	}
+	s.terminals++
+	return s.agentFor(k), nil
 }

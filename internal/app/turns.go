@@ -585,6 +585,7 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: sessHead})
 		ps.mu.Lock()
 		ps.sess, ps.sessHead, ps.sessModel = sess, sessHead, want
+		ps.lastSess, ps.lastLoaded = &store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir}, true
 		ps.mu.Unlock()
 		a.noteModels(sess)
 	}
@@ -627,6 +628,7 @@ func prContext(meta *github.PR, mergeBase string, files []diff.File, previousHea
 func (a *App) forgetSession(ps *prState) {
 	ps.mu.Lock()
 	ps.sessHead = ""
+	ps.lastSess, ps.lastLoaded = nil, true
 	ps.mu.Unlock()
 	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, a.cfg.Harness.ID())
 }
