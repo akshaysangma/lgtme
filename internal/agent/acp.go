@@ -190,7 +190,7 @@ func (s *acpSession) permission(req acp.PermissionRequest) acp.PermissionOutcome
 	if ctx == nil {
 		ctx = s.closeCtx // e.g. a sub-agent still working after the turn ended
 	}
-	tool, input := policyCall(req.ToolCall, s.spec.Cwd, s.spec.Worktree)
+	tool, input := policyCall(req.ToolCall, s.spec.Cwd)
 	allow, msg := false, "LGTMe can't ask for approval in this session."
 	if s.spec.Approve != nil {
 		allow, msg = s.spec.Approve(ctx, tool, input)
@@ -386,7 +386,7 @@ func (s *acpSession) toolEvent(tools map[string]*toolState, u acp.ToolCall, on f
 	// carries only its working folder), so wait for that.
 	if !t.started && (finished || c.Status == "in_progress") {
 		t.started = true
-		name, sum := displayCall(*c, s.spec.Cwd, s.spec.Worktree)
+		name, sum := displayCall(*c, s.spec.Cwd)
 		on(Event{Kind: ToolStart, ToolID: c.ID, ToolName: name, Summary: sum})
 	}
 	if finished && !t.ended {

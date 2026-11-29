@@ -58,6 +58,16 @@ func TestEvaluateTools(t *testing.T) {
 		{"edit dotdot", "Edit", map[string]any{"file_path": "/wt/../etc/hosts"}, Deny, "", "outside"},
 		{"edit relative escape", "Edit", map[string]any{"file_path": "../../.bashrc"}, Deny, "", "outside"},
 		{"edit sibling", "Edit", map[string]any{"file_path": "/wt-evil/a.go"}, Deny, "", "outside"},
+
+		// Calls touching several files ("file_paths"): every file is checked.
+		{"edit many inside", "Edit", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "/home/agent/b.md", "c.md"}}, Ask, "Edit wt/a.go and 2 more", "writes need your approval"},
+		{"edit many one outside", "Edit", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "/etc/hosts"}}, Deny, "Edit wt/a.go and 1 more", "blocked: /etc/hosts"},
+		{"edit many tilde", "Edit", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "~/.ssh/x"}}, Deny, "", "~/.ssh/x"},
+		{"write only file_paths", "Write", map[string]any{"file_paths": []string{"/wt/a", "/wt/b"}}, Ask, "Write wt/a and 1 more", ""},
+		{"edit file_paths not strings", "Edit", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{1}}, Ask, "", "isn't a string"},
+		{"read many inside", "Read", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "notes.md"}}, Allow, "Read wt/a.go and 1 more", ""},
+		{"read many one outside", "Read", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "/etc/passwd"}}, Ask, "Read wt/a.go and 1 more", "outside the allowed folders: /etc/passwd"},
+		{"read many tilde", "Read", map[string]any{"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "~/.ssh/x"}}, Ask, "", "~"},
 		{"edit tilde", "Edit", map[string]any{"file_path": "~/.bashrc"}, Deny, "Edit ~/.bashrc", "outside"},
 		{"edit no path", "Edit", map[string]any{}, Ask, "Edit a file", ""},
 		{"edit path not string", "Edit", map[string]any{"file_path": true}, Ask, "", ""},
@@ -247,6 +257,21 @@ func TestGitInPRSubfolderAsks(t *testing.T) {
 		v := Evaluate(Request{Tool: "Bash", Input: map[string]any{"command": cmd}, Worktree: wt, Home: home})
 		if v.Decision != Allow {
 			t.Errorf("Evaluate(%q) = %s (%s), want allow", cmd, v.Decision, v.Reason)
+		}
+	}
+}
+
+func TestManyFilesDetail(t *testing.T) {
+	v := Evaluate(Request{Tool: "Edit", Worktree: "/wt", Home: "/home/agent", Input: map[string]any{
+		"file_path": "/wt/a.go", "file_paths": []any{"/wt/a.go", "/wt/b.go"},
+		"edits": []any{
+			map[string]any{"file_path": "/wt/a.go", "old_string": "x", "new_string": "y"},
+			map[string]any{"file_path": "/wt/b.go", "new_string": "new file"},
+		},
+	}})
+	for _, want := range []string{"Files:\n  /wt/a.go\n  /wt/b.go", "/wt/a.go\nReplace:\nx\n\nWith:\ny", "/wt/b.go\nnew file"} {
+		if !strings.Contains(v.Detail, want) {
+			t.Errorf("detail lacks %q:\n%s", want, v.Detail)
 		}
 	}
 }

@@ -12,16 +12,16 @@ import (
 // (Claude Code's tool names and input shapes), so policy.Evaluate and "Allow
 // for this PR" work the same for every agent. home is the agent's working
 // folder: a shell command that runs elsewhere is shown (and checked) as
-// `cd <dir> && <command>`. worktree is the PR checkout. When a call touches
-// several files, the one outside home and worktree (if any) is the one
-// checked, so the policy sees the riskiest path.
+// `cd <dir> && <command>`. When a call touches several files, all of them
+// go into the input as "file_paths": the policy checks each, and the
+// permission card lists them.
 //
 // OpenCode sends its tool's id (Name) and input (RawInput). Gemini CLI sends
 // neither, only a Kind, a Title (the command, for shell calls), Locations and
 // diffs; MCP calls carry _meta["gemini-cli"].mcp. When a call can't be
 // understood well enough to check it, it's returned as an unknown tool, which
 // the policy always asks about.
-func policyCall(tc acp.ToolCall, home, worktree string) (string, map[string]any) {
+func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 	in := tc.RawInput
 	str := func(keys ...string) string {
 		for _, k := range keys {
@@ -37,7 +37,16 @@ func policyCall(tc acp.ToolCall, home, worktree string) (string, map[string]any)
 			locs = append(locs, l.Path)
 		}
 	}
-	loc := pickPath(locs, home, worktree)
+	loc := ""
+	if len(locs) > 0 {
+		loc = locs[0]
+	}
+	withAll := func(in map[string]any, paths []string) map[string]any {
+		if len(paths) > 1 {
+			in["file_paths"] = paths
+		}
+		return in
+	}
 	path := func(keys ...string) string {
 		if p := str(keys...); p != "" {
 			return p
@@ -89,9 +98,9 @@ func policyCall(tc acp.ToolCall, home, worktree string) (string, map[string]any)
 	case "write", "write_file":
 		return "Write", map[string]any{"file_path": path("path", "filePath", "file_path"), "content": str("content")}
 	case "patch", "apply_patch":
-		// A patch can touch several files: check the riskiest (loc) and
-		// show the whole patch.
-		return "Write", map[string]any{"file_path": loc, "content": str("patchText", "patch")}
+		// A patch can touch several files: all are checked, and the whole
+		// patch is shown.
+		return "Write", withAll(map[string]any{"file_path": loc, "content": str("patchText", "patch")}, locs)
 	case "webfetch", "web_fetch":
 		return "WebFetch", map[string]any{"url": str("url", "prompt")}
 	case "websearch", "web_search", "google_web_search":
@@ -111,24 +120,51 @@ func policyCall(tc acp.ToolCall, home, worktree string) (string, map[string]any)
 	case "execute":
 		return bash(tc.Title)
 	case "read":
-		return reads("Read", map[string]any{}, loc)
+		return reads("Read", withAll(map[string]any{}, locs), loc)
 	case "search":
 		return reads("Grep", map[string]any{"pattern": tc.Title}, loc)
 	case "edit", "delete", "move":
-		// Every diff and location counts: check the riskiest path, with its
-		// diff when there is one.
+		// Every diff and location counts.
 		paths := append([]string(nil), locs...)
-		diffs := map[string]acp.ToolCallContent{}
+		seen := map[string]bool{}
+		for _, p := range paths {
+			seen[p] = true
+		}
+		var diffs []acp.ToolCallContent
 		for _, c := range tc.Content {
-			if c.Type == "diff" && c.Path != "" {
+			if c.Type != "diff" {
+				continue
+			}
+			if c.Path == "" {
+				c.Path = loc
+			}
+			diffs = append(diffs, c)
+			if c.Path != "" && !seen[c.Path] {
+				seen[c.Path] = true
 				paths = append(paths, c.Path)
-				if _, seen := diffs[c.Path]; !seen {
-					diffs[c.Path] = c
-				}
 			}
 		}
-		p := pickPath(paths, home, worktree)
-		if c, ok := diffs[p]; ok {
+		if len(paths) > 1 {
+			var edits []any
+			for _, c := range diffs {
+				e := map[string]any{"file_path": c.Path, "new_string": c.NewText}
+				if c.OldText != nil {
+					e["old_string"] = *c.OldText
+				}
+				edits = append(edits, e)
+			}
+			in := map[string]any{"file_path": paths[0], "file_paths": paths}
+			if len(edits) > 0 {
+				in["edits"] = edits
+			}
+			return "Edit", in
+		}
+		p := ""
+		if len(paths) == 1 {
+			p = paths[0]
+		}
+		if len(diffs) > 0 {
+			c := diffs[0]
 			if c.OldText == nil {
 				return "Write", map[string]any{"file_path": p, "content": c.NewText}
 			}
@@ -174,32 +210,6 @@ func unknownCall(tc acp.ToolCall) (string, map[string]any) {
 	return name, in
 }
 
-// pickPath returns the first path outside home and worktree, else the first
-// path ("" for none). Relative paths are relative to home.
-func pickPath(paths []string, home, worktree string) string {
-	for _, p := range paths {
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(home, p)
-		}
-		if !within(home, p) && !within(worktree, p) {
-			return p
-		}
-	}
-	if len(paths) > 0 {
-		return paths[0]
-	}
-	return ""
-}
-
-// within reports whether p is root or below it (lexically).
-func within(root, p string) bool {
-	if root == "" {
-		return false
-	}
-	root, p = filepath.Clean(root), filepath.Clean(p)
-	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
-}
-
 // geminiMCP reads Gemini CLI's _meta["gemini-cli"].mcp {server_name, tool_name}.
 func geminiMCP(meta map[string]json.RawMessage) (server, tool string, ok bool) {
 	raw, found := meta["gemini-cli"]
@@ -235,11 +245,11 @@ func shellQuote(s string) string {
 
 // displayCall names a tool call for the UI: the policy name (so LGTMe's
 // own tools show as pr_diff, propose_comment…) and a one-line summary.
-func displayCall(tc acp.ToolCall, home, worktree string) (string, string) {
+func displayCall(tc acp.ToolCall, home string) (string, string) {
 	if tc.Name == "" && tc.Kind == "other" || tc.Name == "" && tc.Kind == "" {
 		return tc.Title, ""
 	}
-	tool, in := policyCall(tc, home, worktree)
+	tool, in := policyCall(tc, home)
 	b, _ := json.Marshal(in)
 	sum := ToolSummary(tool, b)
 	if sum == "" && tc.Title != "" && tc.Title != tc.Name && tc.Title != tool {

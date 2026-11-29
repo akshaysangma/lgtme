@@ -33,7 +33,10 @@ type Request struct {
 	// Tool is the agent's tool name: Bash, Read, Grep, Glob, LS, Edit, Write,
 	// MultiEdit, NotebookEdit, WebFetch, WebSearch, mcp__<server>__<tool>, …
 	Tool string
-	// Input is the tool's input as sent by the agent.
+	// Input is the tool's input as sent by the agent. Read, Edit and Write
+	// also accept "file_paths", a list of every file the call touches (for
+	// agents whose single call can touch several files); each is checked,
+	// and the summary and detail name them all.
 	Input map[string]any
 	// Worktree is the absolute path of the PR worktree (read-only inspection allowed).
 	Worktree string
@@ -254,6 +257,25 @@ func (s *scope) read() Verdict {
 			shown = s.display(abs)
 		}
 	}
+	extra, ok := filePaths(in)
+	if !ok {
+		return verdict(Ask, reasonBadPathInput, s.readSummary(""))
+	}
+	named := append([]string(nil), paths...) // files named by the call, not patterns
+	for _, p := range extra {
+		if strings.HasPrefix(p, "~") {
+			return verdict(Ask, reasonTilde, s.readSummary(p))
+		}
+		abs := resolve(s.home, p)
+		if abs == "" {
+			return verdict(Ask, reasonMissingPath, s.readSummary(p))
+		}
+		paths = append(paths, abs)
+		named = append(named, abs)
+		if shown == "" {
+			shown = s.display(abs)
+		}
+	}
 	if s.req.Tool == "Glob" {
 		// A Glob pattern is relative to its path (or the working folder);
 		// a pattern like ../../etc/* or /etc/* reaches outside it.
@@ -281,7 +303,7 @@ func (s *scope) read() Verdict {
 		}
 		paths = append(paths, s.home)
 	}
-	sum := s.readSummary(shown)
+	sum := s.readSummary(shown) + more(named)
 	for _, p := range paths {
 		if !s.inside(p) {
 			return verdict(Ask, "reads outside the allowed folders: "+p, sum)
@@ -327,24 +349,76 @@ func (s *scope) write() Verdict {
 	if s.req.Tool == "NotebookEdit" {
 		key = "notebook_path"
 	}
-	v, present := s.req.Input[key]
-	p, ok := v.(string)
-	if !present || !ok || p == "" {
+	var files []string
+	if v, present := s.req.Input[key]; present {
+		if p, ok := v.(string); ok && p != "" {
+			files = append(files, p)
+		}
+	}
+	extra, ok := filePaths(s.req.Input)
+	if !ok {
+		return verdict(Ask, reasonBadPathInput, strings.TrimSpace(verb)+" a file")
+	}
+	files = append(files, extra...)
+	if len(files) == 0 {
 		return verdict(Ask, reasonMissingPath, strings.TrimSpace(verb)+" a file")
 	}
-	if strings.HasPrefix(p, "~") {
-		// The agent may expand ~ to your home folder, which is outside.
-		return verdict(Deny, "writes outside the allowed folders are blocked: "+p, oneLine(verb+p))
+	var abs []string
+	for _, p := range files {
+		if strings.HasPrefix(p, "~") {
+			// The agent may expand ~ to your home folder, which is outside.
+			return verdict(Deny, "writes outside the allowed folders are blocked: "+p, oneLine(verb+p))
+		}
+		a := resolve(s.home, p)
+		if a == "" {
+			return verdict(Ask, reasonMissingPath, oneLine(verb+p))
+		}
+		abs = append(abs, a)
 	}
-	abs := resolve(s.home, p)
-	if abs == "" {
-		return verdict(Ask, reasonMissingPath, oneLine(verb+p))
-	}
-	sum := oneLine(verb + s.display(abs))
-	if !s.inside(abs) {
-		return verdict(Deny, "writes outside the allowed folders are blocked: "+abs, sum)
+	sum := oneLine(verb + s.display(abs[0]) + more(abs))
+	for _, a := range abs {
+		if !s.inside(a) {
+			return verdict(Deny, "writes outside the allowed folders are blocked: "+a, sum)
+		}
 	}
 	return verdict(Ask, reasonWritesAsk, sum)
+}
+
+// filePaths returns the optional "file_paths" input: every file a call
+// touches. ok is false if it isn't a list of strings.
+func filePaths(in map[string]any) (paths []string, ok bool) {
+	v, present := in["file_paths"]
+	if !present || v == nil {
+		return nil, true
+	}
+	switch l := v.(type) {
+	case []string:
+		return l, true
+	case []any:
+		for _, x := range l {
+			p, isStr := x.(string)
+			if !isStr {
+				return nil, false
+			}
+			if p != "" {
+				paths = append(paths, p)
+			}
+		}
+		return paths, true
+	}
+	return nil, false
+}
+
+// more is " and N more" when paths name more than one distinct file.
+func more(paths []string) string {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		seen[p] = true
+	}
+	if len(seen) <= 1 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d more", len(seen)-1)
 }
 
 // str returns in[key] if it is a string.
@@ -379,10 +453,16 @@ func detail(r Request) string {
 		return str(in, "url")
 	case "WebSearch":
 		return str(in, "query")
-	case "Write":
-		return str(in, "file_path") + "\n\n" + preview(str(in, "content"))
-	case "Edit":
-		return str(in, "file_path") + "\n\n" + preview(replacement(in))
+	case "Write", "Edit", "Read":
+		if files, _ := filePaths(in); len(files) > 1 {
+			return manyFiles(in, files)
+		}
+		switch r.Tool {
+		case "Write":
+			return str(in, "file_path") + "\n\n" + preview(str(in, "content"))
+		case "Edit":
+			return str(in, "file_path") + "\n\n" + preview(replacement(in))
+		}
 	case "MultiEdit":
 		var b strings.Builder
 		edits, _ := in["edits"].([]any)
@@ -419,6 +499,34 @@ func detail(r Request) string {
 		return string(b[:cut]) + fmt.Sprintf("\n… (%d more bytes)", len(b)-cut)
 	}
 	return string(b)
+}
+
+// manyFiles lists every file of a call that touches several, then the
+// changes ("edits": [{file_path, old_string?, new_string}]) or content.
+func manyFiles(in map[string]any, files []string) string {
+	var b strings.Builder
+	b.WriteString("Files:")
+	for _, f := range files {
+		b.WriteString("\n  " + f)
+	}
+	edits, _ := in["edits"].([]any)
+	var changes strings.Builder
+	for _, e := range edits {
+		m, _ := e.(map[string]any)
+		changes.WriteString("\n\n" + str(m, "file_path") + "\n")
+		if _, ok := m["old_string"]; ok {
+			changes.WriteString(replacement(m))
+		} else {
+			changes.WriteString(str(m, "new_string"))
+		}
+	}
+	if c := str(in, "content"); c != "" {
+		changes.WriteString("\n\n" + c)
+	}
+	if changes.Len() > 0 {
+		b.WriteString(preview(changes.String()))
+	}
+	return b.String()
 }
 
 func replacement(in map[string]any) string {

@@ -62,8 +62,9 @@ type Spec struct {
   (no path, or a named shell call without `rawInput.command`: its title is only a label) become
   unknown tools, which always ask; only Gemini's nameless `execute` calls use the title as the
   command. When a call touches several files (a patch; Gemini read, edit, delete and move calls
-  with several locations or diffs), the first path outside the agent's folder and the worktree is
-  the one checked, so a read outside asks and a write outside is denied.
+  with several locations or diffs), every path goes to the policy as `file_paths` (a LGTMe
+  extension to the Read/Edit/Write inputs): each is checked (outside or `~` → a read asks, a
+  write is denied), and the card says "Edit a.go and 2 more" and lists every file and change.
 - **OpenCode** (`opencode acp`, verified with 2.4.2): the worktree is attached with
   `additionalDirectories` (file access only; OpenCode loads config, commands and skills from the
   cwd, not from additional directories). OpenCode allows everything by default, so
@@ -72,7 +73,7 @@ type Spec struct {
   tools, sub-agents, skills, shell, edits, web access and anything new reach LGTMe's policy);
   `read`, `glob`, `grep` → allow, with `external_directory` → ask so paths outside the cwd and
   the worktree still ask; `question` → allow (LGTMe offers no forms, so OpenCode cancels
-  questions); `execute` (Code Mode) → deny, so each tool call is separate and checked;
+  questions); `todowrite` → allow (the agent's own to-do list); `execute` (Code Mode) → deny, so each tool call is separate and checked;
   `lgtme_propose_comment`, `lgtme_pr_diff`, `lgtme_pr_file` → allow, by exact name;
   `lgtme_approve` → deny. Agent-specific rules in the user's config and their saved approvals
   still apply after these. OpenCode's permission request for another server's MCP tool carries
@@ -218,7 +219,8 @@ type Decision string // "allow" | "ask" | "deny"
 type Request struct {
     Tool     string         // Claude tool name: Bash, Read, Grep, Glob, LS, Edit, Write, MultiEdit,
                             // NotebookEdit, WebFetch, WebSearch, mcp__<server>__<tool>, …
-    Input    map[string]any // the tool's input as sent by the agent
+    Input    map[string]any // the tool's input as sent by the agent; Read/Edit/Write also take
+                            // "file_paths" (every file of a multi-file call, each checked)
     Worktree string         // absolute path of the PR worktree (read-only inspection allowed)
     Home     string         // agent working folder (reads allowed, writes ask)
 }

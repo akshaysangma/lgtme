@@ -36,8 +36,9 @@ func (o *OpenCode) ID() string   { return "opencode" }
 // opencodeRules are LGTMe's permission rules, in OpenCode's V2 format. The
 // last matching rule wins. Everything asks (and so reaches LGTMe's policy)
 // unless allowed here: reads, globs and greps (paths outside the working
-// folder and the worktree still ask, through external_directory) and
-// LGTMe's three tools, by exact name.
+// folder and the worktree still ask, through external_directory), harmless
+// internal tools (question, todowrite) and LGTMe's three tools, by exact
+// name. Skills, sub-agents and everything else ask.
 var opencodeRules = []map[string]string{
 	{"action": "*", "resource": "*", "effect": "ask"},
 	{"action": "read", "resource": "*", "effect": "allow"},
@@ -47,6 +48,8 @@ var opencodeRules = []map[string]string{
 	// LGTMe offers no forms, so OpenCode cancels questions itself; asking
 	// first would only add a meaningless prompt.
 	{"action": "question", "resource": "*", "effect": "allow"},
+	// The agent's own to-do list: touches no files or processes.
+	{"action": "todowrite", "resource": "*", "effect": "allow"},
 	{"action": "execute", "resource": "*", "effect": "deny"},
 	{"action": "lgtme_propose_comment", "resource": "*", "effect": "allow"},
 	{"action": "lgtme_pr_diff", "resource": "*", "effect": "allow"},
