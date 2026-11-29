@@ -434,18 +434,25 @@ func TestAskFresh(t *testing.T) {
 	}
 }
 
-// A side remark is a finding like any other, marked as such.
+// A side remark is a finding like any other, marked as such: the agent
+// proposes what it mentions, and the user adds it in one click (#61).
 func TestProposeSideRemark(t *testing.T) {
 	e := newEnv(t, "someone")
 	e.view(t)
 	ps, _ := e.app.byKey(e.ref.Key())
 	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
 	if _, err := e.app.Bridge().Propose(context.Background(), e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
-		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Unrelated, but…", Evidence: "e", SideRemark: true}); err != nil {
+		QuotedLine: "func A() int { return 2 }", Severity: "nit", Body: "Unrelated, but…", Evidence: "e", SideRemark: true}); err != nil {
 		t.Fatal(err)
 	}
-	if props := e.view(t).Proposals; len(props) != 1 || !props[0].SideRemark || props[0].State != "proposed" {
+	props := e.view(t).Proposals
+	if len(props) != 1 || !props[0].SideRemark || props[0].State != "proposed" {
 		t.Fatalf("proposals = %+v", props)
+	}
+	// One click makes it a draft, with the agent's severity: no other agent turn.
+	d, err := e.app.AcceptProposal(context.Background(), props[0].ID, nil, nil)
+	if err != nil || d.Severity != "nit" || d.Body != "Unrelated, but…" {
+		t.Fatalf("draft = %+v, %v", d, err)
 	}
 }
 

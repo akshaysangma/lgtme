@@ -272,7 +272,8 @@ func newMCPServer(c *client) *mcp.Server {
 		"Use only for issues worth raising with the author (correctness, security, data, clear simplifications), not style nits unless asked. " +
 		"The user decides whether to post it. Anchor it to lines in the PR's diff; quoted_line must be the exact text of end_line. " +
 		"Add suggestion only when you are confident of the exact replacement code for the anchored lines and it is small (a few lines); otherwise describe the fix in body. " +
-		"For an issue you noticed that isn't part of the user's question, propose it with side_remark set to true rather than only mentioning it in your answer."},
+		"For an issue you noticed that isn't part of the user's question, propose it with side_remark set to true rather than only mentioning it in your answer. " +
+		"Propose every verified issue you mention instead of asking whether to; the user dismisses what they don't want."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a ProposeArgs) (*mcp.CallToolResult, any, error) {
 			text, err := c.call(ctx, "propose_comment", a)
 			if err != nil {
