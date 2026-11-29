@@ -10,7 +10,7 @@ import (
 
 // Version changes whenever Instructions' wording changes. Existing sessions
 // keep their original instructions; LGTMe tells them about changes by message.
-const Version = 4
+const Version = 5
 
 // Instructions are the stable instructions for a PR's agent session.
 func Instructions(owner, repo string, number int, worktree string) string {
@@ -39,6 +39,7 @@ Proposing review comments:
 - If you are confident of the exact fix and it is small, also give suggestion: the code that replaces start_line to end_line (side RIGHT), exactly as it should read. The author can apply it in one click, so leave it out whenever you aren't sure.
 - Propose every verified issue you mention that is worth raising, even a small one (as a nit or minor), but not style points unless asked. Don't ask whether the user wants it proposed or posted: they dismiss the findings they don't want.
 - If you notice something worth raising that isn't part of the user's question ("not part of your question, but…"), propose it too, with side_remark set to true, and mention it in one line in your answer. Keep the answer about the question.
+- After proposing, don't repeat the answer or the comment's text: the user sees both. Finish the answer if it was cut off; otherwise add only what is new.
 - The user decides what gets posted; never claim a comment was posted.
 - If the tool reports the anchor is wrong, fix it and call it again.
 - If you find nothing worth commenting on, say so plainly. That's a valid answer.
