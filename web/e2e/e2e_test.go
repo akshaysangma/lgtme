@@ -471,7 +471,7 @@ func TestOwnPRLightThemeAndErrors(t *testing.T) {
 	h.run(chromedp.Evaluate(`sessionStorage.clear()`, nil))
 	h.allow = append(h.allow, "/api/session", "/submit")
 	h.run(chromedp.Navigate(h.base + "/#k=" + key + "&pr=acme/payments/479"))
-	h.waitJS("expired screen", `document.querySelector('.gate') && document.querySelector('.gate h1').textContent.includes('expired')`)
+	h.waitJS("expired screen", `document.querySelector('.gate h1')?.textContent.includes('expired')`)
 
 	// Own PR: only Comment, preselected; a head_moved error is explained.
 	h.run(chromedp.Navigate(h.base + "/#k=" + h.srv.NewKey() + "&pr=acme/payments/479"))
@@ -531,7 +531,8 @@ func TestOwnPRLightThemeAndErrors(t *testing.T) {
 	h.waitJS("live again", `!document.querySelector('.pill.warn')`)
 	h.srv.SetWorkspace("error", "git fetch failed")
 	h.srv.SetAgentError("The agent CLI is not logged in. Run `claude` once to log in.")
-	h.waitJS("errors shown", `document.querySelector('[data-banner="workspace"]').textContent.includes('git fetch failed') && document.querySelector('[data-banner="agent"]')`)
+	// The banners arrive with the events: wait for them (?.), don't read a missing one.
+	h.waitJS("errors shown", `document.querySelector('[data-banner="workspace"]')?.textContent.includes('git fetch failed') && document.querySelector('[data-banner="agent"]')`)
 	h.shot("errors")
 
 	h.noConsoleErrors()
