@@ -62,6 +62,14 @@ func (a *approver) approve(_ context.Context, tool string, input map[string]any)
 	return false, "denied in test"
 }
 
+// got returns a copy of the approvals so far. The approver runs on the
+// client's reader goroutine; tests must read its calls under the lock.
+func (a *approver) got() []approval {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]approval(nil), a.calls...)
+}
+
 func codexSpec(t *testing.T) Spec {
 	return Spec{
 		Cwd: t.TempDir(), Worktree: t.TempDir(), Instructions: "Review carefully.", Model: "gpt-test",
@@ -224,8 +232,8 @@ func TestCodexCommandApproval(t *testing.T) {
 			if res.Text != want {
 				t.Errorf("text = %q, want %q", res.Text, want)
 			}
-			if len(a.calls) != 1 || a.calls[0].tool != "Bash" || a.calls[0].input["command"] != "go test ./..." || a.calls[0].input["cwd"] != spec.Cwd {
-				t.Fatalf("approvals = %+v", a.calls)
+			if calls := a.got(); len(calls) != 1 || calls[0].tool != "Bash" || calls[0].input["command"] != "go test ./..." || calls[0].input["cwd"] != spec.Cwd {
+				t.Fatalf("approvals = %+v", calls)
 			}
 			var start, end *Event
 			for i := range evs {
@@ -245,7 +253,7 @@ func TestCodexCommandApproval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := a.calls[1].input["command"]; got != "cd "+spec.Worktree+" && go test ./..." {
+			if got := a.got()[1].input["command"]; got != "cd "+spec.Worktree+" && go test ./..." {
 				t.Errorf("command = %q", got)
 			}
 		})
@@ -277,7 +285,7 @@ func TestCodexSymlinkedFolders(t *testing.T) {
 		}
 	}
 	want := []string{"go test ./...", "cd " + spec.Worktree + " && go test ./...", filepath.Join(spec.Worktree, "new", "f.go")}
-	for i, c := range a.calls {
+	for i, c := range a.got() {
 		got, _ := c.input["command"].(string)
 		if c.tool == "Edit" {
 			got, _ = c.input["file_path"].(string)
@@ -307,7 +315,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 	if res, _, err := codexAsk(t, sess, "[network]"); err != nil || res.Text != "decision: accept" {
 		t.Fatalf("network: %+v, %v", res, err)
 	}
-	if c := a.calls[0]; c.tool != "WebFetch" || c.input["url"] != "https://example.com" {
+	if c := a.got()[0]; c.tool != "WebFetch" || c.input["url"] != "https://example.com" {
 		t.Errorf("network approval = %+v", c)
 	}
 
@@ -316,7 +324,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 	if err != nil || res.Text != "decision: accept" {
 		t.Fatalf("edit: %+v, %v", res, err)
 	}
-	if c := a.calls[1]; c.tool != "Edit" || c.input["file_path"] != file || !strings.Contains(c.input["new_string"].(string), "+b") {
+	if c := a.got()[1]; c.tool != "Edit" || c.input["file_path"] != file || !strings.Contains(c.input["new_string"].(string), "+b") {
 		t.Errorf("edit approval = %+v", c)
 	}
 	if evs[0].Kind != ToolStart || evs[0].ToolName != "Edit" || evs[0].Summary != file {
@@ -350,7 +358,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 		t.Errorf("granted fileSystem = %v", fsys)
 	}
 	tools := []string{}
-	for _, c := range a.calls {
+	for _, c := range a.got() {
 		tools = append(tools, c.tool)
 	}
 	if strings.Join(tools, ",") != "WebFetch,Read,Write" {
