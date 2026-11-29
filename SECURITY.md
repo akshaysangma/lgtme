@@ -22,13 +22,16 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   and symlinks in a PR are checked out as plain files.
 - **Asks before acting.** Read-only inspection inside the checkout is allowed;
   writes outside it are denied; anything that runs code asks you first, showing
-  the full command. Credentials (tokens, cloud keys, SSH agent) are stripped from
-  the agent's environment.
+  the full command. Credentials (tokens, API keys, the SSH agent) are stripped
+  from the agent's environment, except the cloud credentials Claude Code itself
+  needs when it's set up for Amazon Bedrock or Google Vertex.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
   twice.
 - **Signed releases.** Every release's checksums are signed with the project's
-  ed25519 key; `lgtme update` and the installer verify them.
+  ed25519 key. `lgtme update` always verifies the signature; the installer
+  verifies it when OpenSSL 3 is available and otherwise warns and checks the
+  checksum alone.
 
 ## What CI checks
 

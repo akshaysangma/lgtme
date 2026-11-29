@@ -62,10 +62,19 @@ more screenshots in [`docs/demo/`](docs/demo/).
 You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and Claude Code
 logged in (`claude`).
 
+Only release candidates exist so far, and the repository is still private, so
+for now install with `gh` (logged in with access to the repo):
+
 ```sh
-curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
+gh api -H 'Accept: application/vnd.github.raw' 'repos/akshaysangma/lgtme/contents/scripts/install.sh?ref=develop' | sh -s -- --channel rc
 lgtme doctor                       # checks git and your GitHub login
 lgtme open owner/repo#123          # opens the PR in your browser
+```
+
+Once v0.1.0 is out and the repository is public, this one-liner will do:
+
+```sh
+curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
 ```
 
 Run `lgtme open` from inside your clone of the repo and the agent works there,
@@ -80,8 +89,8 @@ branch). From anywhere else, it gets a clean folder of its own.
 | `lgtme update` | Updates LGTMe in place (see [Updating](#updating)) |
 | `lgtme version` | Prints the version |
 
-Everything LGTMe keeps (checkouts, drafts, conversations) lives in `~/.lgtme`.
-Each machine keeps its own; nothing is synced anywhere.
+LGTMe keeps its data (checkouts, drafts, conversations) in `~/.lgtme`, or in
+`$LGTME_HOME` if you set it. Each machine keeps its own; nothing is synced anywhere.
 
 ## Status
 
@@ -95,32 +104,23 @@ See [FEATURES.md](FEATURES.md) and [PLAN.md](PLAN.md).
 
 ## Install options
 
-The one-liner above installs to `~/.local/bin/lgtme`, never uses `sudo`, and tells
-you the line to add if that folder isn't on your `PATH`. Some variations:
+The installer puts `lgtme` in `~/.local/bin`, never uses `sudo`, and tells you the
+line to add if that folder isn't on your `PATH`. It takes a few options, the same
+whichever way you fetch it:
 
 ```sh
-# release candidates, or one exact version
-curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh -s -- --channel rc
-curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh -s -- --version v0.2.0
-
-# somewhere else
-curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh -s -- --dir ~/bin
-
-# with Go
-go install github.com/akshaysangma/lgtme/cmd/lgtme@latest
+... | sh -s -- --channel rc          # release candidates
+... | sh -s -- --version v0.1.0-rc.7 # one exact version
+... | sh -s -- --dir ~/bin           # somewhere else
 ```
 
-The installer checks the download against the release's signed checksums. Full
-signature checks need OpenSSL 3; on macOS, which ships LibreSSL, it says so and
-checks the checksum alone (`lgtme update` always checks signatures). If any check
-fails, nothing is installed.
+Or with Go: `go install github.com/akshaysangma/lgtme/cmd/lgtme@latest`.
 
-**While the repository is private,** anonymous downloads get a 404, so log in
-with `gh auth login` first (or set `GH_TOKEN`) and fetch the script with `gh`:
-
-```sh
-gh api -H 'Accept: application/vnd.github.raw' 'repos/akshaysangma/lgtme/contents/scripts/install.sh?ref=develop' | sh -s -- --channel rc
-```
+The installer checks the download against the release's checksums, and verifies
+the checksums' signature when OpenSSL 3 is available. Without it (macOS ships
+LibreSSL; some systems have no `openssl` at all) it warns and relies on the
+checksum alone. `lgtme update` always verifies signatures. If any check fails,
+nothing is installed.
 
 **By hand:** download `lgtme_<version>_<os>_<arch>.tar.gz` from
 [Releases](https://github.com/akshaysangma/lgtme/releases), then:
@@ -134,8 +134,9 @@ xattr -d com.apple.quarantine ~/.local/bin/lgtme   # macOS, first manual downloa
 The binaries aren't notarized yet, so macOS blocks a file your browser
 downloaded until you remove the quarantine flag. Updates don't need this.
 
-**Uninstall:** `rm ~/.local/bin/lgtme`, and `rm -rf ~/.lgtme` if you want your
-data gone too.
+**Uninstall:** `rm ~/.local/bin/lgtme ~/.local/bin/lgtme.old`. To remove your
+data too: `rm -rf ~/.lgtme` and the update-check cache (`~/.cache/lgtme` on
+Linux, `~/Library/Caches/lgtme` on macOS).
 
 ## Updating
 
