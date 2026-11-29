@@ -62,8 +62,9 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
   until you submit one review, under your name.
 - **Asks before it acts.** Reading the PR is silent. Running anything (tests, a
-  build, a web fetch) asks first, with the full command shown and "Allow once",
-  "Allow for this PR" or "Deny". If your agent is set to a mode that doesn't
+  build, a web fetch) asks first, with the full command shown when the agent
+  sends it, and "Allow once", "Allow for this PR" or "Deny". What you allow runs
+  as you, so it can reach your credentials (`gh auth token`, `~/.ssh`). If your agent is set to a mode that doesn't
   ask, LGTMe respects that.
 - **Shows the shape first.** "Explain the design" asks the agent for the design
   of the change: new and changed types, signatures and the call flow, each
@@ -161,7 +162,7 @@ Gemini CLI, a call whose input LGTMe can't see says so and asks every time.
   experimental.
 
 `LGTME_ALWAYS_ASK=1` makes LGTMe ask before any action, whatever your agent's
-mode. If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
+mode (a command one of your own Codex rules allows still runs without asking). If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
 (Claude Code), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN` or `LGTME_CODEX_BIN`.
 
 ## Status

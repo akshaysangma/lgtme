@@ -28,9 +28,16 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   configuration would run the branch's code through what it loads (a hook's
   script, an MCP server's modules), so the agent gets a clean folder instead,
   and the agent pill says why.
-- **Asks before acting.** Read-only inspection inside the checkout is allowed;
-  writes outside it are denied; anything that runs code asks you first, showing
-  the full command. GitHub tokens, the SSH agent and other credential-looking
+- **Asks before acting.** Read-only inspection inside the PR checkout and the
+  agent's folder is allowed without asking (when that folder is your clone,
+  that includes its ignored files, such as `.env`); writes outside them are
+  denied; anything else asks you first, showing the full command or input when
+  the agent sends it. When it doesn't (some MCP calls from OpenCode and Gemini
+  CLI), the card says LGTMe can't see what the call will do, and it can only be
+  allowed once. A command you allow, such as running the PR's tests ("Runs code
+  from this PR"), runs as you: it can use `gh auth token`, git credential
+  helpers, `~/.ssh` and cloud credential files, whatever is stripped from its
+  environment. GitHub tokens, the SSH agent and other credential-looking
   variables are stripped from the agent's environment. Kept on purpose: the
   agent's own model-provider credentials (for Claude Code, its Anthropic
   credentials, and the cloud credentials it needs when it's set up for Amazon
@@ -54,7 +61,8 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   agent's folder.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
-  twice.
+  twice. LGTMe itself posts nothing else; a tool of your own MCP servers that
+  you allow (a GitHub server's "add comment", say) can.
 - **Signed releases.** Every release's checksums are signed with the project's
   ed25519 key. `lgtme update` always verifies the signature; the installer
   verifies it when OpenSSL 3 is available and otherwise warns and checks the
