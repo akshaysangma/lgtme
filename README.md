@@ -44,7 +44,7 @@ more screenshots in [`docs/demo/`](docs/demo/).
 ## What it does
 
 - **Asks your own agent, on your machine.** LGTMe drives the coding agent you
-  already pay for and are logged in to (Claude Code today). It never proxies or
+  already pay for and are logged in to: Claude Code, OpenCode or Gemini CLI. It never proxies or
   resells AI usage, and your code only goes where your agent already sends it.
 - **Works on the real checkout.** Each PR gets its own worktree at the exact head
   commit, so the agent can read callers, tests and history, not just the diff.
@@ -59,15 +59,15 @@ more screenshots in [`docs/demo/`](docs/demo/).
 
 ## Get started
 
-You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and Claude Code
-logged in (`claude`).
+You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
+logged in: Claude Code (`claude`), OpenCode (`opencode auth login`) or Gemini CLI.
 
 Only release candidates exist so far, and the repository is still private, so
 for now install with `gh` (logged in with access to the repo):
 
 ```sh
 gh api -H 'Accept: application/vnd.github.raw' 'repos/akshaysangma/lgtme/contents/scripts/install.sh?ref=develop' | sh -s -- --channel rc
-lgtme doctor                       # checks git and your GitHub login
+lgtme doctor                       # checks git, your GitHub login and your agents
 lgtme open owner/repo#123          # opens the PR in your browser
 ```
 
@@ -85,19 +85,47 @@ branch). From anywhere else, it gets a clean folder of its own.
 | --- | --- |
 | `lgtme open owner/repo#N` | Opens a PR for review (starts LGTMe if it isn't running). A PR URL works too |
 | `lgtme serve` | Runs LGTMe in the foreground (`-port`, `-v`) |
-| `lgtme doctor` | Checks git and your GitHub login |
+| `lgtme doctor` | Checks git, your GitHub login and which agents are installed |
 | `lgtme update` | Updates LGTMe in place (see [Updating](#updating)) |
 | `lgtme version` | Prints the version |
 
 LGTMe keeps its data (checkouts, drafts, conversations) in `~/.lgtme`, or in
 `$LGTME_HOME` if you set it. Each machine keeps its own; nothing is synced anywhere.
 
+### Choosing your agent
+
+Claude Code is the default. To use another agent, set `LGTME_AGENT` when LGTMe
+starts:
+
+```sh
+LGTME_AGENT=opencode lgtme serve   # or gemini; claude is the default
+```
+
+`LGTME_AGENT_MODEL` picks a model in the agent's own naming; otherwise the
+agent's default applies. Whichever agent you use, it works in its own folder
+with the PR attached for reading, gets only LGTMe's tools on top of its own,
+and goes through the same approvals:
+
+- **Claude Code:** your own permission mode applies.
+- **OpenCode:** it allows everything by default, so LGTMe adds rules for its
+  sessions only (your config files stay untouched): anything beyond reading
+  the PR and its own folder asks you first. When you deny something, OpenCode
+  ends that answer; ask again to carry on.
+- **Gemini CLI:** runs in its `default` approval mode unless your own
+  `~/.gemini/settings.json` picks another. I haven't tried it against the real
+  CLI yet, so treat it as experimental.
+
+`LGTME_ALWAYS_ASK=1` makes LGTMe ask before any action, whatever your agent's
+mode. If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
+(Claude Code), `LGTME_OPENCODE_BIN` or `LGTME_GEMINI_BIN`.
+
 ## Status
 
 LGTMe is young: release candidates of v0.1 are out, and I use it to review its
 own pull requests. Things will change, and I'd love to hear what gets in your way.
 
-Coming next: OpenCode, Gemini CLI and OpenAI Codex as agents, a "design view" that
+OpenCode works as an agent now, Gemini CLI is wired up but not yet tried against
+the real CLI, and OpenAI Codex is coming. Also next: a "design view" that
 shows the shape of a change before its lines, and checks that a PR does what its
 issue says. Further out, and only if you turn it on: learning your review style.
 See [FEATURES.md](FEATURES.md) and [PLAN.md](PLAN.md).

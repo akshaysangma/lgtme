@@ -15,8 +15,76 @@ Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
   `state/lgtme.db` (SQLite), `state/server.json` (port, pid; 0600), `state/cli.token` (0600),
   `state/bridge.token` (0600), `state/bridge.sock` (unix socket, 0600), `repos/<o>/<r>.git`,
   `wt/<o>/<r>/<n>`, `home/<o>/<r>`, `logs/`.
-- Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT_MODEL`,
-  `LGTME_AGENT_BIN` (path of `claude`), `LGTME_NO_BROWSER=1`.
+- Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT`
+  (`claude` default, `opencode`, `gemini`), `LGTME_AGENT_MODEL`, `LGTME_AGENT_BIN` (path of
+  `claude`), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_NO_BROWSER=1`.
+
+## Agents (`internal/agent`, `internal/acp`)
+
+```go
+type Spec struct {
+    Key, ResumeID, Cwd, Worktree, Instructions, Model string
+    Bridge  []string // command that starts `lgtme mcp-bridge` for this session
+    // Approve asks LGTMe whether the agent may run a tool call (policy, remembered
+    // "Allow for this PR" actions, then the user). tool uses LGTMe's policy vocabulary
+    // (Bash, Read, Edit, Write, WebFetch, …); input follows Claude Code's shapes.
+    Approve func(ctx context.Context, tool string, input map[string]any) (allow bool, message string)
+}
+```
+
+- **One approval path.** `App.approve(ctx, prKey, tool, input)` (`internal/app/approve.go`) runs
+  `policy.Evaluate`, then the PR's remembered "Allow for this PR" actions, then a pending
+  `Permission` the UI answers. Claude Code reaches it through the bridge's `approve` tool
+  (`--permission-prompt-tool`); ACP agents through `Spec.Approve`, which the app sets on every
+  session. The agent's own "always allow" is never chosen (it would save rules in the user's
+  project); LGTMe remembers instead.
+- **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
+  override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
+  every row (Claude Code, OpenCode, Gemini CLI, Codex) with path and version.
+- **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
+  (no client fs or terminal), `session/new` with `cwd` = `Spec.Cwd` and LGTMe's bridge in
+  `mcpServers`, `additionalDirectories: [worktree]` when advertised, `session/resume` when
+  advertised (else `session/load`, whose replay is dropped), `session/prompt` with
+  `session/update` streaming, `session/cancel`, `session/request_permission`. The agent runs in
+  its own process group; a cancelled turn that doesn't end within 5 s kills it
+  (`ErrSessionDead`, then resumed). Errors: missing binary → `ErrAgentNotFound`; process exit →
+  `ErrSessionDead`; `session/resume` or `session/prompt` saying the session is unknown (invalid
+  params) → `ErrSessionLost`; `auth_required` and provider 401/429/529 → `auth`, `rate_limit`,
+  `overloaded`. The instructions go with the first prompt of each process as an
+  `audience: ["assistant"]` block (ACP has no system prompt), with LGTMe's tool names rewritten
+  to the agent's (`lgtme_pr_diff` for OpenCode).
+- **Tool vocabulary** (`internal/agent/acptools.go`): OpenCode sends its tool id and input
+  (`shell {command, cwd}`, `read {path}`, `edit {path, oldString, newString}`, `write`,
+  `patch`, `webfetch`, `websearch`, `lgtme_<tool>`, …); Gemini CLI sends only a kind, a title
+  (the command, for shell), locations and diffs, plus `_meta["gemini-cli"].mcp` for MCP calls.
+  Both map to `Bash`/`Read`/`Edit`/`Write`/`WebFetch`/`mcp__lgtme__<tool>`; a shell command run
+  outside the agent's folder is checked as `cd <dir> && <command>`. Calls that can't be read
+  (no path, no command) become unknown tools, which always ask.
+- **OpenCode** (`opencode acp`, verified with 2.4.2): the worktree is attached with
+  `additionalDirectories` (file access only; OpenCode loads config, commands and skills from the
+  cwd, not from additional directories). OpenCode allows everything by default, so
+  `OPENCODE_CONFIG_CONTENT` (applied after global and project config; the user's own inline
+  config is kept) adds: `shell`, `edit`, `webfetch`, `websearch`, `external_directory` → ask;
+  `execute` (Code Mode) → deny, so each tool call is separate and checked; `lgtme_*` → allow;
+  `lgtme_approve` → deny. Agent-specific rules in the user's config and their saved approvals
+  still apply after these. A rejected permission ends OpenCode's turn (`stopReason:
+  cancelled`); LGTMe reports that as a finished answer with a note, not as "Stopped".
+  Sub-agent (child session) updates are hidden; their permission requests are still answered.
+- **Gemini CLI** (`gemini --acp`, or `--experimental-acp` on versions whose `--help` lacks
+  `--acp`): no `additionalDirectories`, so the worktree is attached with
+  `--include-directories` and LGTMe refuses to start when `context.loadMemoryFromIncludeDirectories`
+  is on (in the user's or the working folder's settings), so the PR's `GEMINI.md` isn't loaded.
+  Flags (each only if `--help` lists it): `--allowed-mcp-server-names lgtme`, `--approval-mode
+  default` unless the user's own `~/.gemini/settings.json` sets `general.defaultApprovalMode`
+  (reported as the permission mode), `--skip-trust` (an untrusted folder wouldn't connect MCP
+  servers), `--model`. **Live verification pending:** Gemini CLI isn't installed where this was
+  built; the adapter is tested against the fake agent only (`go test -tags live -run
+  TestLiveGemini ./internal/agent/` runs it when `gemini` is on PATH).
+- **Tests:** `internal/acp/acptest` is a scripted fake ACP agent (the test binary re-executed),
+  with OpenCode and Gemini flavours: streaming, tool calls, permissions allow/deny/cancel,
+  cancel, an agent ignoring cancel, crash, resume and load, error kinds, and the app's full
+  permission round trip (`internal/app/acp_test.go`). Live: `go test -tags live -run TestLive
+  ./internal/agent/` (real `opencode acp`, real `lgtme mcp-bridge`).
 
 ## Package interfaces (Go)
 
