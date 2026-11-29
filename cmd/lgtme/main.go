@@ -261,6 +261,12 @@ func runDoctor(ctx context.Context, args []string) int {
 			if v := a.version(ctx, path); v != "" {
 				detail += " (" + v + ")"
 			}
+			if !a.loggedIn(ctx, path) {
+				status, detail = "--  ", detail+"; not logged in (run `"+a.login+"`)"
+				if a.id == selected.id {
+					status, ok = "FAIL", false
+				}
+			}
 		}
 		switch {
 		case a.harness == nil:
@@ -275,7 +281,7 @@ func runDoctor(ctx context.Context, args []string) int {
 	}
 	if installed == 0 {
 		ok = false
-		fmt.Println("FAIL  no agent CLI found: install Claude Code, OpenCode or Gemini CLI")
+		fmt.Println("FAIL  no agent CLI found: install Claude Code, OpenCode, Gemini CLI or Codex")
 	}
 	if !ok {
 		return 1
