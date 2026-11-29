@@ -1,0 +1,62 @@
+# Security
+
+LGTMe runs on your machine, reads pull requests written by other people, and
+drives an AI agent that can run commands. I take that seriously, and this page
+says how.
+
+## Reporting a problem
+
+Please don't open a public issue for a security problem. Use GitHub's private
+vulnerability reporting ("Report a vulnerability" on the Security tab) once the
+repository is public; until then, contact the maintainer directly through GitHub.
+I'll acknowledge reports within a few days and keep you posted while it's fixed.
+
+## How LGTMe protects you
+
+- **Local only.** The UI and API listen on `127.0.0.1`, check the `Host` header
+  (so DNS rebinding doesn't work), refuse cross-site requests, and need a session
+  token that only `lgtme open` can mint, with a one-time key in the URL.
+- **PR code is untrusted.** The agent reads the PR from a separate worktree that
+  is never its working folder, so the PR's own agent config (`CLAUDE.md`,
+  settings, skills) isn't loaded. Git runs with `safe.bareRepository=explicit`,
+  and symlinks in a PR are checked out as plain files.
+- **Asks before acting.** Read-only inspection inside the checkout is allowed;
+  writes outside it are denied; anything that runs code asks you first, showing
+  the full command. GitHub tokens, the SSH agent and other credential-looking
+  variables are stripped from the agent's environment. Kept on purpose: the
+  agent's own Anthropic/Claude credentials, and the cloud credentials Claude
+  Code needs when it's set up for Amazon Bedrock or Google Vertex.
+- **Nothing is posted without you.** Reviews are submitted only when you press
+  Submit, never retried blindly, and reconciled so a lost response can't post
+  twice.
+- **Signed releases.** Every release's checksums are signed with the project's
+  ed25519 key. `lgtme update` always verifies the signature; the installer
+  verifies it when OpenSSL 3 is available and otherwise warns and checks the
+  checksum alone.
+
+## What CI checks
+
+Every pull request and release build runs a `security` job alongside the tests:
+
+| Check | What it catches |
+| --- | --- |
+| `govulncheck` | Known vulnerabilities in reachable Go code and the standard library |
+| `staticcheck` | Bugs and suspicious code |
+| `gosec` | Insecure patterns; fails on medium severity and up. Each `#nosec` carries a justification |
+| `gitleaks` | Secrets in the full git history (pinned, checksum-verified binary) |
+| `zizmor` | Insecure GitHub Actions workflows and Dependabot config |
+| Go fuzzing (nightly) | Panics and broken invariants in version parsing, PR references and agent stream decoding |
+
+All tool versions are pinned. Third-party actions are pinned to full commit SHAs,
+and checkouts don't keep credentials, except in the release job, which pushes the
+tag. Workflow tokens are read-only except `contents: write` in the release job and
+`pull-requests: write` in the job that maintains the release PR. Dependabot opens
+weekly grouped updates. Each release ships an SPDX SBOM per archive, listed in the
+signed `checksums.txt`.
+
+## Before the repository goes public
+
+Turn on GitHub secret scanning with push protection, CodeQL, Dependabot alerts,
+private vulnerability reporting, and branch protection (or rulesets) for `main`
+and `develop` that require the CI checks. Consider moving `LGTME_SIGNING_KEY`
+into a protected `release` environment.
