@@ -668,6 +668,10 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .src.you { color: var(--text-muted); }
 .unedited { font-size: var(--fs-xs); color: var(--warning); border: 1px dashed var(--warning); border-radius: var(--r-pill); padding: 0 6px; white-space: nowrap; }
 .prop-tag { font-size: var(--fs-xs); color: var(--accent); border: 1px dashed var(--accent-border); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; }
+/* a finding outside the question, and an answer from a fresh session: small neutral labels */
+.side-tag, .fresh-tag { font-size: var(--fs-xs); color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; }
+.fresh-foot { display: flex; gap: var(--s-2); align-items: center; justify-content: space-between; font-size: var(--fs-sm); }
+.cb-note { font-size: var(--fs-xs); }
 
 /* ---------------------------------------------------------------- AI threads */
 .ai-thread { border-color: var(--accent-border); overflow: hidden; scroll-margin-top: 48px; }

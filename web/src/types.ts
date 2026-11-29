@@ -63,6 +63,8 @@ export interface Thread {
   /** design: a PR-level thread that asked for the design overview. */
   kind: "pr" | "lines" | "design";
   anchor: Anchor | null;
+  /** Answered in a separate, one-question session that didn't see the PR's conversation. */
+  fresh?: boolean;
   messages: Message[] | null;
 }
 
@@ -101,6 +103,8 @@ export interface Proposal {
   agentAnchor?: Anchor;
   /** The agent's exact replacement for the anchored lines (RIGHT side only), posted as a suggestion block. */
   suggestion?: string;
+  /** Not part of what the user asked: the agent noticed it on the way. */
+  sideRemark?: boolean;
 }
 
 export interface Draft {

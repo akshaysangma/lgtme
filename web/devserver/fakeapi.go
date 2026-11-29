@@ -81,6 +81,7 @@ type Thread struct {
 	ID       string     `json:"id"`
 	Kind     string     `json:"kind"`
 	Anchor   *Anchor    `json:"anchor"`
+	Fresh    bool       `json:"fresh,omitempty"` // answered in a separate session; takes one question
 	Messages []*Message `json:"messages"`
 	pr       string
 }
@@ -114,6 +115,7 @@ type Proposal struct {
 	DraftID   *int64 `json:"draftId,omitempty"`
 	// Suggestion is the agent's replacement for the anchored lines.
 	Suggestion string `json:"suggestion,omitempty"`
+	SideRemark bool   `json:"sideRemark,omitempty"`
 	pr         string
 }
 
@@ -549,10 +551,19 @@ func (s *Server) AddFinding(threadID string, a Anchor, body string) string {
 
 // AddSuggestion adds a proposed comment with a suggested change ("" for none).
 func (s *Server) AddSuggestion(threadID string, a Anchor, body, suggestion string) string {
+	return s.addProposal(threadID, &Proposal{Anchor: a, Body: body, Suggestion: suggestion})
+}
+
+// AddSideRemark adds a proposed comment the agent marked as a side remark.
+func (s *Server) AddSideRemark(threadID string, a Anchor, body string) string {
+	return s.addProposal(threadID, &Proposal{Anchor: a, Body: body, SideRemark: true})
+}
+
+func (s *Server) addProposal(threadID string, p *Proposal) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	th := s.threads[threadID]
-	p := &Proposal{ID: s.id("p"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Anchor: a, Severity: "major", Body: body, Evidence: "e", State: "proposed", Suggestion: suggestion, pr: th.pr}
+	p.ID, p.ThreadID, p.MessageID, p.Severity, p.Evidence, p.State, p.pr = s.id("p"), threadID, th.Messages[len(th.Messages)-1].ID, "major", "e", "proposed", th.pr
 	s.props[p.ID] = p
 	s.propOrder = append(s.propOrder, p.ID)
 	s.emit("proposal.upserted", p)
@@ -883,6 +894,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 		Anchor   *Anchor `json:"anchor"`
 		Question string  `json:"question"`
 		HeadSha  string  `json:"headSha"`
+		Fresh    bool    `json:"fresh"`
 	}
 	if e := decode(r, &req); e != nil {
 		return nil, e
@@ -899,7 +911,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 	if e := headMoved(p, req.HeadSha); e != nil {
 		return nil, e
 	}
-	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: req.Anchor, pr: k}
+	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: req.Anchor, Fresh: req.Fresh, pr: k}
 	if req.Anchor != nil {
 		th.Kind = "lines"
 	}
@@ -980,6 +992,9 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	th, ok := s.threads[r.PathValue("id")]
 	if !ok {
 		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such thread"}
+	}
+	if th.Fresh {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "fresh", msg: "A fresh-context thread takes one question"}
 	}
 	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
 	th.Messages = append(th.Messages, q)

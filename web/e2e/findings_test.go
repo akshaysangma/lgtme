@@ -1,6 +1,7 @@
 //go:build e2e
 
-// Findings with more than a comment: suggested changes.
+// Findings with more than a comment (suggested changes, side remarks) and
+// fresh-context second opinions.
 package e2e
 
 import (
@@ -94,6 +95,70 @@ func TestSuggestedChange(t *testing.T) {
 				t.Error("an edited suggestion is still counted as unedited")
 			}
 			h.shot("drawer")
+			h.noConsoleErrors()
+		})
+	}
+}
+
+// A side remark is a finding like any other (Add / Edit / Dismiss), with a small label.
+func TestSideRemark(t *testing.T) {
+	for _, theme := range []string{"dark", "light"} {
+		t.Run(theme, func(t *testing.T) {
+			h := quick(t, "side-remark-"+theme, devserver.Options{}, theme, "")
+			a := devserver.Anchor{Path: retryPath, Side: "RIGHT", Line: retryLine}
+			th := h.srv.AddThread("acme/payments/482", &a, "Does this keep the jitter?", "No: `jitter` is never set. Not part of your question, but `max` isn't checked either; I proposed it as a finding.")
+			h.open("acme/payments/482")
+			h.srv.AddSideRemark(th, a, "`max` can be smaller than `base`; nothing checks it.")
+			h.click(`[data-thread="` + th + `"] .mini-open`)
+			f := `.finding.st-proposed`
+			h.waitJS("side remark", `document.querySelector('`+f+` .side-tag')`)
+			if s := h.text(f + ` .side-tag`); s != "side remark" {
+				t.Errorf("label %q", s)
+			}
+			for _, act := range []string{"accept", "edit", "dismiss"} {
+				if h.count(f+` [data-act="`+act+`"]`) != 1 {
+					t.Errorf("no %s button on a side remark", act)
+				}
+			}
+			h.eval(`document.querySelector('`+f+`').scrollIntoView({block: "center"}), ""`, new(string))
+			h.shot("side-remark")
+			h.click(f + ` [data-act="accept"]`)
+			h.waitJS("in drafts", `document.querySelector('.finding.st-accepted .side-tag')`)
+			h.noConsoleErrors()
+		})
+	}
+}
+
+// "Ask fresh" on the selection bar asks in a separate session: the answer's
+// thread is labelled "fresh context" and takes no follow-ups.
+func TestAskFresh(t *testing.T) {
+	for _, theme := range []string{"dark", "light"} {
+		t.Run(theme, func(t *testing.T) {
+			h := quick(t, "fresh-"+theme, devserver.Options{NoPermission: true}, theme, "acme/payments/482")
+			h.selectRows(0, 20, 21)
+			h.waitJS("selection bar", `document.querySelector('.sel-bar [data-act="ask-fresh"]')`)
+			h.shot("selbar")
+			h.click(`.sel-bar [data-act="ask-fresh"]`)
+			h.waitJS("fresh composer", `document.querySelector('.line-composer.ask')`)
+			if s := h.text(`.line-composer .cb-h`); !strings.Contains(s, "Ask fresh") || !strings.Contains(s, "doesn't see this PR's conversation") {
+				t.Errorf("composer head %q", s)
+			}
+			h.setValue(`.line-composer textarea`, "Is the factory needed?")
+			h.shot("composer")
+			h.click(`.line-composer [data-act="send"]`)
+			th := `[...document.querySelectorAll('.ai-thread')].find(t => t.querySelector('.fresh-tag'))`
+			h.waitJS("fresh thread answered", th+`?.querySelector('.msg-a.st-done')`)
+			if s := h.str(th + `.querySelector('.fresh-tag').textContent`); s != "fresh context" {
+				t.Errorf("label %q", s)
+			}
+			if h.num(th+`.querySelectorAll('textarea').length`) != 0 {
+				t.Error("a fresh thread has a reply box")
+			}
+			if s := h.str(th + `.querySelector('.fresh-foot').textContent`); !strings.Contains(s, "One question in a new session") {
+				t.Errorf("foot %q", s)
+			}
+			h.eval(th+`.scrollIntoView({block: "center"}), ""`, new(string))
+			h.shot("answer")
 			h.noConsoleErrors()
 		})
 	}

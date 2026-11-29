@@ -105,7 +105,9 @@ export const api = {
     return URL.createObjectURL(await res.blob());
   },
   // headSha is the head the user is looking at; the server answers 409 head_moved if it changed.
-  createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question, headSha }),
+  // fresh asks in a separate session that doesn't see the PR's conversation (a second opinion).
+  createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string, fresh = false) =>
+    call<Thread>("POST", `${prPath(r)}/threads`, fresh ? { anchor, question, headSha, fresh } : { anchor, question, headSha }),
   /** Asks the agent for the design overview; returns the design thread (the report arrives as design.upserted). */
   design: (r: PRRef, headSha: string) => call<Thread>("POST", `${prPath(r)}/design`, { headSha }),
   /** The PR's model: null follows the default, "" is the agent's own default; setDefault also saves it as the default. */

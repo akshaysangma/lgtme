@@ -410,12 +410,17 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		Anchor   *store.Anchor `json:"anchor"`
 		Question string        `json:"question"`
 		HeadSHA  string        `json:"headSha"`
+		Fresh    bool          `json:"fresh"` // ask in a separate session without the PR's conversation
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	t, err := s.App.CreateThread(r.Context(), ref, req.Anchor, req.Question, req.HeadSHA)
+	ask := s.App.CreateThread
+	if req.Fresh {
+		ask = s.App.AskFresh
+	}
+	t, err := ask(r.Context(), ref, req.Anchor, req.Question, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return

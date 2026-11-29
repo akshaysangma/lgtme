@@ -166,6 +166,7 @@ export interface ThreadMeta {
   id: ID;
   kind: Thread["kind"];
   anchor: Anchor | null;
+  fresh?: boolean;
 }
 export const threads = signal<Map<string, ThreadMeta>>(new Map());
 const threadMsgs = new Map<string, Signal<Message[]>>();
@@ -378,7 +379,7 @@ export function upsertMessage(m: Message, fresh = true) {
 export function upsertThread(t: Thread, fresh = true) {
   const tk = key(t.id);
   batch(() => {
-    if (fresh || !threads.value.has(tk)) setIn(threads, tk, { id: t.id, kind: t.kind, anchor: t.anchor });
+    if (fresh || !threads.value.has(tk)) setIn(threads, tk, { id: t.id, kind: t.kind, anchor: t.anchor, fresh: t.fresh });
     for (const m of t.messages || []) upsertMessage(m, fresh);
   });
 }

@@ -134,7 +134,7 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		}
 	}
 	p, err := a.cfg.Store.AddProposal(ctx, store.Proposal{ThreadID: threadID, PRKey: ps.key, Anchor: sa, Severity: sev, Body: body,
-		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor, Suggestion: sug})
+		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor, Suggestion: sug, SideRemark: args.SideRemark})
 	if err != nil {
 		return "", err
 	}
