@@ -9,16 +9,19 @@ import { useComputed } from "@preact/signals";
 import { Component, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, SevChip, SourceChip, Sr } from "./bits";
+import { coloursOf, coloursOn, wantColours } from "./colours";
 import { Composer } from "./composer";
 import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
 import { HiddenBanner } from "./hidden";
+import { changedRows } from "./intraline";
 import { isHidden } from "./hiding";
 import { Markdown, plain } from "./markdown";
 import { Overview } from "./overview";
 import { isViewed, setViewed } from "./prefs";
 import { anchorsOf, deleteDraft, drafts, files, type Bucket, type Chunk, type FileModel, type Pair, type PairChunk, type PathAnchors, type Row } from "./store";
+import { SuggestionDiff } from "./suggestion";
 import { ThreadView } from "./thread";
-import type { Severity } from "./types";
+import type { Highlight, Line, Severity } from "./types";
 import {
   addComment,
   askNew,
@@ -57,18 +60,75 @@ const F_SEL = 1,
 /** Files where every line is added (or removed) show one line-number column. */
 type Only = FileModel["only"];
 
+// Classes of the colour roles (internal/highlight); 0 is plain text.
+const ROLE = ["", "tk", "ts", "tc", "tn", "tt", "tf", "ta"];
+
+/** A line's colour runs: removed lines from the old side, the rest from the new. */
+const runsOf = (hl: Highlight | null, l: Line) => (hl ? (l.k === "del" ? hl.old?.[l.o!] : hl.new?.[l.n!]) : undefined);
+
+/**
+ * A line's text as spans: its colour runs, with the changed parts (marks:
+ * [start, end…]) layered over them as "ch". Runs that don't fit the line
+ * (colours of another version of it) are dropped.
+ */
+function codeText(t: string, runs: number[] | undefined, marks: number[] | undefined): ComponentChildren {
+  if (!t) return " ";
+  if (runs) {
+    let sum = 0;
+    for (let j = 1; j < runs.length; j += 2) sum += runs[j];
+    if (sum > t.length) runs = undefined;
+  }
+  if (!runs && !marks) return t;
+  const out: ComponentChildren[] = [];
+  const n = t.length;
+  let pos = 0;
+  let j = 0; // next run
+  let role = 0;
+  let runEnd = 0;
+  let k = 0; // current mark
+  while (pos < n) {
+    while (pos >= runEnd) {
+      if (runs && j + 1 < runs.length) {
+        role = runs[j];
+        runEnd += runs[j + 1];
+        j += 2;
+      } else {
+        role = 0;
+        runEnd = n;
+      }
+    }
+    let end = runEnd;
+    let marked = false;
+    if (marks) {
+      while (k < marks.length && marks[k + 1] <= pos) k += 2;
+      if (k < marks.length) {
+        if (marks[k] <= pos) {
+          marked = true;
+          end = Math.min(end, marks[k + 1]);
+        } else end = Math.min(end, marks[k]);
+      }
+    }
+    const c = marked ? (role ? ROLE[role] + " ch" : "ch") : ROLE[role];
+    out.push(c ? <span class={c}>{t.slice(pos, end)}</span> : t.slice(pos, end));
+    pos = end;
+  }
+  return out;
+}
+
 interface LineProps {
   row: Row;
   fi: number;
   flags: number;
   only: Only;
+  runs: number[] | undefined;
+  marks: number[] | undefined;
 }
 
 class DiffLine extends Component<LineProps> {
   shouldComponentUpdate(n: LineProps) {
-    return n.flags !== this.props.flags || n.row !== this.props.row || n.fi !== this.props.fi;
+    return n.flags !== this.props.flags || n.row !== this.props.row || n.fi !== this.props.fi || n.runs !== this.props.runs || n.marks !== this.props.marks;
   }
-  render({ row, fi, flags, only }: LineProps) {
+  render({ row, fi, flags, only, runs, marks }: LineProps) {
     const l = row.line;
     let cls: string = l.k;
     if (flags & F_SEL) cls += " sel";
@@ -83,7 +143,7 @@ class DiffLine extends Component<LineProps> {
         {only !== "del" && <td class="ln">{l.n || ""}</td>}
         <td class="mk" />
         <td class="code">
-          {l.t || " "}
+          {codeText(l.t, runs, marks)}
           {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
         </td>
       </tr>
@@ -92,6 +152,7 @@ class DiffLine extends Component<LineProps> {
 }
 
 const cols = (only: Only) => (only ? 3 : 4);
+const NO_MARKS = new Map<number, number[]>();
 
 export function DiffPane() {
   const ref = useRef<HTMLElement>(null);
@@ -310,6 +371,12 @@ function DiffFile({ fm }: { fm: FileModel }) {
   const split = splitView.value && !fm.only;
   const rendered = renderedFiles.value.has(f.path) && isMarkdown(f.path) && !f.binary;
   const est = useMemo(() => estimate(fm, split), [fm, split]);
+  const hl = coloursOn.value ? coloursOf(f.path).value : null;
+  const marks = useMemo(() => (collapsed ? NO_MARKS : changedRows(fm)), [fm, collapsed]);
+  const card = useRef<HTMLDivElement>(null);
+  // Colours load in the background once the file is laid out; plain text until then.
+  const plainOnly = collapsed || f.binary || f.tooLarge || fm.rows.length === 0;
+  useEffect(() => (plainOnly || !card.current ? undefined : wantColours(card.current, f.path, fi)), [plainOnly, f.path, fi, fm]);
 
   const fileLevel = anchors?.at.get("FILE");
   const orphans: Bucket[] = [];
@@ -320,7 +387,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
   if (mySel || myComposer) cls += " has-sel";
   if (collapsed) cls += " collapsed";
   return (
-    <div class={cls} id={`file-${fi}`} data-fi={fi} data-path={f.path} style={{ containIntrinsicSize: `auto ${collapsed ? 40 : est}px` }}>
+    <div class={cls} ref={card} id={`file-${fi}`} data-fi={fi} data-path={f.path} style={{ containIntrinsicSize: `auto ${collapsed ? 40 : est}px` }}>
       <FileHeader fm={fm} collapsed={collapsed} />
       {!collapsed && (
         <>
@@ -363,6 +430,8 @@ function DiffFile({ fm }: { fm: FileModel }) {
                   comp={myComposer && compP >= c.start && compP <= c.end ? myComposer : null}
                   at={anchors?.at}
                   ranges={ranges}
+                  hl={hl}
+                  marks={marks}
                 />
               );
             })}
@@ -383,6 +452,8 @@ function DiffFile({ fm }: { fm: FileModel }) {
                   comp={myComposer && myComposer.hi >= c.start && myComposer.hi <= c.end ? myComposer : null}
                   at={anchors?.at}
                   ranges={ranges}
+                  hl={hl}
+                  marks={marks}
                 />
               );
             })}
@@ -415,14 +486,16 @@ interface ChunkProps {
   comp: ComposerState | null;
   at: Map<string, Bucket> | undefined;
   ranges: [number, number][];
+  hl: Highlight | null;
+  marks: Map<number, number[]>;
 }
 
 class ChunkTable extends Component<ChunkProps> {
   shouldComponentUpdate(n: ChunkProps) {
     const p = this.props;
-    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl || n.marks !== p.marks;
   }
-  render({ fm, c, selLo, selHi, cur, comp, at, ranges }: ChunkProps) {
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl, marks }: ChunkProps) {
     const fi = fm.idx;
     const only = fm.only;
     const span = cols(only);
@@ -452,7 +525,7 @@ class ChunkTable extends Component<ChunkProps> {
       if (i === cur) flags |= F_CURSOR;
       if (b1?.drafts.length || b2?.drafts.length) flags |= F_DRAFT;
       for (const [lo, hi] of ranges) if (i >= lo && i <= hi) flags |= F_RANGE;
-      body.push(<DiffLine key={`l${i}`} row={row} fi={fi} flags={flags} only={only} />);
+      body.push(<DiffLine key={`l${i}`} row={row} fi={fi} flags={flags} only={only} runs={runsOf(hl, l)} marks={marks.get(i)} />);
       for (const b of [b1, b2]) {
         if (!b) continue;
         for (const id of b.drafts)
@@ -522,15 +595,17 @@ interface SplitLineProps {
   fi: number;
   lf: number;
   rf: number;
+  hl: Highlight | null;
+  marks: Map<number, number[]>;
 }
 
 /** One row of the split view: the old line (left) beside the new line (right). */
 class SplitLine extends Component<SplitLineProps> {
   shouldComponentUpdate(n: SplitLineProps) {
     const p = this.props;
-    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm;
+    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm || n.hl !== p.hl || n.marks !== p.marks;
   }
-  render({ fm, p, fi, lf, rf }: SplitLineProps) {
+  render({ fm, p, fi, lf, rf, hl, marks }: SplitLineProps) {
     const half = (i: number, left: boolean, flags: number) => {
       const side = left ? "l" : "r";
       if (i < 0) return [<td key={`${side}n`} class={`ln empty ${side}`} />, <td key={`${side}m`} class={`mk empty ${side}`} />, <td key={`${side}c`} class={`code empty ${side}`} />];
@@ -543,7 +618,7 @@ class SplitLine extends Component<SplitLineProps> {
         </td>,
         <td key={`${side}m`} class={`mk ${kind} ${side}${f}`} />,
         <td key={`${side}c`} class={`code ${kind} ${side}${f}`} data-i={i}>
-          {l.t || " "}
+          {codeText(l.t, runsOf(hl, l), marks.get(i))}
           {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
         </td>,
       ];
@@ -566,14 +641,16 @@ interface SplitChunkProps {
   comp: ComposerState | null;
   at: Map<string, Bucket> | undefined;
   ranges: [number, number][];
+  hl: Highlight | null;
+  marks: Map<number, number[]>;
 }
 
 class SplitChunkTable extends Component<SplitChunkProps> {
   shouldComponentUpdate(n: SplitChunkProps) {
     const p = this.props;
-    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl || n.marks !== p.marks;
   }
-  render({ fm, c, selLo, selHi, cur, comp, at, ranges }: SplitChunkProps) {
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl, marks }: SplitChunkProps) {
     const fi = fm.idx;
     const span = 6;
     const body: JSX.Element[] = [];
@@ -593,7 +670,7 @@ class SplitChunkTable extends Component<SplitChunkProps> {
       // What is anchored here: the left line's old number, the right line's new number.
       const bl = at && L ? at.get(`LEFT:${L.o}`) : undefined;
       const br = at && R ? at.get(`RIGHT:${R.n}`) : undefined;
-      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
+      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} hl={hl} marks={marks} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
       for (const b of p.l === p.r ? [br, bl] : [bl, br]) {
         if (!b) continue;
         for (const id of b.drafts)
@@ -681,6 +758,9 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
       <button class="main" data-act="ask" onClick={() => openComposer("ask")} title="Ask AI about these lines (a)">
         <Icon name="ai" /> Ask AI <kbd>a</kbd>
       </button>
+      <button data-act="ask-fresh" onClick={() => openComposer("fresh")} title="Ask in a new session that doesn't see this PR's conversation, for a second opinion">
+        Ask fresh
+      </button>
       <button data-act="comment" onClick={() => openComposer("comment")} title="Write your own comment (c)">
         <Icon name="comment" /> Comment <kbd>c</kbd>
       </button>
@@ -693,8 +773,10 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
 
 /** Ask AI or write a comment about the selected lines. */
 export function LineComposer({ c }: { c: ComposerState }) {
-  const [sev, setSev] = useState<Severity>("minor");
-  const ask = c.mode === "ask";
+  // Your own comments are mostly small: start at nit (agent findings keep their own severity).
+  const [sev, setSev] = useState<Severity>("nit");
+  const ask = c.mode !== "comment";
+  const fresh = c.mode === "fresh";
   const done = (ok: boolean) => {
     if (ok) {
       composer.value = null;
@@ -707,15 +789,16 @@ export function LineComposer({ c }: { c: ComposerState }) {
       id={composerKey(c.mode, c.anchor)}
       class={`line-composer ${ask ? "ask" : "comment"}`}
       autoFocus
-      label={ask ? "Question for the AI" : "Comment"}
-      placeholder={ask ? "Ask about these lines…" : "Write a review comment (Markdown)"}
-      sendLabel={ask ? "Ask AI" : "Add to drafts"}
+      label={fresh ? "Question for a fresh session" : ask ? "Question for the AI" : "Comment"}
+      placeholder={fresh ? "Ask without this PR's conversation, for a second opinion…" : ask ? "Ask about these lines…" : "Write a review comment (Markdown)"}
+      sendLabel={fresh ? "Ask fresh" : ask ? "Ask AI" : "Add to drafts"}
       primary={!ask}
       head={
         <div class="cb-h">
           <Icon name={ask ? "ai" : "comment"} />
-          <b>{ask ? "Ask AI" : "New comment"}</b>
+          <b>{fresh ? "Ask fresh" : ask ? "Ask AI" : "New comment"}</b>
           <span class="loc">{c.label}</span>
+          {fresh && <span class="muted cb-note">A new session that doesn't see this PR's conversation</span>}
         </div>
       }
       chips={ask ? QUICK : undefined}
@@ -737,7 +820,7 @@ export function LineComposer({ c }: { c: ComposerState }) {
         closeComposer(discard);
         document.getElementById("diff")?.focus({ preventScroll: true });
       }}
-      onSend={async (text) => done(ask ? await askNew(c.anchor, text) : await addComment(c.anchor, text, sev))}
+      onSend={async (text) => done(ask ? await askNew(c.anchor, text, fresh) : await addComment(c.anchor, text, sev))}
     />
   );
 }
@@ -770,6 +853,7 @@ function DraftMini({ id }: { id: string }) {
         </button>
       </div>
       <Markdown text={d.body} />
+      {d.suggestion && <SuggestionDiff anchor={d.anchor} code={d.suggestion} />}
     </div>
   ) : (
     <button class="mini" data-draft={id} onClick={() => setOpen(true)} aria-expanded="false">

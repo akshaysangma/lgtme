@@ -56,11 +56,27 @@
   --del-bg: rgba(226, 82, 118, 0.10);
   --del-gutter: rgba(226, 82, 118, 0.22);
   --del-mark: #f590a9;
+  /* the changed part within a line: a stronger tint plus an underline */
+  --add-word: rgba(72, 196, 132, 0.18);
+  --add-word-line: rgba(111, 217, 162, 0.6);
+  --del-word: rgba(226, 82, 118, 0.18);
+  --del-word-line: rgba(245, 144, 169, 0.6);
   --hunk-bg: rgba(108, 184, 234, 0.07);
   --sel-bg: rgba(130, 134, 255, 0.2);
   --sel-gutter: rgba(130, 134, 255, 0.45);
   --sel-edge: #8f93ff;
   --flash: rgba(130, 134, 255, 0.45);
+
+  /* code colours: muted, and never green, red, indigo or violet, so they don't
+     read as the diff's tints or the AI accent (each ≥ 4.5:1 on plain, added and
+     deleted lines; web/colours_test.go) */
+  --code-keyword: #e3a46f;
+  --code-string: #9fcbe9;
+  --code-comment: #a2abb7;
+  --code-constant: #e0c27a;
+  --code-type: #72c7d0;
+  --code-function: #8cb5f2;
+  --code-tag: #d6b892;
 
   /* focus */
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
@@ -139,11 +155,23 @@
     --del-bg: rgba(214, 60, 96, 0.13);
     --del-gutter: rgba(214, 60, 96, 0.27);
     --del-mark: #b3243f;
+    --add-word: rgba(46, 170, 100, 0.17);
+    --add-word-line: rgba(23, 120, 74, 0.55);
+    --del-word: rgba(214, 60, 96, 0.15);
+    --del-word-line: rgba(179, 36, 63, 0.55);
     --hunk-bg: rgba(26, 102, 163, 0.06);
     --sel-bg: rgba(75, 78, 212, 0.14);
     --sel-gutter: rgba(75, 78, 212, 0.32);
     --sel-edge: #4b4ed4;
     --flash: rgba(75, 78, 212, 0.3);
+
+    --code-keyword: #8a3f08;
+    --code-string: #14537b;
+    --code-comment: #505762;
+    --code-constant: #624b00;
+    --code-type: #085860;
+    --code-function: #2a4891;
+    --code-tag: #6f4424;
 
     --shadow-1: 0 1px 2px rgba(20, 24, 32, 0.08);
     --shadow-2: 0 8px 24px rgba(20, 24, 32, 0.14);
@@ -285,6 +313,8 @@ textarea::placeholder { color: var(--text-subtle); }
 .pill.st-error .dot { background: var(--danger); }
 .pill.st-preparing { color: var(--warning); }
 .pill.warn { color: var(--warning); border-color: var(--warning); }
+button.pill.agent:hover { border-color: var(--accent-border); color: var(--text); }
+button.pill.agent[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-tint); }
 /* the agent's own permission mode, when it doesn't ask before actions */
 .mode { font-size: var(--fs-xs); color: var(--warning); border: 1px dashed var(--warning); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; cursor: help; }
 
@@ -331,6 +361,25 @@ textarea::placeholder { color: var(--text-subtle); }
 .mm-foot b { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .mm-def { flex: 1; min-width: 0; }
 .mm-foot .btn { flex: none; }
+
+/* agent details: the agent pill's panel, laid out like the model menu */
+.agent-menu { width: 440px; }
+.ad-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--s-3); margin: 0; padding: 0 var(--s-1); font-size: var(--fs-sm); }
+.ad-list dt { color: var(--text-subtle); }
+.ad-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+.ad-list code { font-size: var(--fs-xs); }
+.ad-term { display: flex; flex-direction: column; gap: var(--s-2); padding-top: var(--s-2); border-top: 1px solid var(--border); }
+.ad-term-h { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--s-1); font-size: var(--fs-sm); }
+.btn.is-disabled { opacity: 0.55; cursor: not-allowed; }
+.btn.is-disabled:hover { background: var(--raised-2); }
+.ad-cmd {
+  display: block; padding: var(--s-2); font-size: var(--fs-xs); line-height: 1.5; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-2);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;
+}
+/* in a thread: where the conversation went on in a terminal */
+.term-note { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: var(--fs-xs); color: var(--text-muted); }
+.term-note .ico { width: 12px; height: 12px; }
 .model-used { font: var(--fs-xs) var(--font-mono); color: var(--text-subtle); }
 
 .banner { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: baseline; padding: 6px var(--s-5); font-size: var(--fs-md); border-bottom: 1px solid var(--border); flex: none; }
@@ -576,6 +625,18 @@ table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 
 .diff tr.flash > td { animation: flash 1.4s ease-out; }
 @keyframes flash { 0% { background-color: var(--flash); } }
 .nonl { color: var(--danger); }
+/* code colours (roles from internal/highlight) */
+.diff .tk { color: var(--code-keyword); }
+.diff .ts { color: var(--code-string); }
+.diff .tc { color: var(--code-comment); font-style: italic; }
+.diff .tn { color: var(--code-constant); }
+.diff .tt { color: var(--code-type); }
+.diff .tf { color: var(--code-function); }
+.diff .ta { color: var(--code-tag); }
+/* the changed part of a paired line (intraline.ts); the underline keeps it readable without colour */
+.diff .ch { text-decoration-line: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.diff tr.add .ch, .diff td.add .ch { background: var(--add-word); text-decoration-color: var(--add-word-line); }
+.diff tr.del .ch, .diff td.del .ch { background: var(--del-word); text-decoration-color: var(--del-word-line); }
 
 /* split view: old (left) beside new (right); the same tints and selection layering per half */
 .diff.split td.add { background: var(--add-bg); }
@@ -668,6 +729,10 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .src.you { color: var(--text-muted); }
 .unedited { font-size: var(--fs-xs); color: var(--warning); border: 1px dashed var(--warning); border-radius: var(--r-pill); padding: 0 6px; white-space: nowrap; }
 .prop-tag { font-size: var(--fs-xs); color: var(--accent); border: 1px dashed var(--accent-border); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; }
+/* a finding outside the question, and an answer from a fresh session: small neutral labels */
+.side-tag, .fresh-tag { font-size: var(--fs-xs); color: var(--text-muted); border: 1px solid var(--border-strong); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; }
+.fresh-foot { display: flex; gap: var(--s-2); align-items: center; justify-content: space-between; font-size: var(--fs-sm); }
+.cb-note { font-size: var(--fs-xs); }
 
 /* ---------------------------------------------------------------- AI threads */
 .ai-thread { border-color: var(--accent-border); overflow: hidden; scroll-margin-top: 48px; }
@@ -750,6 +815,22 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--s-2); }
 .evidence { margin-top: var(--s-1); font-size: var(--fs-sm); color: var(--text-muted); }
 .evidence summary { cursor: pointer; color: var(--text-subtle); }
+/* a suggested change: the anchored lines against the replacement */
+.sugg { margin-top: var(--s-2); }
+.sugg-h { display: block; font-size: var(--fs-xs); font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }
+.sugg-h .muted { font-weight: 400; }
+.sugg-d { margin: 0; padding: 2px 0; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-2); overflow: auto; font-size: var(--fs-sm); line-height: 1.5; tab-size: 4; }
+.sugg-d .sl { display: block; padding: 0 var(--s-2) 0 0; white-space: pre; }
+.sugg-d .sl.add { background: var(--add-bg); }
+.sugg-d .sl.del { background: var(--del-bg); }
+.sugg-d .m { display: inline-block; width: 2ch; text-align: center; }
+.sugg-d .add .m { color: var(--add-mark); }
+.sugg-d .del .m { color: var(--del-mark); }
+.sugg-edit { margin-top: var(--s-2); }
+.sugg-edit textarea { min-height: 56px; margin-top: 2px; white-space: pre; tab-size: 4; }
+.draft .sugg-edit { padding: 0 var(--s-3) var(--s-2); }
+.draft .sugg-edit { margin-top: 0; padding-top: var(--s-2); border-top: 1px solid var(--border); }
+.draft .sugg-edit textarea { border: 1px solid var(--border); border-radius: var(--r-1); background: var(--bg); padding: var(--s-1) var(--s-2); min-height: 56px; }
 
 .at-composer { padding: var(--s-2) var(--s-3); background: var(--surface); border-top: 1px solid var(--border); }
 
@@ -940,6 +1021,10 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 }
 @media (max-width: 1000px) {
   .wordmark { display: none; }
+}
+/* the Colours button keeps to its icon where the header is tight */
+@media (max-width: 1360px) {
+  [data-act="colours"] .lbl { display: none; }
 }
 
 /* rendered Markdown: the document as it reads, changed blocks marked in the gutter */

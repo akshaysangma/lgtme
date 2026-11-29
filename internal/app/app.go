@@ -78,6 +78,9 @@ type App struct {
 	defModel string  // LGTMe's saved default model for the harness ("" = the agent's own)
 	catalog  catalog // what the agent last reported about its models
 
+	hlMu sync.Mutex
+	hl   map[string]*Highlight // code colours by merge base, head and path
+
 	wg sync.WaitGroup // workers and workspace preparation
 }
 
@@ -229,6 +232,10 @@ type prState struct {
 	sess       agent.Session
 	sessHead   string // head the session was last told about
 	sessModel  string // the model sess was opened with or last switched to
+	// lastSess is the PR's conversation (open, or stored for resuming); nil
+	// if there is none. lastLoaded: it was read from the store.
+	lastSess   *store.AgentSession
+	lastLoaded bool
 
 	modelLoaded bool
 	prModel     *string // the PR's own model choice (nil: follow the default; "": the agent's own default)
@@ -431,6 +438,7 @@ func (a *App) prepare(ps *prState) {
 		close(ready)
 		ps.mu.Unlock()
 		ps.hub.publish("workspace.state", ps.workspaceInfo())
+		ps.hub.publish("agent.state", a.agentInfo(ps)) // its resume command needs the folders
 	}()
 }
 
@@ -456,10 +464,16 @@ func (ps *prState) workspaceInfo() WorkspaceInfo {
 }
 
 type AgentInfo struct {
-	Name      string `json:"name"`
-	State     string `json:"state"`
-	Error     string `json:"error,omitempty"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+	// SessionID is the PR's conversation: the open session's, else the one
+	// the next question resumes.
 	SessionID string `json:"sessionId,omitempty"`
+	// ResumeCommand continues the conversation in a terminal (agents that
+	// support it): cd into the agent's folder, then the agent's own resume
+	// command. It holds local paths: it's shown to the local user only.
+	ResumeCommand string `json:"resumeCommand,omitempty"`
 	// PermissionMode is the agent's permission mode once a session is open:
 	// "default" asks before actions; others (from the user's own agent
 	// settings) ask less or never.
@@ -477,9 +491,40 @@ func (a *App) agentInfo(ps *prState) AgentInfo {
 		if mr, ok := ps.sess.(agent.ModeReporter); ok {
 			info.PermissionMode = mr.PermissionMode()
 		}
+	} else if ps.lastSess != nil && ps.home != nil && ps.lastSess.Cwd == ps.home.Dir {
+		info.SessionID = ps.lastSess.SessionID // what the next question resumes
+	}
+	if tr, ok := a.cfg.Harness.(agent.TerminalResumer); ok && info.SessionID != "" && ps.home != nil && ps.checkout != nil {
+		if c := tr.ResumeCommand(info.SessionID, ps.checkout.Dir); c != "" {
+			info.ResumeCommand = "cd " + agent.ShellQuote(ps.home.Dir) + " && " + c
+		}
 	}
 	info.Model = a.modelStateLocked(ps)
 	return info
+}
+
+// loadLastSession reads the PR's stored conversation once, so its id shows
+// before the agent is started again.
+func (a *App) loadLastSession(ctx context.Context, ps *prState) error {
+	ps.mu.Lock()
+	done := ps.lastLoaded
+	ps.mu.Unlock()
+	if done {
+		return nil
+	}
+	stored, err := a.cfg.Store.AgentSession(ctx, ps.key, a.cfg.Harness.ID())
+	if errors.Is(err, store.ErrNotFound) {
+		stored, err = nil, nil
+	}
+	if err != nil {
+		return err
+	}
+	ps.mu.Lock()
+	if !ps.lastLoaded { // a session opened meanwhile is newer
+		ps.lastSess, ps.lastLoaded = stored, true
+	}
+	ps.mu.Unlock()
+	return nil
 }
 
 func (a *App) setAgentState(ps *prState, state, errText string) {
@@ -527,6 +572,9 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 		return nil, err
 	}
 	if err := a.ensurePRModel(ctx, ps); err != nil {
+		return nil, err
+	}
+	if err := a.loadLastSession(ctx, ps); err != nil {
 		return nil, err
 	}
 	// Take seq and the streaming message (whose text is saved only

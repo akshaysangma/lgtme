@@ -1,7 +1,8 @@
 // Per-PR view state kept in localStorage, so reopening a PR looks the way you
 // left it: which threads you collapsed or expanded, which files you marked
-// viewed and which kinds of files you hide. Also the kinds of files hidden by
-// default, remembered across PRs.
+// viewed, which kinds of files you hide, and when you last continued the
+// conversation in a terminal. Also the kinds of files hidden by default,
+// remembered across PRs.
 import { signal } from "@preact/signals";
 import type { PRRef } from "./api";
 import { CATEGORIES, parseCategories, type Category } from "./filters";
@@ -13,6 +14,14 @@ interface Prefs {
   viewed: Record<string, string>;
   /** Kinds of files hidden in this PR; unset follows your default. */
   hide?: Category[];
+  /** When you last copied the command to continue in a terminal: shown in that thread, after that message. */
+  terminal?: TerminalMark;
+}
+
+export interface TerminalMark {
+  thread: string;
+  after: string;
+  at: number;
 }
 
 const empty = (): Prefs => ({ threads: {}, viewed: {} });
@@ -30,6 +39,8 @@ export function loadPrefs(ref: PRRef) {
         p = { threads: j.threads || {}, viewed: j.viewed || {} };
         const hide = parseCategories(j.hide);
         if (hide) p.hide = hide;
+        const t = j.terminal;
+        if (t && typeof t.thread === "string" && typeof t.after === "string" && typeof t.at === "number") p.terminal = { thread: t.thread, after: t.after, at: t.at };
       }
     }
   } catch {
@@ -66,6 +77,10 @@ export function setViewed(path: string, sig: string | null) {
   if (sig) viewed[path] = sig;
   else delete viewed[path];
   save({ ...p, viewed });
+}
+
+export function setTerminalMark(m: TerminalMark) {
+  save({ ...prefs.value, terminal: m });
 }
 
 /** Hides these kinds of files in this PR (null: follow the default again). */

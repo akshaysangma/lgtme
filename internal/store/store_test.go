@@ -99,7 +99,7 @@ func TestThreadsMessagesProposalsDrafts(t *testing.T) {
 	if err := s.SetProposalState(ctx, p.ID, "accepted", &d.ID); err != nil {
 		t.Fatal(err)
 	}
-	d2, err := s.UpdateDraft(ctx, d.ID, "fix this please", "major")
+	d2, err := s.UpdateDraft(ctx, d.ID, "fix this please", "major", "")
 	if err != nil || d2.Unedited || d2.Severity != "major" {
 		t.Fatalf("updated draft = %+v, %v", d2, err)
 	}
@@ -126,6 +126,61 @@ func TestThreadsMessagesProposalsDrafts(t *testing.T) {
 	}
 	if _, err := s.Draft(ctx, d3.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("draft still exists: %v", err)
+	}
+}
+
+func TestSuggestions(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	pr := "o/r/1"
+	a := Anchor{Path: "a.go", Side: "RIGHT", Line: 5}
+	th, _ := s.CreateThread(ctx, pr, "lines", &a)
+	p, err := s.AddProposal(ctx, Proposal{ThreadID: th.ID, PRKey: pr, Anchor: a, Severity: "minor", Body: "fix", QuotedLine: "x", CommitSHA: "abc", Suggestion: "y := 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Proposal(ctx, p.ID); got.Suggestion != "y := 2" {
+		t.Fatalf("proposal suggestion = %q", got.Suggestion)
+	}
+	body, sug := p.Body, p.Suggestion
+	d, err := s.AcceptProposal(ctx, p.ID, Draft{PRKey: pr, Anchor: a, Severity: "minor", Body: body, OriginalBody: &body, Source: "agent", CommitSHA: "abc", Suggestion: sug, OriginalSuggestion: &sug})
+	if err != nil || !d.Unedited || d.Suggestion != sug {
+		t.Fatalf("draft = %+v, %v", d, err)
+	}
+	// Editing the comment leaves the agent's suggested change: still unedited AI text.
+	d, err = s.UpdateDraft(ctx, d.ID, "my words", "minor", sug)
+	if err != nil || !d.Unedited {
+		t.Fatalf("comment edited, suggestion not: %+v, %v", d, err)
+	}
+	d, err = s.UpdateDraft(ctx, d.ID, "my words", "minor", "y := 3")
+	if err != nil || d.Unedited || d.Suggestion != "y := 3" {
+		t.Fatalf("both edited: %+v, %v", d, err)
+	}
+	d, err = s.UpdateDraft(ctx, d.ID, "my words", "minor", "")
+	if err != nil || d.Unedited || d.Suggestion != "" {
+		t.Fatalf("suggestion removed: %+v, %v", d, err)
+	}
+}
+
+func TestSideRemarksAndFreshThreads(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	a := Anchor{Path: "a.go", Side: "RIGHT", Line: 5}
+	th, err := s.CreateFreshThread(ctx, "o/r/1", "lines", &a)
+	if err != nil || !th.Fresh {
+		t.Fatalf("fresh thread = %+v, %v", th, err)
+	}
+	plain, _ := s.CreateThread(ctx, "o/r/1", "pr", nil)
+	ts, err := s.Threads(ctx, "o/r/1")
+	if err != nil || len(ts) != 2 || !ts[0].Fresh || ts[1].Fresh || ts[1].ID != plain.ID {
+		t.Fatalf("threads = %+v, %v", ts, err)
+	}
+	p, err := s.AddProposal(ctx, Proposal{ThreadID: th.ID, PRKey: "o/r/1", Anchor: a, Severity: "minor", Body: "b", QuotedLine: "x", CommitSHA: "abc", SideRemark: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Proposal(ctx, p.ID); !got.SideRemark {
+		t.Fatalf("side remark lost: %+v", got)
 	}
 }
 
@@ -158,6 +213,8 @@ func TestMigrateDesignReports(t *testing.T) {
 	// Undo every migration after 4.
 	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`,
 		`DROP TABLE settings`, `DROP TABLE pr_models`, `ALTER TABLE messages DROP COLUMN model`,
+		`ALTER TABLE proposals DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN original_suggestion`,
+		`ALTER TABLE proposals DROP COLUMN side_remark`, `ALTER TABLE threads DROP COLUMN fresh`,
 		`UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -173,7 +230,7 @@ func TestMigrateDesignReports(t *testing.T) {
 		t.Fatalf("no backup before migrating: %v", err)
 	}
 	var v int
-	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 8 {
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 10 {
 		t.Fatalf("schema_version = %d, %v", v, err)
 	}
 	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {
@@ -245,6 +302,8 @@ func TestMigrateRecentPRs(t *testing.T) {
 	// Undo every migration after 5.
 	for _, q := range []string{`DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`,
 		`DROP TABLE settings`, `DROP TABLE pr_models`, `ALTER TABLE messages DROP COLUMN model`,
+		`ALTER TABLE proposals DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN original_suggestion`,
+		`ALTER TABLE proposals DROP COLUMN side_remark`, `ALTER TABLE threads DROP COLUMN fresh`,
 		`UPDATE meta SET value = '5' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)

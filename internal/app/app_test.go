@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,9 +91,11 @@ func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Serve
 type fakeHarness struct {
 	app    *App
 	opens  atomic.Int32
-	lostOn atomic.Bool // first Ask of a resumed session reports session lost
-	dieOn  atomic.Bool // next Ask reports the process died
-	block  bool        // Ask blocks until cancelled
+	closes atomic.Int32
+	lostOn atomic.Bool                // first Ask of a resumed session reports session lost
+	dieOn  atomic.Bool                // next Ask reports the process died
+	block  bool                       // Ask blocks until cancelled
+	script func(on func(agent.Event)) // if set, Ask sends these events instead
 	mu     sync.Mutex
 	specs  []agent.Spec
 	asked  []string
@@ -119,7 +122,7 @@ type fakeSession struct {
 }
 
 func (s *fakeSession) ID() string   { return s.id }
-func (s *fakeSession) Close() error { return nil }
+func (s *fakeSession) Close() error { s.f.closes.Add(1); return nil }
 func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Event)) (agent.Result, error) {
 	s.f.mu.Lock()
 	s.f.asked = append(s.f.asked, prompt)
@@ -133,6 +136,10 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 	if s.f.block {
 		<-ctx.Done()
 		return agent.Result{IsError: true, ErrorKind: "cancelled"}, nil
+	}
+	if s.f.script != nil {
+		s.f.script(on)
+		return agent.Result{}, nil
 	}
 	on(agent.Event{Kind: agent.TextDelta, Text: "Looking at it. "})
 	on(agent.Event{Kind: agent.ToolStart, ToolID: "t1", ToolName: "mcp__lgtme__pr_diff", Summary: "PR diff"})
@@ -260,11 +267,15 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	}
 	defer cancel()
 	var seen []string
+	var streamed strings.Builder // the deltas, as the UI appends them
 	var seenMu sync.Mutex
 	go func() {
 		for ev := range events {
 			seenMu.Lock()
 			seen = append(seen, ev.Type)
+			if d, ok := ev.Data.(map[string]any); ok && ev.Type == "message.delta" {
+				streamed.WriteString(d["text"].(string))
+			}
 			seenMu.Unlock()
 		}
 	}()
@@ -284,6 +295,15 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	if agentMsg.Status != "done" || !strings.Contains(agentMsg.Text, "Looking at it.") || !strings.Contains(agentMsg.Text, `"deny"`) {
 		t.Fatalf("agent message = %+v", agentMsg)
 	}
+	// Text before and after the tool call are separate paragraphs (#65).
+	if !strings.HasPrefix(agentMsg.Text, "Looking at it. \n\nDone: ") {
+		t.Fatalf("segments run together: %q", agentMsg.Text)
+	}
+	waitFor(t, "the deltas to add up to the saved text", func() bool {
+		seenMu.Lock()
+		defer seenMu.Unlock()
+		return streamed.String() == agentMsg.Text
+	})
 	if len(agentMsg.Tools) != 1 || agentMsg.Tools[0].Status != "done" || agentMsg.Tools[0].Name != "pr_diff" {
 		t.Fatalf("tools = %+v", agentMsg.Tools)
 	}
@@ -323,11 +343,11 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 
 	// Accept with edits → draft; undo → back to proposed and no draft.
 	edited := "Why is this 2 now?"
-	d, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, &edited)
+	d, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, &edited, nil)
 	if err != nil || d.Body != edited || d.Unedited {
 		t.Fatalf("accept = %+v, %v", d, err)
 	}
-	if _, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, nil); err == nil {
+	if _, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, nil, nil); err == nil {
 		t.Fatal("accepting twice should fail")
 	}
 	if p, err := e.app.UndoProposal(ctx, v.Proposals[0].ID); err != nil || p.State != "proposed" {
@@ -351,6 +371,107 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	e.h.mu.Unlock()
 	if strings.Contains(second, "PR context") || e.h.opens.Load() != 1 {
 		t.Fatalf("second prompt resent context or reopened (opens=%d):\n%s", e.h.opens.Load(), second)
+	}
+}
+
+// "Ask fresh" answers in a new session opened like the PR's (same folders,
+// instructions, model and bridge) but not resumed, closed after the answer;
+// the PR's session and its stored id are untouched, and the thread takes no
+// follow-ups.
+func TestAskFresh(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	sel := &store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}
+	answered := func(id int64) bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, id)
+		return got != nil && len(got.Messages) == 2 && got.Messages[1].Status == "done"
+	}
+	main, err := e.app.CreateThread(ctx, e.ref, sel, "Is this right?", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "main answer", func() bool { return answered(main.ID) })
+	stored, err := e.app.cfg.Store.AgentSession(ctx, e.ref.Key(), "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Dismiss the main thread's finding, so the fresh session's identical one isn't a duplicate.
+	if _, err := e.app.DismissProposal(ctx, e.view(t).Proposals[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh, err := e.app.AskFresh(ctx, e.ref, sel, "Is this right?", "")
+	if err != nil || !fresh.Fresh || fresh.ID == main.ID {
+		t.Fatalf("fresh thread = %+v, %v", fresh, err)
+	}
+	waitFor(t, "fresh answer", func() bool { return answered(fresh.ID) })
+	e.h.mu.Lock()
+	specs, asked := append([]agent.Spec(nil), e.h.specs...), append([]string(nil), e.h.asked...)
+	e.h.mu.Unlock()
+	if len(specs) != 2 || specs[1].ResumeID != "" {
+		t.Fatalf("the fresh question must open a new session: %+v", specs)
+	}
+	m, f := specs[0], specs[1]
+	if f.Cwd != m.Cwd || f.Worktree != m.Worktree || f.Instructions != m.Instructions || f.Model != m.Model || strings.Join(f.Bridge, " ") != strings.Join(m.Bridge, " ") || f.Approve == nil {
+		t.Fatalf("fresh spec %+v differs from the PR's %+v", f, m)
+	}
+	if p := asked[1]; !strings.Contains(p, "PR context") || !strings.Contains(p, "func A() int { return 2 }") || !strings.Contains(p, "Is this right?") {
+		t.Fatalf("fresh prompt:\n%s", p)
+	}
+	if n := e.h.closes.Load(); n != 1 {
+		t.Fatalf("%d sessions closed, want the fresh one only", n)
+	}
+	if got, _ := e.app.cfg.Store.AgentSession(ctx, e.ref.Key(), "fake"); got.SessionID != stored.SessionID {
+		t.Fatalf("the PR's stored session changed: %q → %q", stored.SessionID, got.SessionID)
+	}
+	var inFresh bool
+	for _, p := range e.view(t).Proposals {
+		inFresh = inFresh || p.ThreadID == fresh.ID && p.State == "proposed"
+	}
+	if !inFresh {
+		t.Fatal("the fresh answer's finding isn't in its thread")
+	}
+	if _, err := e.app.Ask(ctx, fresh.ID, "And now?"); err == nil {
+		t.Fatal("a fresh thread should refuse follow-ups")
+	}
+
+	// The PR's session goes on: no reopen, no PR context again.
+	if _, err := e.app.Ask(ctx, main.ID, "And now?"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "follow-up", func() bool {
+		e.h.mu.Lock()
+		defer e.h.mu.Unlock()
+		return len(e.h.asked) == 3
+	})
+	e.h.mu.Lock()
+	third := e.h.asked[2]
+	e.h.mu.Unlock()
+	if strings.Contains(third, "PR context") || e.h.opens.Load() != 2 {
+		t.Fatalf("the PR's session was disturbed (opens=%d):\n%s", e.h.opens.Load(), third)
+	}
+}
+
+// A side remark is a finding like any other, marked as such: the agent
+// proposes what it mentions, and the user adds it in one click (#61).
+func TestProposeSideRemark(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	if _, err := e.app.Bridge().Propose(context.Background(), e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 2 }", Severity: "nit", Body: "Unrelated, but…", Evidence: "e", SideRemark: true}); err != nil {
+		t.Fatal(err)
+	}
+	props := e.view(t).Proposals
+	if len(props) != 1 || !props[0].SideRemark || props[0].State != "proposed" {
+		t.Fatalf("proposals = %+v", props)
+	}
+	// One click makes it a draft, with the agent's severity: no other agent turn.
+	d, err := e.app.AcceptProposal(context.Background(), props[0].ID, nil, nil)
+	if err != nil || d.Severity != "nit" || d.Body != "Unrelated, but…" {
+		t.Fatalf("draft = %+v, %v", d, err)
 	}
 }
 
@@ -639,6 +760,65 @@ func TestProposeReanchorsByQuotedLine(t *testing.T) {
 	}
 }
 
+// A suggested change is kept on RIGHT lines (editable when accepted) and
+// folded into the comment as text on removed lines.
+func TestProposeSuggestion(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	h := e.app.Bridge()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	if _, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Name it.", Evidence: "e",
+		Suggestion: "```go\nfunc A() int { return answer }\n```\n"}); err != nil {
+		t.Fatal(err)
+	}
+	text, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "LEFT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 1 }", Severity: "minor", Body: "Old.", Evidence: "e", Suggestion: "x"})
+	if err != nil || !strings.Contains(text, "added to the comment as text") {
+		t.Fatalf("propose on LEFT = %q, %v", text, err)
+	}
+	if _, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Big.", Evidence: "e", Suggestion: strings.Repeat("x\n", 60)}); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("a large suggestion should be refused: %v", err)
+	}
+	props := e.view(t).Proposals
+	if len(props) != 2 || props[0].Suggestion != "func A() int { return answer }" {
+		t.Fatalf("proposals = %+v", props)
+	}
+	if props[1].Suggestion != "" || props[1].Body != "Old.\n\nSuggested change:\n\n```\nx\n```" {
+		t.Fatalf("LEFT proposal = %+v", props[1])
+	}
+	// The comment edited but the suggestion not: still unedited AI text.
+	body := "My words."
+	d, err := e.app.AcceptProposal(ctx, props[0].ID, &body, nil)
+	if err != nil || d.Suggestion != props[0].Suggestion || !d.Unedited {
+		t.Fatalf("accept = %+v, %v", d, err)
+	}
+	sug := "func A() int { return theAnswer }\r\n"
+	if d, err = e.app.UpdateDraft(ctx, d.ID, nil, nil, &sug); err != nil || d.Suggestion != "func A() int { return theAnswer }" || d.Unedited {
+		t.Fatalf("edit suggestion = %+v, %v", d, err)
+	}
+	// Edits are cleaned and capped like the agent's suggestions.
+	long := strings.Repeat("x\n", 60)
+	if _, err := e.app.UpdateDraft(ctx, d.ID, nil, nil, &long); err == nil || !strings.Contains(err.Error(), "50 lines") {
+		t.Fatalf("a 60-line suggestion edit should be refused: %v", err)
+	}
+	fenced := "```go\nfunc A() int { return 42 }\n```"
+	if d, err = e.app.UpdateDraft(ctx, d.ID, nil, nil, &fenced); err != nil || d.Suggestion != "func A() int { return 42 }" {
+		t.Fatalf("fenced edit = %+v, %v", d, err)
+	}
+	// A draft on removed lines can't take one.
+	left, err := e.app.AcceptProposal(ctx, props[1].ID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.UpdateDraft(ctx, left.ID, nil, nil, &sug); err == nil {
+		t.Fatal("a suggestion on LEFT lines should be refused")
+	}
+}
+
 func TestIdlePRsAreForgotten(t *testing.T) {
 	e := newEnv(t, "someone")
 	e.view(t)
@@ -698,5 +878,114 @@ func TestFileTextAndImages(t *testing.T) {
 	os.WriteFile(filepath.Join(wt, "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644)
 	if b, typ, err := e.app.FileImage(e.ref, "pic.png"); err != nil || typ != "image/png" || len(b) != 8 {
 		t.Errorf("png = %d bytes, %q, %v", len(b), typ, err)
+	}
+}
+
+func TestHighlight(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+
+	h, err := e.app.Highlight(ctx, e.ref, "a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removed line 3 on the old side; the context lines and the added line on the new side.
+	if len(h.Old) != 1 || h.Old[3] == nil || h.Skip != "" {
+		t.Errorf("old = %v, skip %q", h.Old, h.Skip)
+	}
+	if h.New[1] == nil || h.New[3] == nil || h.New[2] != nil {
+		t.Errorf("new = %v", h.New)
+	}
+	// "func A() int { return 2 }": func is a keyword, A a function, int a type, 2 a number.
+	if got, want := fmt.Sprint(h.New[3]), "[1 4 0 1 6 1 0 3 5 3 0 3 1 6 0 1 4 1]"; got != want {
+		t.Errorf("runs of line 3 = %s, want %s", got, want)
+	}
+	if again, _ := e.app.Highlight(ctx, e.ref, "a.go"); again != h {
+		t.Error("the second request wasn't served from the cache")
+	}
+	var ae *Error
+	if _, err := e.app.Highlight(ctx, e.ref, "nope.go"); !errors.As(err, &ae) || ae.Status != 404 {
+		t.Errorf("a file outside the diff: %v", err)
+	}
+	if _, err := e.app.Highlight(ctx, e.ref, "../a.go"); !errors.As(err, &ae) || ae.Code != "bad_path" {
+		t.Errorf("a path outside the repository: %v", err)
+	}
+}
+
+func TestSegmentBreak(t *testing.T) {
+	for _, tc := range []struct{ prev, next, want string }{
+		{"", "b", ""},
+		{"a.", "b", "\n\n"},
+		{"a.\n", "b", "\n"},
+		{"a.\n\n", "b", ""},
+		// Codex and ACP agents already start the text after a tool with "\n\n".
+		{"a.", "\n\nb", ""},
+		{"a.", "\nb", "\n"},
+		{"a.\n", "\nb", ""},
+	} {
+		if got := segmentBreak(tc.prev, tc.next); got != tc.want {
+			t.Errorf("segmentBreak(%q, %q) = %q, want %q", tc.prev, tc.next, got, tc.want)
+		}
+	}
+}
+
+// A harness that separates the text after a tool itself (Codex, ACP) gets no
+// second break: the boundary is one blank line.
+func TestSegmentBreakWithHarnessSeparator(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.h.script = func(on func(agent.Event)) {
+		on(agent.Event{Kind: agent.TextDelta, Text: "Before."})
+		on(agent.Event{Kind: agent.ToolStart, ToolID: "t1", ToolName: "Read", Summary: "a.go"})
+		on(agent.Event{Kind: agent.ToolEnd, ToolID: "t1"})
+		on(agent.Event{Kind: agent.TextDelta, Text: "\n\nAfter."})
+	}
+	ctx := context.Background()
+	e.view(t)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "Q?", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	waitFor(t, "answer", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		if got != nil && len(got.Messages) == 2 && got.Messages[1].Status == "done" {
+			text = got.Messages[1].Text
+			return true
+		}
+		return false
+	})
+	if text != "Before.\n\nAfter." {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+// A fence wrapped around the whole suggestion is removed, unless the lines
+// it replaces are fence lines themselves (a code block in a Markdown file).
+func TestCleanSuggestion(t *testing.T) {
+	md := []string{"```go", "x := 1", "```"}
+	for _, tc := range []struct {
+		name, in string
+		anchored []string
+		want     string
+	}{
+		{"plain", "x := 2\r\n\n", []string{"x := 1"}, "x := 2"},
+		{"wrapped", "```go\nx := 2\n```\n", []string{"x := 1"}, "x := 2"},
+		{"wrapped, lines unknown", "~~~\nx := 2\n~~~", nil, "x := 2"},
+		{"markdown code block", "```go\nx := 2\n```", md, "```go\nx := 2\n```"},
+		{"ends with a fence line", "y\n```", []string{"y", "```"}, "y\n```"},
+		{"two blocks", "```\na\n```\ntext\n```\nb\n```", []string{"x"}, "```\na\n```\ntext\n```\nb\n```"},
+		{"longer outer fence", "````md\n```\ncode\n```\n````", []string{"x"}, "```\ncode\n```"},
+		{"inline backticks", "`a` + `b`", []string{"x"}, "`a` + `b`"},
+	} {
+		got, err := cleanSuggestion(tc.in, tc.anchored)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := cleanSuggestion(strings.Repeat("x\n", maxSuggestionLines+1), nil); !errors.Is(err, errSuggestionTooLong) {
+		t.Errorf("too long: %v", err)
 	}
 }

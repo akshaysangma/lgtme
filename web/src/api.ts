@@ -1,4 +1,4 @@
-import type { AgentState, Anchor, Draft, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
+import type { AgentState, Anchor, Draft, Highlight, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
 
 const TOKEN_KEY = "lgtme.token";
 
@@ -92,6 +92,8 @@ export const api = {
   open: (input: string) => call<PRRef & { title: string }>("POST", "/api/open", { input }),
   /** A PR file's text as it is in the PR ("new") or before it ("old"). */
   fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),
+  /** Code colours of a file's diff lines. */
+  highlight: (r: PRRef, path: string) => call<Highlight>("GET", `${prPath(r)}/highlight?path=${encodeURIComponent(path)}`),
   /** An image from the PR checkout, as a blob: URL (img tags can't send the token). */
   image: async (r: PRRef, path: string): Promise<string> => {
     const t = token();
@@ -105,21 +107,26 @@ export const api = {
     return URL.createObjectURL(await res.blob());
   },
   // headSha is the head the user is looking at; the server answers 409 head_moved if it changed.
-  createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question, headSha }),
+  // fresh asks in a separate session that doesn't see the PR's conversation (a second opinion).
+  createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string, fresh = false) =>
+    call<Thread>("POST", `${prPath(r)}/threads`, fresh ? { anchor, question, headSha, fresh } : { anchor, question, headSha }),
   /** Asks the agent for the design overview; returns the design thread (the report arrives as design.upserted). */
   design: (r: PRRef, headSha: string) => call<Thread>("POST", `${prPath(r)}/design`, { headSha }),
   /** The PR's model: null follows the default, "" is the agent's own default; setDefault also saves it as the default. */
   chooseModel: (r: PRRef, model: string | null, setDefault = false) => call<AgentState>("PUT", `${prPath(r)}/model`, { model, setDefault }),
+  /** Tells LGTMe the user copied the terminal command: it stops the idle agent, so its next answer resumes what the terminal added. */
+  continueInTerminal: (r: PRRef) => call<AgentState>("POST", `${prPath(r)}/terminal`),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
   // "always" allows the same action for the rest of the PR (only when canRemember).
   decide: (id: ID, decision: "allow" | "always" | "deny") => call<Permission>("POST", `/api/permissions/${enc(String(id))}`, { decision }),
-  accept: (id: ID, body?: string) => call<Draft>("POST", `/api/proposals/${enc(String(id))}/accept`, body === undefined ? {} : { body }),
+  /** Accepts a proposal; body and suggestion, when given, are the user's edits ("" suggestion removes it). */
+  accept: (id: ID, edits: { body?: string; suggestion?: string } = {}) => call<Draft>("POST", `/api/proposals/${enc(String(id))}/accept`, edits),
   dismiss: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/dismiss`),
   undo: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/undo`),
   createDraft: (r: PRRef, anchor: Anchor, body: string, severity: Severity, headSha: string) => call<Draft>("POST", `${prPath(r)}/drafts`, { anchor, body, severity, headSha }),
   // keepalive lets a save started while the page is being hidden or closed finish.
-  patchDraft: (id: ID, patch: { body?: string; severity?: Severity }, keepalive = false) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch, keepalive),
+  patchDraft: (id: ID, patch: { body?: string; severity?: Severity; suggestion?: string }, keepalive = false) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch, keepalive),
   deleteDraft: (id: ID) => call<object>("DELETE", `/api/drafts/${enc(String(id))}`),
   // includeForeign also publishes comments you started on github.com in the same pending review.
   submit: (r: PRRef, event: string, body: string, draftIds: ID[], includeForeign = false) =>

@@ -8,6 +8,29 @@
 **Review pull requests with your own AI agent beside you. You still read the
 code. It helps you read it faster.**
 
+[![Latest release](https://img.shields.io/github/v/release/akshaysangma/lgtme)](https://github.com/akshaysangma/lgtme/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/akshaysangma/lgtme/release.yml?branch=develop&label=build)](https://github.com/akshaysangma/lgtme/actions/workflows/release.yml)
+[![License](https://img.shields.io/github/license/akshaysangma/lgtme)](LICENSE)
+
+![Select lines and ask; the answer streams in under the code with a suggested change; add it to your drafts and submit the review](docs/demo/review.gif)
+
+Select the lines you're reading and ask about them. The answer streams in right
+under the code; anything worth raising comes back as a proposed comment, or a
+suggested change, that you can accept, edit or dismiss. Nothing reaches GitHub
+until you submit.
+
+```sh
+curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
+lgtme doctor                       # checks git, your GitHub login and your agents
+lgtme open                         # opens LGTMe's home page in your browser
+```
+
+You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
+logged in: Claude Code (`claude`), OpenCode (`opencode auth login`), Gemini CLI
+or Codex (`codex login`; experimental). LGTMe runs on Linux and macOS, on amd64
+and arm64. Other ways to install, updating and uninstalling:
+[docs/install.md](docs/install.md).
+
 ## Why I'm building this
 
 AI agents write code faster than any of us can review it. They're trained to make
@@ -25,74 +48,51 @@ That's LGTMe: *Looks Good To Me*, said by **me**, after I've read it.
 (Dex Horthy's talk [Why Software Factories Fail](https://youtu.be/Ib5GBkD555M)
 puts the problem better than I can.)
 
-## See it in action
-
-Select the lines you're reading and ask about them. The answer streams in right
-under the code; anything worth raising comes back as a proposed comment you can
-accept, edit or dismiss. Nothing reaches GitHub until you submit.
-
-![Ask about selected lines, read the answer, add the finding to your drafts, submit the review](docs/demo/review.gif)
-
-When the agent wants to do more than read, such as run the PR's tests, it asks
-first and shows you exactly what will run:
-
-![The agent asks to run the PR's tests; the full command is shown; allow once](docs/demo/permission.gif)
-
-Removed code matters too. In the split view you can select lines on the old side
-and ask why they went:
-
-![Split view: select removed lines on the old side, ask, read the answer anchored to the old lines](docs/demo/split.gif)
-
-Docs are easier to review the way they'll be read. A Markdown file can be shown
-rendered, with its images, added blocks marked and removed text one click away:
-
-![A Markdown file shown rendered: an image from the PR, changed blocks, removed text; select a paragraph and ask](docs/demo/rendered.gif)
-
-These are real recordings of LGTMe with Claude Code and GitHub, sped up. There are
-more screenshots in [`docs/demo/`](docs/demo/).
-
 ## What it does
 
-- **Asks your own agent, on your machine.** LGTMe drives the coding agent you
-  already pay for and are logged in to: Claude Code, OpenCode, Gemini CLI or
-  OpenAI's Codex CLI (experimental), with the model you pick per PR. It's your
-  agent as you use it locally: your own MCP servers, connectors and skills load
-  (the PR's own agent config never does). It never proxies or resells AI usage,
-  and your code only goes where your agent already sends it.
-- **Works on the real checkout.** Each PR gets its own worktree at the exact head
-  commit, so the agent can read callers, tests and history, not just the diff.
-- **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
-  until you submit one review, under your name.
-- **Asks before it acts.** Reading the PR is silent. Running anything (tests, a
-  build, a web fetch) asks first, with the full command shown when the agent
-  sends it, and "Allow once", "Allow for this PR" or "Deny". What you allow runs
-  as you, so it can reach your credentials (`gh auth token`, `~/.ssh`). If your
-  agent is set to a mode that doesn't ask, LGTMe respects that.
-- **Shows the shape first.** "Explain the design" asks the agent for the design
-  of the change: new and changed types, signatures and the call flow, each
-  linked to its line. You see what the PR builds before you read how.
-- **Helps you read.** Split view for old and new side by side, rendered Markdown
-  with changes marked, keyboard navigation, and "viewed" progress per file.
-  Tests, docs, config and generated files are hidden by default (toggle them per
-  PR, or change your default), but agent instructions, skills, CI workflows and
-  config or build files that run code always show. A finding or permission
-  request in a hidden file is never buried, and before you allow a test run or
-  submit, LGTMe tells you which hidden files you haven't opened.
+- **Asks your own agent, on your machine:** Claude Code, OpenCode, Gemini CLI
+  or Codex, with your own MCP servers, connectors and skills (the PR's own
+  agent config never loads), and the model you pick per PR. It never proxies
+  or resells AI usage.
+- **Works on the real checkout:** each PR gets its own worktree at the head
+  commit, so the agent reads callers, tests and history, not just the diff.
+- **Keeps you in charge:** comments are drafts until you submit one review,
+  under your name. Small fixes come as suggested changes the author applies in
+  one click. "Ask fresh" gets a second opinion from a new session.
+- **Asks before it acts:** reading the PR is silent; running anything (tests, a
+  build, a web fetch) asks first and shows the full command. What you allow
+  runs as you, so it can reach your credentials.
+- **Shows the shape first:** "Explain the design" lists the new and changed
+  types, signatures and the call flow, each linked to its lines.
+- **Helps you read:** code colours, split view, rendered Markdown, keyboard
+  navigation, "viewed" progress, and tests, docs and generated files hidden
+  until you want them (code that runs is never hidden).
+- **Several reviews at once:** each PR keeps its own conversation, and you can
+  carry one on in your own terminal.
 
-## Get started
+## See it in action
 
-You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
-logged in: Claude Code (`claude`), OpenCode (`opencode auth login`), Gemini CLI
-or Codex (`codex login`; experimental).
+I can review several PRs at once. Each PR has its own conversation with the
+agent, so I can ask on one, move to another while it answers, and come back to
+pick up where I left off:
 
-```sh
-curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
-lgtme doctor                       # checks git, your GitHub login and your agents
-lgtme open                         # opens LGTMe's home page in your browser
-```
+![Ask on one PR, open another and ask there, come back to the first: its answer is there, and a follow-up builds on it](docs/demo/concurrent.gif)
 
-To follow release candidates instead, add `-s -- --channel rc` after `sh` (see
-[Install options](#install-options)).
+"Explain the design" gives me the shape of a change before I read it line by
+line:
+
+![Explain the design: types, interfaces, functions and the call flow, each linked to its lines; jump to one](docs/demo/design.gif)
+
+When I'd rather carry on in my own terminal, the agent panel has the command
+that resumes the same conversation:
+
+![The agent panel: agent, folder, model and session; copy the Continue in terminal command; the thread notes it](docs/demo/terminal.gif)
+
+These are real recordings of LGTMe with Claude Code and GitHub, sped up. More
+(permissions, split view, rendered Markdown, the home page, the model picker,
+hidden files) are in the [demo gallery](docs/demo/README.md).
+
+## Using it
 
 The home page lists the PRs waiting for your review, your own, and the ones you
 opened in LGTMe before; paste any PR link (or `owner/repo#123`) to open it. Press
@@ -108,64 +108,21 @@ branch). From anywhere else, it gets a clean folder of its own.
 | `lgtme open owner/repo#N` | Opens a PR for review directly. A PR URL works too |
 | `lgtme serve` | Runs LGTMe in the foreground (`-port`, `-v`) |
 | `lgtme doctor` | Checks git, your GitHub login and which agents are installed |
-| `lgtme update` | Updates LGTMe in place (see [Updating](#updating)) |
+| `lgtme update` | Updates LGTMe in place (see [Updating](docs/install.md#updating)) |
 | `lgtme version` | Prints the version |
+
+Claude Code is the default agent; `LGTME_AGENT=opencode lgtme serve` (or
+`gemini`, `codex`) picks another. The model chip in the PR header (or `m`)
+switches the model and keeps the conversation. How each agent is set up, what
+asks for permission, and the environment variables:
+[docs/agents.md](docs/agents.md).
 
 LGTMe keeps its data (checkouts, drafts, conversations) in `~/.lgtme`, or in
 `$LGTME_HOME` if you set it. Each machine keeps its own; nothing is synced anywhere.
 
-### Choosing your agent
-
-Claude Code is the default. To use another agent, set `LGTME_AGENT` when LGTMe
-starts:
-
-```sh
-LGTME_AGENT=opencode lgtme serve   # or gemini or codex; claude is the default
-```
-
-To pick a model, click the model chip next to the agent in the PR header (or
-press `m`). It lists what your agent offers: `sonnet`, `opus`, `haiku` or any
-name Claude Code takes, and whatever list OpenCode, Gemini CLI or Codex report. The
-choice sticks to the PR, and "Use as default" makes it the default for that
-agent. Switching keeps the conversation, and each answer shows which model wrote
-it. `LGTME_AGENT_MODEL` replaces the default while it's set.
-
-Whichever agent you use, it works in its own folder with the PR attached for
-reading, and goes through the same approvals. It feels like your own local
-session: your own MCP servers, connectors and skills load, with LGTMe's tools
-added; the PR's own agent config (`CLAUDE.md`, `.mcp.json`, skills, hooks)
-never does. Your MCP servers' tools ask before they run; with OpenCode and
-Gemini CLI, a call whose input LGTMe can't see says so and asks every time.
-
-- **Claude Code:** your own permission mode applies.
-- **OpenCode:** it allows everything by default, so LGTMe adds rules for its
-  sessions only (your config files stay untouched): anything beyond reading
-  the PR and its own folder asks you first. Sessions run LGTMe's own agent,
-  `lgtme`, so rules you gave `build` or another agent don't loosen LGTMe's. When you deny something, OpenCode
-  ends that answer; ask again to carry on.
-- **Gemini CLI:** runs in its `default` approval mode unless your own
-  `~/.gemini/settings.json` picks another. I haven't tried it against the real
-  CLI yet, so treat it as experimental.
-- **Codex:** LGTMe talks to it through `codex app-server`, Codex's own
-  protocol, so you need a Codex CLI that has it (I built against 0.172.0).
-  It runs with a read-only sandbox: it can read the PR but can't change
-  anything, and every command asks you first (LGTMe needs Codex 0.149.0 or
-  later; older ones run their own list of "safe" commands without asking).
-  Codex's sandbox can't limit what it reads: a command you allow, or one your
-  own Codex rules (`~/.codex/rules`) allow, can read any file your user can. If your `~/.codex/config.toml` sets `approval_policy =
-  "never"` or `sandbox_mode = "danger-full-access"`, LGTMe keeps your setting.
-  When you deny something, Codex is only told it was declined, not why. It's
-  wired up and tested against a fake app-server, but I haven't tried it
-  against the real CLI with a logged-in account yet, so treat it as
-  experimental.
-
-`LGTME_ALWAYS_ASK=1` makes LGTMe ask before any action, whatever your agent's
-mode (a command one of your own Codex rules allows still runs without asking). If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
-(Claude Code), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN` or `LGTME_CODEX_BIN`.
-
 ## Status
 
-LGTMe is young: v0.1.0 is its first release, and I use it to review its own
+LGTMe is young: v0.2.0 is its second release, and I use it to review its own
 pull requests. Things will change, and I'd love to hear what gets in your way.
 
 OpenCode works as an agent now. Gemini CLI and OpenAI's Codex CLI are wired up
@@ -181,57 +138,6 @@ Next, still with you doing the reviewing:
 
 Further out, and only if you turn it on: learning your review style. See
 [FEATURES.md](FEATURES.md) and [PLAN.md](PLAN.md).
-
-## Install options
-
-The installer puts `lgtme` in `~/.local/bin`, never uses `sudo`, and tells you the
-line to add if that folder isn't on your `PATH`. It takes a few options, the same
-whichever way you fetch it:
-
-```sh
-... | sh -s -- --channel rc          # release candidates
-... | sh -s -- --version v0.1.0-rc.7 # one exact version
-... | sh -s -- --dir ~/bin           # somewhere else
-```
-
-Or with Go: `go install github.com/akshaysangma/lgtme/cmd/lgtme@latest`.
-
-The installer checks the download against the release's checksums, and verifies
-the checksums' signature when OpenSSL 3 is available. Without it (macOS ships
-LibreSSL; some systems have no `openssl` at all) it warns and relies on the
-checksum alone. `lgtme update` always verifies signatures. If any check fails,
-nothing is installed.
-
-**By hand:** download `lgtme_<version>_<os>_<arch>.tar.gz` from
-[Releases](https://github.com/akshaysangma/lgtme/releases), then:
-
-```sh
-tar -xzf lgtme_*_*.tar.gz lgtme
-mv lgtme ~/.local/bin/
-xattr -d com.apple.quarantine ~/.local/bin/lgtme   # macOS, first manual download only
-```
-
-The binaries aren't notarized yet, so macOS blocks a file your browser
-downloaded until you remove the quarantine flag. Updates don't need this.
-
-**Uninstall:** `rm ~/.local/bin/lgtme ~/.local/bin/lgtme.old`. To remove your
-data too: `rm -rf ~/.lgtme` and the update-check cache (`~/.cache/lgtme` on
-Linux, `~/Library/Caches/lgtme` on macOS).
-
-## Updating
-
-```sh
-lgtme update                  # asks, then installs the latest release on your channel
-lgtme update --check          # just tell me
-lgtme update --channel rc     # follow release candidates
-lgtme update --rollback       # put the previous version back
-```
-
-Every release is signed. An update checks the signature, then the checksum, then
-runs the new binary once, and only then swaps it in, so a failed update changes
-nothing. The previous binary is kept for `--rollback`. Once a day, after a
-command, LGTMe mentions a newer release if there is one; `LGTME_NO_UPDATE_CHECK=1`
-turns that off.
 
 ## Contributing
 

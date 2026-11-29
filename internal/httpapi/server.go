@@ -141,10 +141,12 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/prs/{owner}/{repo}/{number}/threads", s.handleCreateThread)
 	api("POST /api/prs/{owner}/{repo}/{number}/design", s.handleDesign)
 	api("PUT /api/prs/{owner}/{repo}/{number}/model", s.handleModel)
+	api("POST /api/prs/{owner}/{repo}/{number}/terminal", s.handleTerminal)
 	api("POST /api/prs/{owner}/{repo}/{number}/drafts", s.handleCreateDraft)
 	api("POST /api/prs/{owner}/{repo}/{number}/submit", s.handleSubmit)
 	api("GET /api/prs/{owner}/{repo}/{number}/file", s.handleFile)
 	api("GET /api/prs/{owner}/{repo}/{number}/image", s.handleImage)
+	api("GET /api/prs/{owner}/{repo}/{number}/highlight", s.handleHighlight)
 	api("POST /api/threads/{id}/ask", s.handleAsk)
 	api("POST /api/threads/{id}/stop", s.handleStop)
 	api("POST /api/permissions/{id}", s.handlePermission)
@@ -410,12 +412,17 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		Anchor   *store.Anchor `json:"anchor"`
 		Question string        `json:"question"`
 		HeadSHA  string        `json:"headSha"`
+		Fresh    bool          `json:"fresh"` // ask in a separate session without the PR's conversation
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	t, err := s.App.CreateThread(r.Context(), ref, req.Anchor, req.Question, req.HeadSHA)
+	ask := s.App.CreateThread
+	if req.Fresh {
+		ask = s.App.AskFresh
+	}
+	t, err := ask(r.Context(), ref, req.Anchor, req.Question, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -463,6 +470,20 @@ func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info, err := s.App.ChooseModel(r.Context(), ref, req.Model, req.SetDefault)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	info, err := s.App.ContinueInTerminal(r.Context(), ref)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -533,13 +554,14 @@ func (s *Server) handleProposal(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("action") {
 	case "accept":
 		var req struct {
-			Body *string `json:"body"`
+			Body       *string `json:"body"`
+			Suggestion *string `json:"suggestion"`
 		}
 		if err := decode(r, &req); err != nil {
 			writeError(w, err)
 			return
 		}
-		d, err := s.App.AcceptProposal(r.Context(), id, req.Body)
+		d, err := s.App.AcceptProposal(r.Context(), id, req.Body, req.Suggestion)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -595,14 +617,15 @@ func (s *Server) handleUpdateDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Body     *string `json:"body"`
-		Severity *string `json:"severity"`
+		Body       *string `json:"body"`
+		Severity   *string `json:"severity"`
+		Suggestion *string `json:"suggestion"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	d, err := s.App.UpdateDraft(r.Context(), id, req.Body, req.Severity)
+	d, err := s.App.UpdateDraft(r.Context(), id, req.Body, req.Severity, req.Suggestion)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -661,6 +684,21 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+}
+
+// handleHighlight returns the code colours of a file's diff lines (?path=…).
+func (s *Server) handleHighlight(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	h, err := s.App.Highlight(r.Context(), ref, r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, h)
 }
 
 // handleImage returns a raster image from the PR checkout (?path=…). The UI

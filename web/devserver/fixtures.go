@@ -230,6 +230,9 @@ const linesAnswer = "No. Four gaps, most serious first:\n\n" +
 	"See [net/http Request.GetBody](https://pkg.go.dev/net/http#Request) for details. Not a link: [click me](javascript:alert(1)) and <img src=x onerror=alert(1)>.\n\n" +
 	"I ran the tests: `TestRetryOn5xx` passes, but it only covers the happy path."
 
+// followupIntro is written before the follow-up's tool call, followupAnswer after it.
+const followupIntro = "Let me check how the body is built."
+
 const followupAnswer = "Yes: rebuild the body with `req.GetBody()` before each retry, and only retry when it's non-nil. `http.NewRequest` sets `GetBody` for `bytes.Reader` bodies, so `cmd/sync` needs no change."
 
 const prAnswer = "The PR is small and focused: one new type, its backoff helper and two call sites. The riskiest part is retrying a **POST** in `cmd/sync`."

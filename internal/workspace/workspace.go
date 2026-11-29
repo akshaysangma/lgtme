@@ -224,7 +224,9 @@ func (w *Workspace) replaceSymlinks(ctx context.Context, wt string) error {
 	var links []string
 	for _, rec := range strings.Split(out, "\x00") {
 		meta, name, ok := strings.Cut(rec, "\t")
-		if !ok || !strings.HasPrefix(meta, "120000 ") {
+		// git never lists a path outside the tree; checked anyway, since
+		// the path below is removed.
+		if !ok || !strings.HasPrefix(meta, "120000 ") || !filepath.IsLocal(filepath.FromSlash(name)) {
 			continue
 		}
 		p := filepath.Join(wt, filepath.FromSlash(name))
@@ -255,6 +257,13 @@ var remoteRe = regexp.MustCompile(`(?:^|\s|@|//)github\.com[:/]([^/\s]+)/([^/\s]
 // trusted clone of the PR's repository (see isTrustedClone), otherwise LGTMe's
 // clean folder containing only LGTMe's instructions.
 func (w *Workspace) ResolveHome(ctx context.Context, owner, repo, defaultBranch, launchDir, instructions string) (*Home, error) {
+	// The clean folder's path is built from these, as in Prepare.
+	if err := paths.SafeName(owner); err != nil {
+		return nil, err
+	}
+	if err := paths.SafeName(repo); err != nil {
+		return nil, err
+	}
 	reason := ""
 	if launchDir != "" {
 		ok, why := w.isTrustedClone(ctx, launchDir, owner, repo, defaultBranch)

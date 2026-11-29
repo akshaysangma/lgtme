@@ -6,7 +6,10 @@ import { Icon, SevChip, Spinner, Sr } from "./bits";
 import { Composer } from "./composer";
 import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
-import { setThreadCollapsed } from "./prefs";
+import { clock } from "./agentinfo";
+import { prefs, setThreadCollapsed } from "./prefs";
+import { draftFromAnswer } from "./refs";
+import { SuggestionDiff, SuggestionEditor } from "./suggestion";
 import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
 import type { Anchor, ID, Message, Permission, Proposal, ToolStep } from "./types";
 import { commentOn, FOLLOW_UPS, jumpTo, threadCollapsed, toastError } from "./ui";
@@ -43,6 +46,11 @@ export function ThreadView({ id }: { id: string }) {
   const isPR = t.kind === "pr" || !t.anchor;
   const collapsed = threadCollapsed(id);
   const toggle = (v: boolean) => setThreadCollapsed(id, v);
+  const freshTag = t.fresh && (
+    <span class="fresh-tag" title="Answered in a new session that didn't see this PR's conversation">
+      fresh context
+    </span>
+  );
   const where = isPR ? (
     <span class="loc">{t.kind === "design" ? "Design of this PR" : "About this PR"}</span>
   ) : (
@@ -58,6 +66,7 @@ export function ThreadView({ id }: { id: string }) {
       <div class={`mini ai ${isPR ? "wide" : ""}`} id={`thread-${id}`} data-thread={id}>
         <Icon name="ai" />
         {where}
+        {freshTag}
         <button class="mini-open" onClick={() => toggle(false)} aria-expanded="false" aria-label={`Expand the thread${q ? `: ${q.text}` : ""}`}>
           <span class="t">
             {q ? q.text : "No questions yet"}
@@ -76,11 +85,19 @@ export function ThreadView({ id }: { id: string }) {
   }
 
   const lastDone = [...agentMsgs].reverse().find((m) => m.status === "done");
+  const term = prefs.value.terminal;
+  const termAfter = term && term.thread === id ? (msgs.some((m) => key(m.id) === term.after) ? term.after : key(msgs[msgs.length - 1]?.id ?? "")) : null;
+  const termNote = term && (
+    <div class="term-note" data-note="terminal" key="terminal">
+      <Icon name="term" /> Continued in terminal at {clock(term.at)}
+    </div>
+  );
   return (
     <div class={`ai-thread ${isPR ? "pr-level" : ""} ${waiting ? "waiting" : ""}`} id={`thread-${id}`} data-thread={id}>
       <div class="at-h">
         <Icon name="ai" />
         {where}
+        {freshTag}
         {busy && (
           <span class="badge busy">
             <Spinner /> {waiting ? "waiting for you" : "answering"}
@@ -93,7 +110,7 @@ export function ThreadView({ id }: { id: string }) {
       </div>
       <div class="at-msgs">
         {msgs.length === 0 && <div class="muted">Waiting for the question to arrive…</div>}
-        {msgs.map((m) =>
+        {msgs.map((m) => [
           m.role === "user" ? (
             <UserMsg key={key(m.id)} m={m} />
           ) : (
@@ -107,9 +124,14 @@ export function ThreadView({ id }: { id: string }) {
               findingsNote={t.kind !== "design"}
             />
           ),
-        )}
+          key(m.id) === termAfter && termNote,
+        ])}
       </div>
-      <ThreadComposer threadId={t.id} busy={busy} chips={!busy && lastDone && lastDone === agentMsgs[agentMsgs.length - 1] ? FOLLOW_UPS[isPR ? "pr" : "lines"] : undefined} />
+      {t.fresh ? (
+        <FreshFoot threadId={t.id} busy={busy} />
+      ) : (
+        <ThreadComposer threadId={t.id} busy={busy} chips={!busy && lastDone && lastDone === agentMsgs[agentMsgs.length - 1] ? FOLLOW_UPS[isPR ? "pr" : "lines"] : undefined} />
+      )}
     </div>
   );
 }
@@ -152,7 +174,15 @@ function AgentMsg({ m, perms, props, last, anchor, findingsNote }: { m: Message;
         <div class="at-foot">
           {last && findingsNote && props.length === 0 && <span class="no-findings">No findings doesn't mean the code is correct.</span>}
           {last && anchor && m.text && (
-            <button class="link" data-act="draft-from-answer" onClick={() => commentOn(anchor, m.text.trim())} title="Open a comment on these lines, pre-filled with this answer">
+            <button
+              class="link"
+              data-act="draft-from-answer"
+              onClick={() => {
+                const d = draftFromAnswer(anchor, m.text);
+                commentOn(d.anchor, d.text);
+              }}
+              title="Open a comment on the lines this answer cites, pre-filled with the part about them"
+            >
               Draft a comment from this answer
             </button>
           )}
@@ -348,6 +378,7 @@ function PermissionCard({ p }: { p: Permission }) {
 function ProposalCard({ p }: { p: Proposal }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(p.body);
+  const [sugg, setSugg] = useState(p.suggestion || "");
   const [busy, setBusy] = useState(false);
   const editRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -364,9 +395,9 @@ function ProposalCard({ p }: { p: Proposal }) {
       setBusy(false);
     }
   };
-  const accept = (body?: string) =>
+  const accept = (edits?: { body: string; suggestion?: string }) =>
     run(async () => {
-      const d = await api.accept(p.id, body);
+      const d = await api.accept(p.id, edits);
       acceptedDraft(d);
       // The proposal.upserted event may already have arrived; only fill the gap.
       const cur = proposals.value.get(id);
@@ -414,6 +445,11 @@ function ProposalCard({ p }: { p: Proposal }) {
       <div class="fh">
         <SevChip s={p.severity} />
         <span class="ftag">Finding</span>
+        {p.sideRemark && (
+          <span class="side-tag" title="Not part of your question: the agent noticed it on the way">
+            side remark
+          </span>
+        )}
         <button
           class="loc link"
           onClick={() => jumpTo(p.anchor)}
@@ -427,8 +463,9 @@ function ProposalCard({ p }: { p: Proposal }) {
       {editing ? (
         <>
           <textarea value={text} aria-label="Edit the finding before adding it" onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} ref={editRef} />
+          {p.suggestion && <SuggestionEditor anchor={p.anchor} value={sugg} onInput={setSugg} />}
           <div class="acts">
-            <button class="btn sm primary" data-act="save" disabled={busy || !text.trim()} onClick={() => accept(text)}>
+            <button class="btn sm primary" data-act="save" disabled={busy || !text.trim()} onClick={() => accept({ body: text, suggestion: p.suggestion ? sugg : undefined })}>
               Add to drafts
             </button>
             <button
@@ -436,6 +473,7 @@ function ProposalCard({ p }: { p: Proposal }) {
               onClick={() => {
                 setEditing(false);
                 setText(p.body);
+                setSugg(p.suggestion || "");
               }}
             >
               Cancel
@@ -445,6 +483,7 @@ function ProposalCard({ p }: { p: Proposal }) {
       ) : (
         <>
           {p.state !== "dismissed" && <Markdown text={p.body} />}
+          {p.suggestion && p.state !== "dismissed" && <SuggestionDiff anchor={p.anchor} code={p.suggestion} />}
           {p.evidence && p.state !== "dismissed" && (
             <details class="evidence">
               <summary>Evidence</summary>
@@ -465,6 +504,22 @@ function ProposalCard({ p }: { p: Proposal }) {
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+/** A fresh-context thread takes one question: no reply box, a stop button while it runs. */
+function FreshFoot({ threadId, busy }: { threadId: ID; busy: boolean }) {
+  const stop = () => api.stop(threadId).catch(toastError("Couldn't stop the agent"));
+  return (
+    <div class="at-composer fresh-foot muted">
+      <span>One question in a new session. To follow up, ask AI on these lines: that uses this PR's conversation.</span>
+      {busy && (
+        <button class="btn sm" data-act="stop" onClick={stop} title="Stop the agent">
+          <Sr>Stop</Sr>
+          <span aria-hidden="true">■ Stop</span>
+        </button>
       )}
     </div>
   );

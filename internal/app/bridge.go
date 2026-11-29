@@ -16,6 +16,7 @@ import (
 	"github.com/akshaysangma/lgtme/internal/bridge"
 	"github.com/akshaysangma/lgtme/internal/diff"
 	"github.com/akshaysangma/lgtme/internal/gitenv"
+	"github.com/akshaysangma/lgtme/internal/review/submit"
 	"github.com/akshaysangma/lgtme/internal/store"
 )
 
@@ -104,6 +105,16 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 			return "", fmt.Errorf("couldn't anchor the comment: %v. Anchor it to lines that appear in the PR's diff (see pr_diff)%s", err, diffRanges(files, an))
 		}
 	}
+	sug, err := cleanSuggestion(args.Suggestion, anchoredLines(files, an))
+	if errors.Is(err, errSuggestionTooLong) {
+		return "", fmt.Errorf("suggestion is too long (at most %d lines): keep suggestions to small, exact fixes, or describe the change in body", maxSuggestionLines)
+	}
+	asText := ""
+	if sug != "" && !submit.Suggestible(an) {
+		// GitHub can't apply a suggestion here (removed lines): keep the fix as text.
+		body = submit.WithSuggestionText(body, sug)
+		sug, asText = "", " The suggestion is on removed lines, so GitHub can't apply it; it was added to the comment as text."
+	}
 	if threadID == 0 {
 		t, err := a.cfg.Store.CreateThread(ctx, ps.key, "pr", nil)
 		if err != nil {
@@ -118,12 +129,12 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		return "", err
 	}
 	for _, p := range existing {
-		if p.Anchor == sa && p.Body == body && p.State != "dismissed" {
+		if p.Anchor == sa && p.Body == body && p.Suggestion == sug && p.State != "dismissed" {
 			return fmt.Sprintf("Already proposed as P-%d; not added again.", p.ID), nil
 		}
 	}
 	p, err := a.cfg.Store.AddProposal(ctx, store.Proposal{ThreadID: threadID, PRKey: ps.key, Anchor: sa, Severity: sev, Body: body,
-		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor})
+		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor, Suggestion: sug, SideRemark: args.SideRemark})
 	if err != nil {
 		return "", err
 	}
@@ -132,7 +143,96 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 	if agentAnchor != nil {
 		moved = fmt.Sprintf(" (line %d, where the quoted text is, not line %d)", an.Line, agentAnchor.Line)
 	}
-	return fmt.Sprintf("Recorded as proposal P-%d on %s line %d%s. The user will review it; don't repeat it or say it was posted.", p.ID, an.Path, an.Line, moved), nil
+	return fmt.Sprintf("Recorded as proposal P-%d on %s line %d%s. The user will review it; don't repeat it or say it was posted.%s", p.ID, an.Path, an.Line, moved, asText), nil
+}
+
+const maxSuggestionLines = 50
+
+var errSuggestionTooLong = errors.New("suggestion too long")
+
+// cleanSuggestion normalises a suggested change: line endings, trailing
+// newlines, and a code fence wrapped around the whole of it. anchored are the
+// lines it replaces (nil if unknown): when they start or end with a fence
+// line themselves (a code block in a Markdown file), the suggestion's fences
+// are real code and are kept. Large suggestions are refused with
+// errSuggestionTooLong: a suggestion should be a small, exact fix.
+func cleanSuggestion(s string, anchored []string) (string, error) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if len(anchored) == 0 || fence(anchored[0]) == "" && fence(anchored[len(anchored)-1]) == "" {
+		s = unwrapFence(s)
+	}
+	s = strings.TrimRight(s, "\n")
+	if strings.TrimSpace(s) == "" {
+		return "", nil
+	}
+	if strings.Count(s, "\n")+1 > maxSuggestionLines || len(s) > 20000 {
+		return "", errSuggestionTooLong
+	}
+	return s, nil
+}
+
+// fence returns the fence a line opens or closes (a run of 3+ backticks or
+// tildes, indented at most 3 spaces), or "".
+func fence(line string) string {
+	t := strings.TrimLeft(line, " ")
+	if len(line)-len(t) > 3 || len(t) < 3 || t[0] != '`' && t[0] != '~' {
+		return ""
+	}
+	n := len(t) - len(strings.TrimLeft(t, t[:1]))
+	if n < 3 {
+		return ""
+	}
+	return t[:n]
+}
+
+// unwrapFence removes a fence around the whole of s: the first line opens it,
+// the last line closes it, and no line in between would close it first.
+func unwrapFence(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) < 2 {
+		return s
+	}
+	open := fence(lines[0])
+	closes := func(l string) bool {
+		f := fence(l)
+		return f != "" && f[0] == open[0] && len(f) >= len(open) && strings.TrimSpace(l) == f
+	}
+	if open == "" || !closes(lines[len(lines)-1]) {
+		return s
+	}
+	for _, l := range lines[1 : len(lines)-1] {
+		if closes(l) {
+			return s
+		}
+	}
+	return strings.Join(lines[1:len(lines)-1], "\n")
+}
+
+// anchoredLines returns the text of the lines a suggestion on an anchor
+// would replace (RIGHT lines start to end), or nil.
+func anchoredLines(files []diff.File, an diff.Anchor) []string {
+	if !submit.Suggestible(an) {
+		return nil
+	}
+	start := an.StartLine
+	if start == 0 {
+		start = an.Line
+	}
+	for _, f := range files {
+		if f.Path != an.Path {
+			continue
+		}
+		var out []string
+		for n := start; n <= an.Line; n++ {
+			t, ok := f.LineText(diff.Right, n)
+			if !ok {
+				return nil
+			}
+			out = append(out, t)
+		}
+		return out
+	}
+	return nil
 }
 
 // diffRanges lists the lines of an anchor's file that can take a comment on

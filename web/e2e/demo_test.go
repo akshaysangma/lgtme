@@ -9,7 +9,9 @@
 //
 // TestDemoSplit and TestDemoRendered only ask (nothing is posted); they expect
 // a PR that modifies internal/fetch/fetch.go and docs/FETCH.md (see
-// docs/demo/README.md).
+// docs/demo/README.md). So do TestDemoHome, TestDemoConcurrent, TestDemoTerminal,
+// TestDemoDesign and TestDemoModel, which expect the sandbox PRs named there.
+// TestDemoHidden needs no LGTMe: it records against the fake API.
 //
 // Then encode the frames with scripts/demo-encode.sh.
 package e2e
@@ -18,8 +20,10 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +33,8 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
+
+	"github.com/akshaysangma/lgtme/web/devserver"
 )
 
 const demoW, demoH = 1440, 900
@@ -205,14 +211,19 @@ func (r *recorder) rowCell(path string, line int) (float64, float64) {
 // waitAnswer waits for the latest answer in the line thread to finish,
 // allowing permission prompts with allowOnce.
 func (r *recorder) waitAnswer(t *testing.T, onPerm func()) {
+	r.waitAnswerIn(t, ".ai-thread:not(.pr-level)", onPerm)
+}
+
+// waitAnswerIn waits for the latest answer in the threads matching sel.
+func (r *recorder) waitAnswerIn(t *testing.T, sel string, onPerm func()) {
 	deadline := time.Now().Add(8 * time.Minute)
 	for time.Now().Before(deadline) {
 		var state string
-		r.h.eval(`(() => {
+		r.h.eval(fmt.Sprintf(`(() => {
 			if (document.querySelector('.perm button[data-act="allow"]')) return "perm";
-			const a = [...document.querySelectorAll('.ai-thread:not(.pr-level) .msg-a')].pop();
+			const a = [...document.querySelectorAll('%s .msg-a')].pop();
 			return a ? ([...a.classList].find(c => c.startsWith('st-')) || "") : "";
-		})()`, &state)
+		})()`, sel), &state)
 		switch state {
 		case "st-done":
 			return
@@ -223,28 +234,44 @@ func (r *recorder) waitAnswer(t *testing.T, onPerm func()) {
 			onPerm()
 		}
 		// Keep the newest text in view while it streams.
-		r.h.eval(`(() => { const a = [...document.querySelectorAll('.ai-thread:not(.pr-level) .msg-a')].pop();
+		r.h.eval(fmt.Sprintf(`(() => { const a = [...document.querySelectorAll('%s .msg-a')].pop();
 			if (a) { const p = document.getElementById('diff'), b = a.getBoundingClientRect(), pb = p.getBoundingClientRect();
-			if (b.bottom > pb.bottom - 40) p.scrollBy({top: Math.min(b.bottom - pb.bottom + 80, 60), behavior: "smooth"}); } return ""; })()`, new(string))
+			if (b.bottom > pb.bottom - 40) p.scrollBy({top: Math.min(b.bottom - pb.bottom + 80, 60), behavior: "smooth"}); } return ""; })()`, sel), new(string))
 		r.pause(400 * time.Millisecond)
 	}
 	t.Fatal("no answer in time")
 }
 
 func demoHarness(t *testing.T, name string) (*harness, *recorder) {
-	url := os.Getenv("LGTME_LIVE_URL")
+	h, r := demoBrowser(t, name, os.Getenv("LGTME_LIVE_URL"))
+	waitPR(h)
+	h.eval(cursorJS, new(string))
+	return h, r
+}
+
+// demoBrowser opens url (a one-time link from `lgtme open --no-browser`) in a
+// demo-sized Chrome with a recorder attached.
+func demoBrowser(t *testing.T, name, url string) (*harness, *recorder) {
 	if url == "" {
 		t.Skip("set LGTME_LIVE_URL (from `lgtme open --no-browser`)")
 	}
-	h := newBrowser(t, name, 15*time.Minute)
+	h, r := demoChrome(t, name)
+	h.run(chromedp.Navigate(url))
+	return h, r
+}
+
+// demoChrome starts a demo-sized Chrome with a recorder attached.
+func demoChrome(t *testing.T, name string) (*harness, *recorder) {
+	h := newBrowser(t, name, 20*time.Minute)
 	h.run(emulation.SetDeviceMetricsOverride(demoW, demoH, 1, false),
 		emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: envOr("LGTME_DEMO_THEME", "dark")}}))
-	r := newRecorder(t, h, name)
-	h.run(chromedp.Navigate(url))
+	return h, newRecorder(t, h, name)
+}
+
+// waitPR waits for a PR page: the diff and its worktree.
+func waitPR(h *harness) {
 	h.waitJSFor("the diff", `document.querySelectorAll('.file-card').length > 0`, time.Minute)
 	h.waitJSFor("worktree ready", `!document.getElementById('workspace-pill')`, 3*time.Minute)
-	h.eval(cursorJS, new(string))
-	return h, r
 }
 
 // TestDemoReview records the core loop: select lines, ask, read the answer,
@@ -253,21 +280,25 @@ func TestDemoReview(t *testing.T) {
 	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "review"))
 	file := envOr("LGTME_LIVE_FILE", "internal/fetch/retry.go")
 	question := envOr("LGTME_LIVE_QUESTION", "Is this abstraction pulling its weight, or is it complexity we'll have to maintain for nothing?")
+	var from, to int
+	if _, err := fmt.Sscanf(envOr("LGTME_LIVE_LINES", "14-23"), "%d-%d", &from, &to); err != nil {
+		t.Fatalf("LGTME_LIVE_LINES: %v", err)
+	}
 	r.start()
 	r.pause(1800 * time.Millisecond)
 
-	// Open the file from the tree, then select lines 14–23 in the gutter.
+	// Open the file from the tree, then select the lines in the gutter.
 	r.click(fmt.Sprintf(`.tree-file[title=%q]`, file))
 	r.pause(900 * time.Millisecond)
 	h.eval(fmt.Sprintf(`(() => { const card = [...document.querySelectorAll('.file-card')].find(c => c.dataset.path === %q);
-		const tr = [...card.querySelectorAll('tr[data-i]')].find(tr => [...tr.querySelectorAll('td.ln')].pop()?.textContent === "12");
-		tr.scrollIntoView({block: "start"}); return ""; })()`, file), new(string))
+		const tr = [...card.querySelectorAll('tr[data-i]')].find(tr => [...tr.querySelectorAll('td.ln')].pop()?.textContent === %q);
+		tr.scrollIntoView({block: "start"}); return ""; })()`, file, fmt.Sprint(max(from-2, 1))), new(string))
 	r.pause(700 * time.Millisecond)
-	x, y := r.rowCell(file, 14)
+	x, y := r.rowCell(file, from)
 	r.moveTo(x, y, false)
 	r.pause(300 * time.Millisecond)
 	r.press()
-	_, y2 := r.rowCell(file, 23)
+	_, y2 := r.rowCell(file, to)
 	r.moveTo(x, y2, true)
 	r.release()
 	h.waitJS("selection bar", `document.querySelector('.sel-bar')`)
@@ -291,6 +322,14 @@ func TestDemoReview(t *testing.T) {
 	fx, fy := r.center(`.ai-thread:not(.pr-level) .finding.st-proposed`, "center")
 	r.moveTo(fx, fy, false)
 	r.pause(2500 * time.Millisecond)
+	// A suggested change, if the agent made one: point at it for a moment.
+	if h.count(`.ai-thread:not(.pr-level) .finding.st-proposed [data-suggestion]`) > 0 {
+		sx, sy := r.center(`.ai-thread:not(.pr-level) .finding.st-proposed [data-suggestion]`, "center")
+		r.moveTo(sx, sy, false)
+		r.pause(2500 * time.Millisecond)
+	} else {
+		t.Log("the finding has no suggested change")
+	}
 	r.click(`.ai-thread:not(.pr-level) .finding.st-proposed button[data-act="accept"]`)
 	h.waitJS("accepted", `document.querySelector('.ai-thread:not(.pr-level) .finding.st-accepted')`)
 	r.pause(1500 * time.Millisecond)
@@ -579,5 +618,360 @@ func TestDemoRendered(t *testing.T) {
 	h.eval(`(() => { document.querySelector('`+card+` .doc').scrollIntoView({block: "start", behavior: "instant"}); document.getElementById('diff').scrollBy(0, -50); return ""; })()`, new(string))
 	h.run(chromedp.Sleep(500 * time.Millisecond))
 	demoShot(t, h, "dark-rendered")
+	h.noConsoleErrors()
+}
+
+// prKey turns owner/repo#N into the home rows' data-pr (owner/repo/N).
+func prKey(ref string) string {
+	return strings.ToLower(strings.Replace(ref, "#", "/", 1))
+}
+
+// askPR asks a PR-level question, or follows up in the PR's conversation, and
+// sends it. It doesn't wait for the answer.
+func (r *recorder) askPR(q string) {
+	r.expandPR()
+	box := "#pr-ask"
+	if r.h.count(".ai-thread.pr-level textarea") > 0 {
+		r.h.eval(`(() => { const ta = [...document.querySelectorAll('.ai-thread.pr-level textarea')].pop(); ta.dataset.demo = "reply"; return ""; })()`, new(string))
+		box = `textarea[data-demo="reply"]`
+	}
+	r.click(box)
+	r.h.waitJS("ask box", `document.activeElement && document.activeElement.tagName === 'TEXTAREA'`)
+	r.pause(300 * time.Millisecond)
+	r.typeText(q)
+	r.pause(600 * time.Millisecond)
+	r.h.key(kb.Enter, input.ModifierCtrl)
+	r.h.eval(`(() => { const ta = document.querySelector('[data-demo="reply"]'); if (ta) delete ta.dataset.demo; return ""; })()`, new(string))
+}
+
+// expandPR opens the PR's conversation if it shows collapsed (finished
+// threads start that way).
+func (r *recorder) expandPR() {
+	if r.h.count(".pr-conv .mini-open") > 0 {
+		r.click(".pr-conv .mini-open")
+		r.h.waitJS("the conversation", `!document.querySelector('.pr-conv .mini-open')`)
+		r.pause(800 * time.Millisecond)
+	}
+}
+
+// allowOnce is the permission handler of the recordings: allow, once.
+func (r *recorder) allowOnce() { r.click(`.perm button[data-act="allow"]`) }
+
+// goHome clicks the logo and waits for the home page.
+func (r *recorder) goHome() {
+	r.click(`.topbar a.home-link`)
+	r.h.waitJSFor("the home page", `document.getElementById('paste') && document.getElementById('home-updated')`, time.Minute)
+}
+
+// pastePR presses / on the home page, types ref and opens it.
+func (r *recorder) pastePR(ref string) {
+	r.h.blur()
+	r.pause(500 * time.Millisecond)
+	r.h.key("/")
+	r.h.waitJS("paste box", `document.activeElement && document.activeElement.id === 'paste'`)
+	// The key that focused the box can land in it too.
+	if r.h.str(`document.getElementById('paste').value`) != "" {
+		r.h.eval(`document.getElementById('paste').select(), ""`, new(string))
+		r.h.key(kb.Backspace)
+	}
+	r.pause(500 * time.Millisecond)
+	r.typeText(ref)
+	r.pause(700 * time.Millisecond)
+	r.h.key(kb.Enter)
+	waitPR(r.h)
+}
+
+// TestDemoHome records the home page (`lgtme open` with no PR): the lists,
+// then / and a pasted PR, opened. Nothing is asked or posted.
+func TestDemoHome(t *testing.T) {
+	h, r := demoBrowser(t, envOr("LGTME_DEMO_NAME", "home"), os.Getenv("LGTME_LIVE_URL"))
+	ref := envOr("LGTME_LIVE_PR", "akshaysangma/lgtme-sandbox#3")
+	h.waitJSFor("the home page", `document.getElementById('paste') && document.getElementById('home-updated')`, time.Minute)
+	h.eval(cursorJS, new(string))
+	r.start()
+	r.pause(1800 * time.Millisecond)
+
+	// Read down the lists, pointing at a few rows.
+	rows := h.count(".hrow")
+	for i := 0; i < rows && i < 4; i++ {
+		h.eval(fmt.Sprintf(`(() => { document.querySelectorAll('.hrow').forEach(a => delete a.dataset.demo); document.querySelectorAll('.hrow')[%d].dataset.demo = "row"; return ""; })()`, i), new(string))
+		x, y := r.center(`.hrow[data-demo="row"] .hrow-title`, "nearest")
+		r.moveTo(x, y, false)
+		r.pause(700 * time.Millisecond)
+	}
+	r.pause(600 * time.Millisecond)
+
+	// / then owner/repo#N, Enter: the PR opens.
+	r.moveTo(demoW*0.7, demoH*0.25, false)
+	r.pastePR(ref)
+	r.pause(2500 * time.Millisecond)
+	r.moveTo(demoW*0.5, demoH*0.45, false)
+	r.pause(1500 * time.Millisecond)
+
+	// The logo leads back home, where the PR is now first in "Recent".
+	r.goHome()
+	h.waitJS("the PR first in recent", fmt.Sprintf(`document.querySelector('#recent .hrow')?.dataset.pr === %q`, prKey(ref)))
+	x, y := r.center(`#recent .hrow .hrow-title`, "nearest")
+	r.moveTo(x, y, false)
+	r.pause(2500 * time.Millisecond)
+	r.stop(t)
+	h.noConsoleErrors()
+}
+
+// TestDemoConcurrent records several reviews at once, one conversation per
+// PR: ask on one PR, open another from the home page and ask there while the
+// first answer is still coming, go back to the first (its answer is there)
+// and follow up on it. It only asks; nothing is posted.
+func TestDemoConcurrent(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "concurrent"))
+	other := envOr("LGTME_LIVE_PR", "akshaysangma/lgtme-sandbox#1")
+	first := h.str(`location.hash.replace(/^#\/pr\//, '')`)
+	q1 := envOr("LGTME_LIVE_QUESTION", "What could go wrong with how this parses the environment? Two short bullets.")
+	q2 := envOr("LGTME_LIVE_QUESTION2", "In two sentences: what does this PR add, and is it worth it?")
+	q3 := envOr("LGTME_LIVE_FOLLOWUP", "Which of those two would you fix first? One sentence.")
+	pr := ".ai-thread.pr-level"
+	r.start()
+	r.pause(1500 * time.Millisecond)
+
+	// Ask on the first PR, and leave while the agent works.
+	r.askPR(q1)
+	h.waitJSFor("the answer starting", `document.querySelector('.ai-thread.pr-level .msg-a')`, time.Minute)
+	r.pause(2500 * time.Millisecond)
+	r.goHome()
+	r.pause(1200 * time.Millisecond)
+
+	// Open another PR and ask there too.
+	r.pastePR(other)
+	r.pause(1200 * time.Millisecond)
+	r.askPR(q2)
+	h.waitJSFor("the second answer starting", `document.querySelector('.ai-thread.pr-level .msg-a')`, time.Minute)
+	r.pause(2500 * time.Millisecond)
+
+	// Back to the first PR: its conversation is there, answered or still coming.
+	r.goHome()
+	r.pause(1000 * time.Millisecond)
+	r.click(fmt.Sprintf(`#recent .hrow[data-pr=%q]`, first))
+	waitPR(h)
+	r.pause(800 * time.Millisecond)
+	r.expandPR()
+	h.waitJS("the first conversation", `document.querySelector('.ai-thread.pr-level .msg-q')`)
+	r.waitAnswerIn(t, pr, r.allowOnce)
+	r.pause(2500 * time.Millisecond)
+
+	// A follow-up builds on that answer, in the same conversation.
+	r.askPR(q3)
+	h.waitJS("the follow-up", `document.querySelectorAll('.ai-thread.pr-level .msg-q').length >= 2`)
+	r.waitAnswerIn(t, pr, r.allowOnce)
+	r.pause(2500 * time.Millisecond)
+
+	// And the other PR's answer waited for us there.
+	r.goHome()
+	r.click(fmt.Sprintf(`#recent .hrow[data-pr=%q]`, prKey(other)))
+	waitPR(h)
+	r.pause(800 * time.Millisecond)
+	r.expandPR()
+	r.waitAnswerIn(t, pr, r.allowOnce)
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+	h.noConsoleErrors()
+}
+
+// TestDemoDesign records "Explain the design": the overview of types,
+// signatures and the call flow, each linked to its lines; jump to one.
+func TestDemoDesign(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "design"))
+	r.start()
+	r.pause(1500 * time.Millisecond)
+	r.click(`.pr-intro button[data-act="design"]`)
+	h.waitJSFor("the design panel", `document.querySelector('.design-panel')`, 30*time.Second)
+	deadline := time.Now().Add(10 * time.Minute)
+	for h.count(`.design-panel .di`) == 0 || h.count(`.design-panel [data-flag="design-running"]`) > 0 {
+		if h.count(`.perm button[data-act="allow"]`) > 0 {
+			r.allowOnce()
+		}
+		if h.count(`.design-panel [data-flag="design-missing"]`) > 0 {
+			h.shot("missing")
+			t.Fatalf("no overview: %s", h.text(".design-panel"))
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no design overview in time")
+		}
+		r.pause(500 * time.Millisecond)
+	}
+	h.eval(`document.getElementById('diff').scrollTo({top: 0, behavior: "smooth"}), ""`, new(string))
+	r.pause(2500 * time.Millisecond)
+
+	// Read down the overview.
+	r.moveTo(demoW*0.6, demoH*0.55, false)
+	r.wheelTo(".design-panel .dg", 120)
+	r.pause(2500 * time.Millisecond)
+	if h.count(".design-panel .dflow li button") > 0 {
+		r.wheelTo(".design-panel .dflow", 160)
+		r.pause(2500 * time.Millisecond)
+	}
+
+	// Jump from an item to its lines.
+	h.eval(`(() => { const b = [...document.querySelectorAll('.design-panel .di button[data-act="design-item"]')].find(b => b.getBoundingClientRect().top > 80) || document.querySelector('.design-panel .di button[data-act="design-item"]'); b.dataset.demo = "jump"; return ""; })()`, new(string))
+	r.click(`button[data-demo="jump"]`)
+	h.waitJS("jumped", `document.querySelector('#diff tr.flash, #diff td.flash')`)
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+	h.eval(`document.getElementById('diff').scrollTo({top: 0, behavior: "instant"}), ""`, new(string))
+	h.run(chromedp.Sleep(500 * time.Millisecond))
+	demoShot(t, h, "dark-design")
+	h.noConsoleErrors()
+}
+
+// TestDemoTerminal records Continue in terminal: the agent panel (agent,
+// folder, model, session), copy the command that resumes the conversation,
+// and the thread notes it. Use a PR with a finished PR-level conversation
+// (e.g. after TestDemoConcurrent). Nothing is asked or posted.
+func TestDemoTerminal(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "terminal"))
+	h.eval(stubClipboard, new(string)) // headless Chrome has no clipboard
+	r.start()
+	r.pause(1500 * time.Millisecond)
+	r.expandPR()
+	if h.count(".ai-thread.pr-level .msg-a.st-done") == 0 {
+		t.Fatal("no finished PR-level conversation to continue")
+	}
+	x, y := r.center(".ai-thread.pr-level .msg-a.st-done", "center")
+	r.moveTo(x, y, false)
+	r.pause(1500 * time.Millisecond)
+
+	// The agent pill opens the panel.
+	r.click("#agent-pill")
+	h.waitJS("agent details", `document.querySelector('#agent-menu[role="dialog"]')`)
+	h.waitJS("command", `document.getElementById('resume-command')`)
+	r.pause(1200 * time.Millisecond)
+	for _, f := range []string{"agent", "folder", "model", "session"} {
+		if h.count(`#agent-menu [data-field="`+f+`"]`) > 0 {
+			x, y := r.center(`#agent-menu [data-field="`+f+`"]`, "nearest")
+			r.moveTo(x, y, false)
+			r.pause(700 * time.Millisecond)
+		}
+	}
+	x, y = r.center("#resume-command", "nearest")
+	r.moveTo(x, y, false)
+	r.pause(2200 * time.Millisecond)
+	r.click(`#agent-menu [data-act="copy-resume"]`)
+	h.waitJS("copied", `window.__copied`)
+	r.pause(1800 * time.Millisecond)
+
+	// Close the panel: the thread says when the conversation moved.
+	r.click(".diff-pane")
+	h.waitJS("closed", `!document.getElementById('agent-menu')`)
+	h.waitJS("thread note", `document.querySelector('.ai-thread [data-note="terminal"]')`)
+	x, y = r.center(`.ai-thread [data-note="terminal"]`, "center")
+	r.moveTo(x+60, y, false)
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+	t.Logf("command: %s", h.str(`window.__copied`))
+	h.noConsoleErrors()
+}
+
+// TestDemoModel records the model chip: m opens the menu, pick another model,
+// and the next answer, in the same conversation, says which model wrote it.
+// Use a PR that already has a PR-level conversation (e.g. after
+// TestDemoConcurrent).
+func TestDemoModel(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "model"))
+	model := envOr("LGTME_LIVE_MODEL", "Sonnet")
+	q := envOr("LGTME_LIVE_QUESTION", "Sum up this conversation in one sentence.")
+	pr := ".ai-thread.pr-level"
+	r.start()
+	r.pause(1500 * time.Millisecond)
+	r.expandPR()
+	if h.count(pr+" .msg-a.st-done .model-used") > 0 {
+		x, y := r.center(`.ai-thread.pr-level .msg-a.st-done .model-used`, "center")
+		r.moveTo(x, y, false)
+		r.pause(2000 * time.Millisecond)
+	}
+
+	// m opens the menu; pick the model with the pointer.
+	x, y := r.center("#model-chip", "nearest")
+	r.moveTo(x, y, false)
+	r.pause(600 * time.Millisecond)
+	h.blur()
+	h.key("m")
+	h.waitJS("model menu", `document.querySelector('#model-menu') && document.activeElement.id === 'model-list'`)
+	r.pause(2200 * time.Millisecond)
+	h.eval(fmt.Sprintf(`(() => { [...document.querySelectorAll('#model-list [role=option]')].find(o => o.querySelector('.mm-name').textContent === %q).dataset.demo = "pick"; return ""; })()`, model), new(string))
+	r.click(`#model-list [data-demo="pick"]`)
+	h.waitJS("chip shows the model", fmt.Sprintf(`!document.querySelector('#model-menu') && document.querySelector('#model-chip .mc-v').textContent === %q`, model))
+	r.pause(1500 * time.Millisecond)
+
+	// The next answer continues the conversation, written by the new model.
+	n := h.count(pr + " .msg-a.st-done")
+	r.askPR(q)
+	h.waitJSFor("the answer", fmt.Sprintf(`document.querySelectorAll('.ai-thread.pr-level .msg-a.st-done').length > %d`, n), 5*time.Minute)
+	r.waitAnswerIn(t, pr, r.allowOnce)
+	r.pause(800 * time.Millisecond)
+	x, y = r.center(`.ai-thread.pr-level .msg-a.st-done:last-of-type .model-used`, "center")
+	r.moveTo(x, y, false)
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+	t.Logf("models: %s", h.str(`[...document.querySelectorAll('.ai-thread.pr-level .model-used')].map(e => e.textContent).join(", ")`))
+	h.noConsoleErrors()
+}
+
+// TestDemoHidden records hidden files against the fake API in web/devserver
+// (no LGTME_LIVE_URL): tests, docs, config and generated files sit in the
+// Hidden group; an AI thread, a new finding and a permission request in a
+// hidden file are surfaced in the banner; the submit dialog names the hidden
+// files you haven't opened.
+func TestDemoHidden(t *testing.T) {
+	srv := devserver.New(os.DirFS("../dist"), devserver.Options{NoSeed: true, WithClutter: true,
+		Step: 400 * time.Millisecond, Chunk: 20 * time.Millisecond, WorkspaceDelay: 200 * time.Millisecond, Ping: time.Second})
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	const pr, test = "acme/payments/482", "internal/fetch/retry_test.go"
+	thread := srv.AddThread(pr, &devserver.Anchor{Path: test, Side: "RIGHT", Line: 20}, "Does this test cover a timeout?", "No: it covers a 5xx, then success. A slow upstream isn't tested.")
+	h, r := demoChrome(t, envOr("LGTME_DEMO_NAME", "hidden"))
+	h.srv, h.base = srv, hs.URL
+	h.realFilters()
+	h.open(pr)
+	h.waitJS("4 code files", `document.querySelectorAll('.file-card').length === 4 && document.querySelector('[data-banner="hidden"]')`)
+	h.eval(cursorJS, new(string))
+	r.start()
+	r.pause(1800 * time.Millisecond)
+
+	// The filter button and the Hidden group.
+	x, y := r.center(`[data-act="file-filter"]`, "nearest")
+	r.moveTo(x, y, false)
+	r.pause(1500 * time.Millisecond)
+	r.click(`[data-act="hidden-group"]`)
+	h.waitJS("expanded", `document.querySelector('#hidden-files .tree-file.hidden-file')`)
+	r.pause(2200 * time.Millisecond)
+
+	// The banner: an AI thread in a hidden file.
+	x, y = r.center(`[data-banner="hidden"]`, "nearest")
+	r.moveTo(x, y, false)
+	r.pause(2200 * time.Millisecond)
+
+	// A new finding in a hidden file, then a permission request: notices.
+	srv.AddFinding(thread, devserver.Anchor{Path: test, Side: "RIGHT", Line: 20}, "Add a case where the upstream is slower than the client timeout.")
+	h.waitJS("finding notice", `[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('New AI finding'))`)
+	r.pause(2500 * time.Millisecond)
+	srv.AddPermission(thread, "go test ./internal/fetch/ -run Timeout")
+	h.waitJS("permission notice", `[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('needs your permission'))`)
+	h.waitJS("banner waits", `document.querySelector('[data-banner="hidden"].waiting')`)
+	r.pause(2500 * time.Millisecond)
+	h.eval(`(() => { [...document.querySelectorAll('.toast')].find(t => t.textContent.includes('needs your permission')).querySelector('button.btn').dataset.demo = "show"; return ""; })()`, new(string))
+	r.click(`.toast button[data-demo="show"]`)
+	h.waitJS("permission shown", `document.querySelector('`+card(test)+` [data-perm]')`)
+	r.pause(2500 * time.Millisecond)
+	r.allowOnce()
+	r.pause(2000 * time.Millisecond)
+
+	// The submit dialog names the hidden files you haven't opened.
+	r.click(`[data-act="open-submit"]`)
+	h.waitJS("unopened note", `document.querySelector('#submit-dialog [data-note="unopened"]')`)
+	x, y = r.center(`#submit-dialog [data-note="unopened"]`, "center")
+	r.moveTo(x, y, false)
+	r.pause(3500 * time.Millisecond)
+	r.stop(t)
+	demoShot(t, h, "dark-hidden-submit")
+	h.key(kb.Escape)
 	h.noConsoleErrors()
 }

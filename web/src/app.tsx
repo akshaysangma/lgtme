@@ -1,8 +1,10 @@
 // Page layout: header, banners, file tree, diff, drawer, dialogs and toasts.
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { AgentPill } from "./agentinfo";
 import type { PRRef } from "./api";
 import { Icon, Logo, Spinner } from "./bits";
+import { coloursOn, resetColours, toggleColours } from "./colours";
 import { DiffPane } from "./diff";
 import { Drawer } from "./drafts";
 import { Help } from "./help";
@@ -83,6 +85,7 @@ export function PRPage({ route }: { route: PRRef }) {
   // Before paint: a new PR never shows the previous one's data, selection or panels.
   useLayoutEffect(() => {
     resetStores();
+    resetColours();
     resetUI();
     loadPrefs(route);
     prRef.value = route;
@@ -179,6 +182,9 @@ function Header() {
       >
         <Icon name="split" /> Split
       </button>
+      <button class={`btn sm view-btn ${coloursOn.value ? "on" : ""}`} data-act="colours" aria-pressed={coloursOn.value} aria-label="Code colours" onClick={toggleColours} title="Code colours: syntax highlighting in the diff">
+        <Icon name="code" /> <span class="lbl">Colours</span>
+      </button>
       <button class="icon-btn kbd-btn" onClick={() => (helpOpen.value = true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
         ?
       </button>
@@ -189,37 +195,6 @@ function Header() {
         Submit review
       </button>
     </header>
-  );
-}
-
-const MODES: Record<string, string> = { bypassPermissions: "doesn't ask", acceptEdits: "accepts edits", auto: "auto mode", plan: "plan mode", dontAsk: "doesn't ask" };
-
-/** Where the agent works, and why it isn't your clone when it isn't. */
-function folderNote(): string {
-  const w = workspace.value;
-  if (w.state !== "ready") return "";
-  if (w.homeKind === "clone") return `Works in your clone: ${w.home}`;
-  if (w.homeKind === "clean") return `Works in LGTMe's clean folder${w.message ? `, because ${w.message}` : ""}.`;
-  return "";
-}
-
-function AgentPill() {
-  const a = agent.value;
-  const label = { idle: "idle", starting: "starting…", busy: "busy", error: "error" }[a.state] || a.state;
-  const mode = a.permissionMode && a.permissionMode !== "default" ? MODES[a.permissionMode] || a.permissionMode : "";
-  const title = [a.error, folderNote()].filter(Boolean).join("\n\n");
-  return (
-    <>
-      <span class={`pill agent st-${a.state}`} title={title || undefined} id="agent-pill">
-        {a.state === "busy" || a.state === "starting" ? <Spinner /> : <span class="dot" />}
-        Agent: {a.name || "none"} · {label}
-      </span>
-      {mode && (
-        <span class="mode" id="agent-mode" tabIndex={0} title={`From your ${a.name || "agent"} settings: actions run without asking. Set LGTME_ALWAYS_ASK=1 to make LGTMe ask.`}>
-          {mode}
-        </span>
-      )}
-    </>
   );
 }
 

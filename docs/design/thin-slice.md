@@ -397,17 +397,19 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/open` | `{input}` (pasted `owner/repo#N`, `owner/repo/pull/N` or a github.com PR link, tabs and fragments allowed) → `{owner, repo, number, title}` (owner and repo lower-cased). Loads the PR as opening its page does, so a typo (`400 bad_pr`) or a missing PR (`404 not_found`) is reported before leaving the home page |
 | `GET /api/prs/{o}/{r}/{n}` | → `PRView` (and records the visit for the home page's Recent list); `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
 | `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
-| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
+| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?, fresh?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head. `fresh: true` asks in a separate session (see "Fresh context" below) |
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
 | `PUT /api/prs/{o}/{r}/{n}/model` | `{model: string\|null, setDefault?}` → `AgentInfo` (`agent` below): the PR's model (`null` follows the default, `""` is the agent's own default). `setDefault` also saves it as LGTMe's default for the agent and the PR then follows it (unless `LGTME_AGENT_MODEL` is set, which replaces the default: then the PR keeps it as its own). Names: letters, digits and `. _ - : / @ + [ ]`, ≤ 200, not starting with `-` (`400 bad_model`). Every loaded PR gets `agent.state` after a default change |
-| `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
+| `POST /api/prs/{o}/{r}/{n}/terminal` | → `AgentInfo`: the user copied `agent.resumeCommand`. Stops the agent process if it's idle, so the next question resumes what the agent saved (terminal turns included) instead of the process's older copy; `409 busy` while an answer runs or questions wait |
+| `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full`; `400 fresh` on a fresh-context thread |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
 | `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
-| `POST /api/proposals/{id}/accept` | `{body?}` → `Draft`; `409 state` if already handled |
+| `POST /api/proposals/{id}/accept` | `{body?, suggestion?}` → `Draft` (`suggestion: ""` drops the suggested change); `409 state` if already handled |
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
-| `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?}` → `Draft` · `{}` |
+| `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?, suggestion?}` → `Draft` · `{}`. A suggestion only on RIGHT lines (`400 not_suggestible`); `""` removes it |
 | `GET /api/prs/{o}/{r}/{n}/file?path=…&side=new\|old` | → `{text}`: a PR file's text in the PR or at the merge base (UTF-8, ≤ 1 MB), for rendering Markdown |
+| `GET /api/prs/{o}/{r}/{n}/highlight?path=…` | → `{old?, new?, skip?}`: code colours of a file's diff lines. The whole file is tokenized with Chroma at the merge base and the head, then only the diff's lines are kept: `old` has the removed lines, `new` the added and context lines, each `{line: [role, length, role, length…]}` with lengths in UTF-16 units, neighbouring runs of a role merged and a trailing plain run left out. Roles: 0 plain, 1 keyword, 2 string, 3 comment, 4 number or constant, 5 type, 6 function, 7 tag or attribute. Nothing is coloured (`skip` says why) for lock files, generated and minified code, files over 1 MB or 10,000 lines and unknown languages; lines over 1,000 characters stay plain. Cached by merge base, head and path. `503 preparing` until the checkout is ready at the current head |
 | `GET /api/prs/{o}/{r}/{n}/image?path=…` | → image bytes (PNG, JPEG, GIF, WebP only; no SVG), from the PR checkout; the UI fetches with its token and shows a `blob:` URL |
 | `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
 
@@ -416,14 +418,17 @@ PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headS
            files: diff.File[], threads: Thread[], proposals: Proposal[], drafts: Draft[],
            permissions: Permission[],            // pending, and the most recent answered ones
            design: DesignReport | null,          // the latest design overview (for this head if there is one)
-           agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?,
+           agent: {name, state: "idle"|"starting"|"busy"|"error", error?,
+                   sessionId?,                   // the PR's conversation: the open session's, else the stored one the next question resumes
+                   resumeCommand?,               // Claude Code, OpenCode: `cd '<agent folder>' && <resume>` (POSIX-quoted), see below
                    permissionMode?,              // the user's own agent mode once a session is open:
                                                  // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
                    model?: ModelState},
            workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
            seq }                                 // last event included; apply only events with a higher seq
 diff.File = {path, prevPath?, status, additions, deletions, binary?, tooLarge?, parseError?, hunks}
-Thread   = {id, kind: "pr"|"lines"|"design", anchor: Anchor|null, messages: Message[]}  // design: a PR-level thread asking for the design overview
+Thread   = {id, kind: "pr"|"lines"|"design", anchor: Anchor|null, messages: Message[],  // design: a PR-level thread asking for the design overview
+            fresh?}                              // answered in a separate one-question session
 Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streaming"|"done"|"error"|"stopped",
             tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?,
             model?}                              // agent answers: the model that wrote it (as reported, else as asked)
@@ -437,8 +442,11 @@ Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runs
               state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
             state: "proposed"|"accepted"|"dismissed"|"posted", draftId?,
-            agentAnchor?}                       // the anchor the agent gave, when LGTMe placed it by quoted_line
-Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
+            agentAnchor?,                       // the anchor the agent gave, when LGTMe placed it by quoted_line
+            suggestion?,                        // the agent's replacement for the anchored RIGHT lines
+            sideRemark?}                        // not part of the user's question: noticed on the way
+Draft    = {id, anchor, severity, body, suggestion?, source: "agent"|"you",
+            unedited, outdated}                  // unedited: the comment or its suggestion is still the agent's
 DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
                 items: {kind: "type"|"function"|"interface"|"flow"|"config"|"other", name,
                         change: "added"|"changed"|"removed", path, line, side, signature?, note?,
@@ -466,13 +474,61 @@ noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, tex
 `agent.state`, `workspace.state`, `design.upserted` (a `DesignReport`), `pr.updated` (`{headSha, previousHeadSha}`: a refresh saw new
 commits), `ping`. HTTP replies can be older than events already received; clients should prefer the
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
+Text the agent writes after a tool call starts a new paragraph: the server puts a blank line between
+it and the text before (in the delta and the saved text alike), whatever the agent, so the two don't
+run together. Newlines the agent already wrote there count toward it (Codex and ACP agents start such
+text with a blank line themselves), so the boundary is never more than one blank line.
 
 Findings: `mcp__lgtme__propose_comment` (`{path, side, start_line, end_line, quoted_line, severity,
-body, evidence}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
+body, evidence, suggestion?, side_remark?}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
 the quoted line nearby, the proposal is placed there and keeps the agent's anchor in `agentAnchor`
 (store migration 7, `proposals.agent_anchor`); the tool's reply names both lines, and the UI only
 mentions it in the location's tooltip. Otherwise the agent gets the error, with a suggestion when the
 quoted text is elsewhere in the file, or the file's commentable line ranges on that side.
+
+Suggested changes (store migration 9: `proposals.suggestion`, `drafts.suggestion`,
+`drafts.original_suggestion`): `suggestion` is the exact code that replaces the anchored lines. The
+tool's description and the instructions ask for one only when the agent is sure of the exact, small
+replacement; more than 50 lines is refused. `\r\n`, trailing newlines and a fence wrapped around the
+whole suggestion are removed, unless the lines it replaces start or end with a fence line themselves
+(a code block in a Markdown file). The user's edits are cleaned and capped the same way. GitHub applies suggestions only to lines of the PR's new version, so on an
+anchor with a LEFT side the fix is appended to the body as plain text ("Suggested change:" and a code
+block) and the agent is told. The proposal and the draft show it as a small diff (the anchored lines,
+then the new ones) labelled "Suggested change"; Edit first and the drafts drawer edit it like the
+comment, and emptying it posts the comment without one. A draft counts as unedited AI text while its
+comment *or* its suggestion is the agent's. When posting (`internal/review/submit`), an inline comment
+on RIGHT lines gets a `` ```suggestion `` block after the body (the fence is longer than any backtick
+run in the code); a draft that goes into the review body gets the plain-text form, since GitHub
+applies suggestions only from comments on the diff.
+
+Side remarks (store migration 10, `proposals.side_remark`): when the agent notices something worth
+raising that isn't part of the user's question, the instructions and the tool's description ask it
+to propose it with `side_remark: true` and mention it in one line, instead of burying "not part of your
+question, but…" in the answer. It's a finding like any other (Add to drafts / Edit first / Dismiss),
+with a small neutral "side remark" label.
+The instructions also ask the agent to propose every verified issue it mentions that's worth raising,
+even small ones (as nit or minor) but not style points unless asked, instead of asking "want it posted?": the user adds a finding in one
+click or dismisses it, with no extra agent turn.
+
+Drafting by hand: the comment box starts at severity **nit** (agent findings keep the agent's
+severity). "Draft a comment from this answer" (`refs.tsx` `draftFromAnswer`) anchors the comment to
+the first `file:line` range the answer cites in the thread's file (the start dropped if it's in
+another hunk), else to the thread's lines, and pre-fills only the part about it: the
+top-level list item that cites it (with its nested items and code), or the paragraph, else the first
+paragraph. Fenced code is never split or read as list items. The text is editable as usual.
+
+One-line previews (`markdown.tsx` `plain`, e.g. the submit dialog's draft list) keep code spans' text
+without the backticks, drop `*`/`_` only where they mark emphasis (so `MAX_CELLS` stays), and show a
+fenced block as `[code]`.
+
+Fresh context (store migration 10, `threads.fresh`): "Ask fresh" on the selection bar opens the Ask
+box in fresh mode; the question goes into a new thread marked `fresh` ("fresh context" in its
+header). Its job runs in the PR's queue like any other (so findings and permission requests from it
+land in its thread), but `App.freshTurn` answers it in a new agent session opened with the same
+`agent.Spec` as the PR's session (agent folder, worktree, instructions, model, bridge, approvals),
+never resumed or stored, sent the PR context and the question, and closed after the answer. The PR's
+own session, its stored id and the head it was told about are untouched. A fresh thread takes one
+question: it has no reply box, and asking in it is refused (`400 fresh`).
 
 Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
 (`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}],
@@ -530,6 +586,26 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   busy, the last refusal, "Default: …" with "Use as default" and (for a PR's own choice) "Follow
   default", and a note when `LGTME_AGENT_MODEL` replaces the default. Answers show their model in
   the footer.
+- Agent details (`agentinfo.tsx`): the agent pill (`#agent-pill`) is a button opening a non-modal
+  panel (`#agent-menu`, `role="dialog"`) right-aligned under it like the model menu; Esc and outside
+  clicks close it and focus returns to the pill. It lists the agent, its permission mode, its folder
+  (your clone or LGTMe's clean folder), the session id and the model. For Claude Code and OpenCode,
+  once there is a conversation, **Continue in terminal**: Copy, the command, and two notes ("In the
+  terminal, your agent's own rules apply." and "Changes in LGTMe's checkout can be lost when the PR
+  updates; make real fixes in your own clone."). The command is
+  `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
+  (never `--add-dir`, which would load the PR's skills and agent config) or
+  `cd '<agent folder>' && opencode -s <id>`; Codex and Gemini CLI get the panel without it until their
+  resume commands are confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
+  (title "wait for the answer to finish"). Copy first calls `POST …/terminal`; only when that succeeds
+  is the command copied and the thread of the PR's latest message marked "Continued in terminal at
+  HH:MM" after that message (kept in the per-PR prefs). A `409 busy` copies nothing and says to wait.
+  Checked against the real CLIs without a model call (Claude Code 2.1.332, OpenCode 2.4.2): `claude
+  --resume` finds the session only from its folder (`~/.claude/projects/<folder key>/<id>.jsonl`;
+  from another folder: "No conversation found") and keeps the same id; the flags parse; an ACP
+  `session/new` id is OpenCode's own session id (`opencode session list` in that folder), which
+  `opencode -s` opens. Not yet confirmed live: that LGTMe's next answer sees the terminal turns.
+  The first `claude` run in a folder Claude Code doesn't trust yet (LGTMe's clean folder) asks to trust it.
 - Auth: read `#k=` (and the optional `pr=`) from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
   fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
   `EventSource`), reconnecting with backoff.
@@ -583,6 +659,24 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     run ("1 hidden test file … will run · Show"); the submit dialog has a quiet line "N hidden files
     weren't opened (tests 3, generated 2) · Show". Show reveals them for the visit. The e2e harness turns the default off (`showAllJS`) so other tests
     see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.
+- Code colours (`colours.ts`): the diff renders plain text; each file card asks for its colours
+  once laid out (an `IntersectionObserver` puts files on or near the screen first, two requests at a
+  time, the rest in the background) once the checkout is ready. `preparing` is retried every 2 s;
+  another failure once more after 3 s, then the file stays plain until the page is reloaded. A file's colours are a signal read by
+  the file, passed to its tables and lines as props, so a file's lines re-render once when they land.
+  Lines build `<span class="tk|ts|tc|tn|tt|tf|ta">` from the runs (no HTML from the server); a line
+  whose runs don't fit its text stays plain. The header's Colours button turns them off
+  (`localStorage` `lgtme.codeColours`).
+- Changed parts within a line (`intraline.ts`): within a hunk, each run of removed lines and the
+  added lines after it are paired in order when the counts are close (they differ by at most
+  one, or a quarter of the longer run). Each pair is compared by tokens (words, whitespace, single
+  other characters; longest common subsequence after the common ends); the differing tokens become
+  ranges, a lone space between two of them joins them, and an indentation change alone isn't
+  marked. No marks when more than half of a line's non-space text changed; a token-count bound
+  checks that before the comparison runs. A file spends at most 3M comparison cells in all
+  (`FILE_CELLS`; one pair at most 250k); lines after that get no marks. Computed once per file
+  model when the file is open; lines get their ranges as a prop and `codeText` layers them over the
+  colour runs as `ch` spans (`tk ch` when a coloured word changed).
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with
   http/https only).

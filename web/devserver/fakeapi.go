@@ -81,6 +81,7 @@ type Thread struct {
 	ID       string     `json:"id"`
 	Kind     string     `json:"kind"`
 	Anchor   *Anchor    `json:"anchor"`
+	Fresh    bool       `json:"fresh,omitempty"` // answered in a separate session; takes one question
 	Messages []*Message `json:"messages"`
 	pr       string
 }
@@ -112,19 +113,32 @@ type Proposal struct {
 	Evidence  string `json:"evidence"`
 	State     string `json:"state"`
 	DraftID   *int64 `json:"draftId,omitempty"`
-	pr        string
+	// Suggestion is the agent's replacement for the anchored lines.
+	Suggestion string `json:"suggestion,omitempty"`
+	SideRemark bool   `json:"sideRemark,omitempty"`
+	pr         string
 }
 
 type Draft struct {
-	ID       int64  `json:"id"`
-	Anchor   Anchor `json:"anchor"`
-	Severity string `json:"severity"`
-	Body     string `json:"body"`
-	Source   string `json:"source"`
-	Unedited bool   `json:"unedited"`
-	Outdated bool   `json:"outdated"`
-	pr       string
-	original string
+	ID         int64  `json:"id"`
+	Anchor     Anchor `json:"anchor"`
+	Severity   string `json:"severity"`
+	Body       string `json:"body"`
+	Source     string `json:"source"`
+	Suggestion string `json:"suggestion,omitempty"`
+	Unedited   bool   `json:"unedited"`
+	Outdated   bool   `json:"outdated"`
+	pr         string
+	original   string
+	origSugg   string
+}
+
+// unedited: the comment, or a suggested change, is still the agent's.
+func (d *Draft) unedited() bool {
+	if d.Source != "agent" {
+		return false
+	}
+	return strings.TrimSpace(d.Body) == strings.TrimSpace(d.original) || d.Suggestion != "" && d.Suggestion == d.origSugg
 }
 
 type PRInfo struct {
@@ -146,6 +160,8 @@ type AgentState struct {
 	State          string      `json:"state"`
 	Error          string      `json:"error,omitempty"`
 	PermissionMode string      `json:"permissionMode,omitempty"` // "default": LGTMe asks; else the user's Claude Code setting
+	SessionID      string      `json:"sessionId,omitempty"`
+	ResumeCommand  string      `json:"resumeCommand,omitempty"`
 	Model          *ModelState `json:"model,omitempty"`
 }
 
@@ -235,7 +251,8 @@ type Options struct {
 	WithClutter  bool   // add linter settings (LintPath) and a changelog: config and docs files
 
 	// The model picker: Agent is "" (Claude Code: sonnet, opus, haiku and any
-	// name) or "opencode" (a long list, switched live). EnvModel acts as
+	// name), "opencode" (a long list, switched live) or "codex" (no terminal
+	// resume command, otherwise like Claude Code). EnvModel acts as
 	// LGTME_AGENT_MODEL; ModelSwitch overrides what a switch does (live,
 	// resume, new, none). A model containing "bogus" is refused when asked.
 	Agent       string
@@ -251,39 +268,43 @@ type Server struct {
 
 	agentMu sync.Mutex // one answer at a time, like a single agent session
 
-	mu          sync.Mutex
-	keys        map[string]bool
-	tokens      map[string]bool
-	seq         int64
-	nextID      int
-	subs        map[chan []byte]bool
-	prs         map[string]*PRInfo
-	files       []File
-	threads     map[string]*Thread
-	threadOrder []string
-	perms       map[string]*Permission
-	props       map[string]*Proposal
-	propOrder   []string
-	drafts      map[int64]*Draft
-	nextDraft   int64
-	cancels     map[string]context.CancelFunc
-	ctxs        map[string]context.Context
-	agent       AgentState
-	workspace   WorkspaceState
-	submits     []SubmitRequest
-	views       int
-	failViews   int
-	held        [][]byte
-	hold        bool
-	foreign     []ForeignComment
-	design      map[string]*DesignReport // by PR
-	home        homeState
-	prModels    map[string]*string // by PR: nil follows the default
-	defModel    string
-	activeModel string
-	modelErr    map[string]string // by PR
-	modelReqs   []ModelRequest
-	lastPR      string // the PR last viewed, for agent.state events
+	mu           sync.Mutex
+	keys         map[string]bool
+	tokens       map[string]bool
+	seq          int64
+	nextID       int
+	subs         map[chan []byte]bool
+	prs          map[string]*PRInfo
+	files        []File
+	threads      map[string]*Thread
+	threadOrder  []string
+	perms        map[string]*Permission
+	props        map[string]*Proposal
+	propOrder    []string
+	drafts       map[int64]*Draft
+	nextDraft    int64
+	cancels      map[string]context.CancelFunc
+	ctxs         map[string]context.Context
+	agent        AgentState
+	workspace    WorkspaceState
+	submits      []SubmitRequest
+	views        int
+	failViews    int
+	held         [][]byte
+	hold         bool
+	foreign      []ForeignComment
+	design       map[string]*DesignReport // by PR
+	home         homeState
+	prModels     map[string]*string // by PR: nil follows the default
+	defModel     string
+	activeModel  string
+	modelErr     map[string]string // by PR
+	modelReqs    []ModelRequest
+	lastPR       string   // the PR last viewed, for agent.state events
+	terminals    int      // POST …/terminal calls
+	terminalBusy bool     // RefuseTerminal
+	hlReqs       []string // paths of code-colour requests, in order
+	hlFail       int      // colour requests still to fail
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).
@@ -316,8 +337,11 @@ func New(dist fs.FS, opt Options) *Server {
 		prModels:  map[string]*string{},
 		modelErr:  map[string]string{},
 	}
-	if opt.Agent == "opencode" {
+	switch opt.Agent {
+	case "opencode":
 		s.agent.Name = "OpenCode"
+	case "codex":
+		s.agent.Name = "Codex"
 	}
 	for _, p := range []PRInfo{
 		{Owner: "acme", Repo: "payments", Number: 482, Title: "Add retrying HTTP client for upstream fetches", Author: "priya-k", BaseRef: "main", HeadRef: "priya/retrying-fetch", HeadSha: "9c41e7a2b8d4e6f0a13c5b7d9e1f2a3b4c5d6e7f", Body: prBody},
@@ -343,8 +367,9 @@ func New(dist fs.FS, opt Options) *Server {
 	time.AfterFunc(opt.WorkspaceDelay, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.workspace = WorkspaceState{State: "ready", Worktree: Worktree}
+		s.workspace = WorkspaceState{State: "ready", Worktree: Worktree, Home: CleanHome, HomeKind: "clean"}
 		s.emit("workspace.state", s.workspace)
+		s.emit("agent.state", s.agentFor(s.lastPR))
 	})
 	s.routes()
 	return s
@@ -400,6 +425,16 @@ func (s *Server) Submits() []SubmitRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.submits)
+}
+
+// DraftSuggestion returns a draft's suggested change.
+func (s *Server) DraftSuggestion(id int64) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, ok := s.drafts[id]; ok {
+		return d.Suggestion
+	}
+	return ""
 }
 
 // DraftBody returns a draft's body and whether it is still unedited AI text.
@@ -522,10 +557,24 @@ func (s *Server) AddDraft(pr string, a Anchor, body string) int64 {
 
 // AddFinding adds a proposed comment to a thread, as the agent would, and announces it.
 func (s *Server) AddFinding(threadID string, a Anchor, body string) string {
+	return s.AddSuggestion(threadID, a, body, "")
+}
+
+// AddSuggestion adds a proposed comment with a suggested change ("" for none).
+func (s *Server) AddSuggestion(threadID string, a Anchor, body, suggestion string) string {
+	return s.addProposal(threadID, &Proposal{Anchor: a, Body: body, Suggestion: suggestion})
+}
+
+// AddSideRemark adds a proposed comment the agent marked as a side remark.
+func (s *Server) AddSideRemark(threadID string, a Anchor, body string) string {
+	return s.addProposal(threadID, &Proposal{Anchor: a, Body: body, SideRemark: true})
+}
+
+func (s *Server) addProposal(threadID string, p *Proposal) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	th := s.threads[threadID]
-	p := &Proposal{ID: s.id("p"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Anchor: a, Severity: "major", Body: body, Evidence: "e", State: "proposed", pr: th.pr}
+	p.ID, p.ThreadID, p.MessageID, p.Severity, p.Evidence, p.State, p.pr = s.id("p"), threadID, th.Messages[len(th.Messages)-1].ID, "major", "e", "proposed", th.pr
 	s.props[p.ID] = p
 	s.propOrder = append(s.propOrder, p.ID)
 	s.emit("proposal.upserted", p)
@@ -573,6 +622,7 @@ func (s *Server) SetHome(kind, dir, reason string) {
 	defer s.mu.Unlock()
 	s.workspace = WorkspaceState{State: "ready", Worktree: Worktree, Home: dir, HomeKind: kind, Message: reason}
 	s.emit("workspace.state", s.workspace)
+	s.emit("agent.state", s.agentFor(s.lastPR))
 }
 
 // SetPermissionMode sets the agent's permission mode (as if from the user's Claude Code settings) and announces it.
@@ -678,6 +728,7 @@ func (s *Server) routes() {
 	api("POST /api/prs/{o}/{r}/{n}/threads", s.createThread)
 	api("POST /api/prs/{o}/{r}/{n}/design", s.requestDesign)
 	api("PUT /api/prs/{o}/{r}/{n}/model", s.chooseModel)
+	api("POST /api/prs/{o}/{r}/{n}/terminal", s.continueInTerminal)
 	api("POST /api/threads/{id}/ask", s.ask)
 	api("POST /api/threads/{id}/stop", s.stop)
 	api("POST /api/permissions/{id}", s.decide)
@@ -687,6 +738,7 @@ func (s *Server) routes() {
 	api("DELETE /api/drafts/{id}", s.deleteDraft)
 	api("POST /api/prs/{o}/{r}/{n}/submit", s.submit)
 	api("GET /api/prs/{o}/{r}/{n}/file", s.fileText)
+	api("GET /api/prs/{o}/{r}/{n}/highlight", s.highlightFile)
 	api("GET /api/home/prs", s.homePRs)
 	api("GET /api/home/recent", s.recent)
 	api("POST /api/open", s.openPR)
@@ -856,6 +908,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 		Anchor   *Anchor `json:"anchor"`
 		Question string  `json:"question"`
 		HeadSha  string  `json:"headSha"`
+		Fresh    bool    `json:"fresh"`
 	}
 	if e := decode(r, &req); e != nil {
 		return nil, e
@@ -872,7 +925,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 	if e := headMoved(p, req.HeadSha); e != nil {
 		return nil, e
 	}
-	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: req.Anchor, pr: k}
+	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: req.Anchor, Fresh: req.Fresh, pr: k}
 	if req.Anchor != nil {
 		th.Kind = "lines"
 	}
@@ -954,6 +1007,9 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if !ok {
 		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such thread"}
 	}
+	if th.Fresh {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "fresh", msg: "A fresh-context thread takes one question"}
+	}
 	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
 	th.Messages = append(th.Messages, q)
 	s.emit("message.upserted", q)
@@ -1003,7 +1059,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 
 func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	var req struct {
-		Body *string `json:"body"`
+		Body       *string `json:"body"`
+		Suggestion *string `json:"suggestion"`
 	}
 	if r.ContentLength != 0 {
 		if e := decode(r, &req); e != nil {
@@ -1027,8 +1084,11 @@ func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *a
 			body = *req.Body
 		}
 		d := s.newDraft(p.pr, p.Anchor, p.Severity, body, "agent")
-		d.original = p.Body
-		d.Unedited = body == p.Body
+		d.original, d.Suggestion, d.origSugg = p.Body, p.Suggestion, p.Suggestion
+		if req.Suggestion != nil {
+			d.Suggestion = strings.TrimRight(*req.Suggestion, "\n")
+		}
+		d.Unedited = d.unedited()
 		p.State = "accepted"
 		p.DraftID = &d.ID
 		s.emit("draft.upserted", d)
@@ -1102,8 +1162,9 @@ func (s *Server) draft(r *http.Request) (*Draft, *apiErr) {
 
 func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	var req struct {
-		Body     *string `json:"body"`
-		Severity *string `json:"severity"`
+		Body       *string `json:"body"`
+		Severity   *string `json:"severity"`
+		Suggestion *string `json:"suggestion"`
 	}
 	if e := decode(r, &req); e != nil {
 		return nil, e
@@ -1127,8 +1188,11 @@ func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiEr
 	}
 	if req.Body != nil {
 		d.Body = *req.Body
-		d.Unedited = d.Source == "agent" && strings.TrimSpace(d.Body) == strings.TrimSpace(d.original)
 	}
+	if req.Suggestion != nil {
+		d.Suggestion = strings.TrimRight(*req.Suggestion, "\n")
+	}
+	d.Unedited = d.unedited()
 	s.emit("draft.upserted", d)
 	b, _ := json.Marshal(d)
 	unlocked = true
@@ -1317,8 +1381,10 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		s.emit("agent.state", s.agentFor(th.pr))
 	}
 
+	afterTool := false // like the app: text after a tool call starts a new paragraph
 	tool := func(name, summary string) int {
 		s.mu.Lock()
+		afterTool = true
 		m.Tools = append(m.Tools, Tool{ID: s.id("x"), Name: name, Summary: summary, Status: "running"})
 		i := len(m.Tools) - 1
 		s.emit("message.upserted", m)
@@ -1332,6 +1398,12 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		s.mu.Unlock()
 	}
 	stream := func(text string) bool {
+		s.mu.Lock()
+		if afterTool && m.Text != "" && !strings.HasSuffix(m.Text, "\n\n") {
+			text = strings.Repeat("\n", 2-min(1, len(m.Text)-len(strings.TrimRight(m.Text, "\n")))) + text
+		}
+		afterTool = false
+		s.mu.Unlock()
 		for len(text) > 0 {
 			n := min(len(text), 14)
 			for n < len(text) && text[n]&0xC0 == 0x80 { // keep UTF-8 sequences whole
@@ -1401,6 +1473,10 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 			return
 		}
 	case !first:
+		if !stream(followupIntro) {
+			finish("stopped")
+			return
+		}
 		i := tool("Read", path)
 		if !s.sleep(ctx, s.opt.Step) {
 			finish("stopped")

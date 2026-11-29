@@ -404,3 +404,55 @@ func TestLocation(t *testing.T) {
 		}
 	}
 }
+
+// A suggested change is a ```suggestion block on RIGHT lines, which GitHub
+// can apply; elsewhere, and in the review body, it is plain text.
+func TestSubmitSuggestions(t *testing.T) {
+	f := newFake(t)
+	drafts := []Draft{
+		{ID: 1, Anchor: diff.Anchor{Path: "fetch.go", StartSide: diff.Right, StartLine: 9, Side: diff.Right, Line: 10}, Body: "Use the helper.", Suggestion: "a := b()\nreturn a\n"},
+		{ID: 2, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Left, Line: 4}, Body: "Old side.", Suggestion: "x := 1"},
+		{ID: 3, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Right, Line: 999}, Body: "Off the diff.", Suggestion: "y := 2"},
+		{ID: 4, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Right, Line: 12}, Body: "Fenced.", Suggestion: "s := \"```\""},
+	}
+	if _, err := run(t, f, request("COMMENT", drafts...), &journal{}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := []string{
+		"Use the helper.\n\n```suggestion\na := b()\nreturn a\n```\n\n<!-- lgtme:draft:1 -->",
+		"Old side.\n\nSuggested change:\n\n```\nx := 1\n```\n\n<!-- lgtme:draft:2 -->",
+		"Fenced.\n\n````suggestion\ns := \"```\"\n````\n\n<!-- lgtme:draft:4 -->",
+	}
+	if len(f.threads) != len(want) { // draft 3 isn't placed: it goes to the body
+		t.Fatalf("%d threads, want %d", len(f.threads), len(want))
+	}
+	for i, th := range f.threads {
+		if got := th.in["body"]; got != want[i] {
+			t.Errorf("thread %d body:\n%v\nwant:\n%s", i, got, want[i])
+		}
+	}
+	body := f.reviews[0].body
+	if !strings.Contains(body, "**`fetch.go:L999`**\n\nOff the diff.\n\nSuggested change:\n\n```\ny := 2\n```\n\n<!-- lgtme:draft:3 -->") {
+		t.Errorf("review body:\n%s", body)
+	}
+}
+
+func TestSuggestible(t *testing.T) {
+	for _, tc := range []struct {
+		a    diff.Anchor
+		want bool
+	}{
+		{diff.Anchor{Path: "a.go", Side: diff.Right, Line: 3}, true},
+		{diff.Anchor{Path: "a.go", StartLine: 1, Side: diff.Right, Line: 3}, true},
+		{diff.Anchor{Path: "a.go", StartSide: diff.Right, StartLine: 1, Side: diff.Right, Line: 3}, true},
+		{diff.Anchor{Path: "a.go", StartSide: diff.Left, StartLine: 1, Side: diff.Right, Line: 3}, false},
+		{diff.Anchor{Path: "a.go", Side: diff.Left, Line: 3}, false},
+		{diff.Anchor{Path: "a.go", FileLevel: true}, false},
+	} {
+		if got := Suggestible(tc.a); got != tc.want {
+			t.Errorf("Suggestible(%+v) = %v, want %v", tc.a, got, tc.want)
+		}
+	}
+}

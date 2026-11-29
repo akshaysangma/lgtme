@@ -34,7 +34,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 |---|---|
 | PR header: title, base ← head, author, description, CI summary, reviewers | MVP |
 | File tree with change counts, draft count per file, "viewed" checkbox | MVP |
-| Unified diff with syntax highlighting, expandable context | MVP |
+| Unified diff with expandable context (syntax highlighting: **Code colours** under Reading views) | MVP |
 | Side-by-side diff | v1 |
 | **Select a line or range**: click the line number, shift-click or drag; works on added, removed and context lines | MVP |
 | Toolbar on the selection: **Ask Claude**, **Comment**, quick-question buttons | MVP |
@@ -47,6 +47,8 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Feature | Priority |
 |---|---|
 | **Split view:** old and new side by side (Split button or `s`, remembered); select on either side to ask or comment on removed or added lines | Done |
+| **Code colours:** syntax highlighting in the diff, on by default (the Colours button turns it off, remembered); whole files are tokenized on the server (Chroma) so multi-line comments and strings come out right; plain text shows first and colours arrive in the background, files on screen first; a muted palette of seven roles that avoids the diff's green and red and the AI's indigo; generated, minified and very large files and very long lines stay plain | Done |
+| **Changed part within a line:** a removed line and the added line that replaces it (paired in order within a hunk, when the runs of lines are about as long) mark the words that differ with a stronger tint and an underline, over the code colours, in the unified and split views; no marks when more than half of a line changed | Done |
 | **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted (headings, lists, task lists, tables, quotes, images from the PR), changed blocks marked, removed text where it was; select a block to ask or comment on its lines | Done |
 | **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads, drafts and requests in them show in a banner above the diff; agent instructions and skills, files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (`*.config.js`, `conftest.py`, `Makefile`…), CI, CODEOWNERS, licences, manifests, deploy files, API contracts and translations are never hidden; a "runs code" permission card and the submit dialog name the hidden files you haven't opened | Done |
 | Rendered Markdown side by side with its source; rendered old version | Later |
@@ -68,6 +70,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Effort picker per PR | v1 |
 | On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |
 | "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
+| **Continue in terminal**: the agent pill opens the agent details (agent, permission mode, folder, session, model) with a command to copy that resumes the PR's conversation in your terminal from the agent's folder, with the PR checkout reachable (built: Claude Code and OpenCode; Codex and Gemini CLI after #50) | Phase 2 |
 | Channels mode (interactive Claude session) as an alternative to streaming mode | Later |
 
 ## 5. Findings and drafts
@@ -78,7 +81,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Write your own draft on any selection | MVP |
 | Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |
 | Drafts shown in the diff as pending comments | MVP |
-| Suggested changes (GitHub ```` ```suggestion ```` blocks) | MVP |
+| Suggested changes (GitHub ```` ```suggestion ```` blocks) | Done |
 | Drafts kept across restarts and across new pushes to the PR (marked **outdated** if the code changed) | MVP |
 
 ## 6. Submitting the review
@@ -104,7 +107,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Automation starts in **observe mode** until accuracy is proven | Phase 3 |
 | Review depth (Quick/Standard/Deep) and a daily budget for background pre-review | Phase 3 |
 | **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | Phase 2 |
-| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | Phase 2 |
+| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click. Shown as a small diff on the finding and the draft, editable before posting; posted as a suggestion only where GitHub can apply it (lines in the PR's new version), otherwise as plain text in the comment | Done |
 | **Author mode:** on your own PR, **Discuss with AI** on each posted review comment (read-only, like a reviewer's thread); then **Make a plan** across the discussed comments; the agent applies it in the PR worktree only after you approve the plan; you review the diff and confirm the push. The plan can also be copied to apply elsewhere | Phase 2 |
 | Drafts on code that changed are marked **outdated, never lost** | MVP |
 | Clear message when Claude fails (including the usage limit) | MVP |
@@ -128,9 +131,9 @@ nothing gets posted unless you agree. LGTMe is not another review bot.
 | **Design view of a PR:** ask the agent for the "program design" of the change (new types, signatures, the call flow it touches), so the reviewer sees the shape before the lines. "Explain the design" in the PR header; the Design panel groups types, interfaces, functions and config with added/changed/removed badges, shows the call flow as numbered steps and design concerns with "Ask about this"; every item jumps to its lines; marked outdated after new commits, with Refresh | Done |
 | **Check against intent:** compare the PR with its linked issue or plan, and flag where the code does more, less or something different | Phase 2 |
 | **Test sanity check:** with your permission, check that the new tests actually fail on the base commit. A test that passes either way proves nothing | Phase 2 |
-| Turn an agent's side remark ("not part of your question…") into a finding with one click | Phase 2 |
+| Turn an agent's side remark ("not part of your question…") into a finding with one click: the agent proposes it as a finding labelled "side remark" | Done |
 | **Claim checking:** check the PR description's claims against the code; show existing GitHub review threads (reply, resolve) and **Verify** an author's "fixed in …"; **Double-check** the agent's own unverified statements | Phase 2 |
-| "Fresh context" second opinion (ask without the PR session's history) | Phase 2 |
+| "Fresh context" second opinion (ask without the PR session's history): "Ask fresh" on the selection bar asks in a new, one-question session; the answer is labelled "fresh context" | Done |
 
 ## 7. Learning your review style (phase 3)
 

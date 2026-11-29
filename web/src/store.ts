@@ -166,6 +166,7 @@ export interface ThreadMeta {
   id: ID;
   kind: Thread["kind"];
   anchor: Anchor | null;
+  fresh?: boolean;
 }
 export const threads = signal<Map<string, ThreadMeta>>(new Map());
 const threadMsgs = new Map<string, Signal<Message[]>>();
@@ -195,6 +196,26 @@ export function messagesOf(threadId: ID): Signal<Message[]> {
     threadMsgs.set(k, s);
   }
   return s;
+}
+
+/** An answer is queued or being written somewhere in the PR (its one agent session is in use). */
+export const answerRunning = computed(() => {
+  for (const k of threads.value.keys()) if (messagesOf(k).value.some((m) => m.status === "queued" || m.status === "streaming")) return true;
+  return false;
+});
+
+/** The PR's latest message and its thread: where its one conversation was last. */
+export function latestMessage(): { thread: string; message: string } | null {
+  // Server ids are increasing numbers; the dev server's are "m<n>".
+  const order = (id: ID) => (typeof id === "number" ? id : Number(String(id).replace(/\D/g, "")) || 0);
+  let best: { thread: string; message: string; n: number } | null = null;
+  for (const [k, t] of threads.value) {
+    if (t.fresh) continue; // answered in a separate session, not the PR's conversation
+    const list = messagesOf(k).value;
+    const m = list[list.length - 1];
+    if (m && (!best || order(m.id) > best.n)) best = { thread: k, message: key(m.id), n: order(m.id) };
+  }
+  return best && { thread: best.thread, message: best.message };
 }
 
 export interface Bucket {
@@ -378,7 +399,7 @@ export function upsertMessage(m: Message, fresh = true) {
 export function upsertThread(t: Thread, fresh = true) {
   const tk = key(t.id);
   batch(() => {
-    if (fresh || !threads.value.has(tk)) setIn(threads, tk, { id: t.id, kind: t.kind, anchor: t.anchor });
+    if (fresh || !threads.value.has(tk)) setIn(threads, tk, { id: t.id, kind: t.kind, anchor: t.anchor, fresh: t.fresh });
     for (const m of t.messages || []) upsertMessage(m, fresh);
   });
 }
@@ -443,7 +464,7 @@ export const acceptedDraft = draftEvent;
 /** A draft the server removed (undoing an accepted proposal). */
 export const forgetDraft = (id: ID) => dropDraft(key(id));
 
-export async function patchDraft(id: ID, patch: { body?: string; severity?: Severity }, keepalive = false): Promise<void> {
+export async function patchDraft(id: ID, patch: { body?: string; severity?: Severity; suggestion?: string }, keepalive = false): Promise<void> {
   const k = key(id);
   const n = nextReq(k);
   const d = await api.patchDraft(id, patch, keepalive);

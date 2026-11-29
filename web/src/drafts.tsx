@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon, SourceChip } from "./bits";
 import { restoreFocus } from "./dialog";
+import { SuggestionEditor } from "./suggestion";
 import { anchorLabel, deleteDraft, key, locate, patchDraft, pendingProposals, sortedDrafts } from "./store";
 import type { Draft, Severity } from "./types";
 import { drawerOpen, focusDraft, jumpTo, proposalTarget, SEVERITIES, showWaiting, submitOpen, toastError } from "./ui";
@@ -192,6 +193,7 @@ function DraftItem({ d }: { d: Draft }) {
           save(v);
         }}
       />
+      <DraftSuggestion d={d} />
       {emptyNote && (
         <div class="draft-note" role="status" data-note="empty">
           <Icon name="warn" /> A comment can't be empty, so the saved text is back.{" "}
@@ -210,5 +212,62 @@ function DraftItem({ d }: { d: Draft }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** A draft's suggested change, saved as you type like the comment. Emptying it posts the comment without one. */
+function DraftSuggestion({ d }: { d: Draft }) {
+  const [had] = useState(!!d.suggestion);
+  const [text, setText] = useState(d.suggestion || "");
+  const saved = useRef(d.suggestion || "");
+  const latest = useRef(text);
+  const typing = useRef(false);
+  const timer = useRef(0);
+
+  useEffect(() => {
+    if (!typing.current) {
+      setText(d.suggestion || "");
+      latest.current = saved.current = d.suggestion || "";
+    }
+  }, [d.suggestion]);
+
+  const save = async (v: string, keepalive = false) => {
+    clearTimeout(timer.current);
+    timer.current = 0;
+    if (v === saved.current) return;
+    saved.current = v;
+    try {
+      await patchDraft(d.id, { suggestion: v }, keepalive);
+    } catch (err) {
+      saved.current = "\0"; // unknown: the next change saves again
+      toastError("Couldn't save the suggested change")(err);
+    }
+  };
+  useEffect(() => {
+    const flush = () => timer.current && save(latest.current, true);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
+
+  if (!had && !d.suggestion) return null;
+  return (
+    <SuggestionEditor
+      anchor={d.anchor}
+      value={text}
+      onInput={(v) => {
+        typing.current = true;
+        setText(v);
+        latest.current = v;
+        clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => save(v), SAVE_AFTER);
+      }}
+      onBlur={(v) => {
+        typing.current = false;
+        save(v);
+      }}
+    />
   );
 }

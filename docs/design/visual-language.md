@@ -23,7 +23,8 @@ only the role tokens, never raw colours, so a theme is just a different set of v
 | Roles | `--bg`, `--surface`, `--raised`, `--raised-2`, `--hover`, `--border`, `--border-strong`, `--text`, `--text-muted`, `--text-subtle` | Surfaces step up in lightness (dark) or are white on a tinted page (light). |
 | Accent | `--accent` (text and icons), `--accent-solid` (filled buttons), `--accent-on`, `--accent-tint`, `--accent-tint-2`, `--accent-border` | LGTMe indigo. Text accent and fill differ so both pass contrast. |
 | Semantic | `--success`, `--warning`, `--danger`, `--info`, each with `-tint` | Severity chips: blocker = danger, major = warning, minor = info, nit = neutral. |
-| Diff | `--add-bg`, `--add-gutter`, `--add-mark`, `--del-bg`, `--del-gutter`, `--del-mark`, `--hunk-bg` | See colour vision below. |
+| Diff | `--add-bg`, `--add-gutter`, `--add-mark`, `--del-bg`, `--del-gutter`, `--del-mark`, `--hunk-bg`; `--add-word`, `--del-word` (with `-line`) | See colour vision below. The `-word` tints mark the changed part within a line, over the line's tint, with an underline in the `-line` colour. |
+| Code | `--code-keyword`, `--code-string`, `--code-comment`, `--code-constant`, `--code-type`, `--code-function`, `--code-tag` | Syntax colours: muted orange, sky, grey (italic), gold, cyan, blue and tan. Never green, red, indigo or violet, so they don't read as the diff tints or the AI. |
 | Selection | `--sel-bg`, `--sel-gutter`, `--sel-edge`, `--flash` | Indigo, layered *over* the add/delete tint so both remain visible. |
 | Focus | `--focus-ring` | 2 px gap in the page colour, then 2 px accent, on `:focus-visible` only. |
 | Shape | `--r-1` 4, `--r-2` 6, `--r-3` 10, `--r-pill` | Small radii for controls, 10 px for cards and threads. |
@@ -39,6 +40,9 @@ Measured contrast (WCAG 2.x, against the page and card backgrounds):
 - Accent text ≥ 6.4:1; white on the accent fill 5.7:1 (dark) and 6.3:1 (light).
 - Semantic colours ≥ 4.9:1 on cards in both themes; warning text on its tint ≥ 5.4:1.
 - Line numbers on add/delete gutters use `--text-muted` (≥ 5.4:1 on the tint).
+- Code colours ≥ 6.8:1 (dark) and ≥ 5.7:1 (light) on plain, added and deleted lines;
+  `web/colours_test.go` checks ≥ 4.5:1 and the hue rule for every one, and ≥ 4.5:1 for code
+  colours and body text on the changed-part tints too (≥ 4.8:1 measured).
 
 ## Colour vision
 Red/green deficiency is common among developers, so the diff never relies on hue alone:
@@ -48,6 +52,8 @@ Red/green deficiency is common among developers, so the diff never relies on hue
 - Adds are lighter than deletes in both themes (relative luminance of the line tint,
   dark 0.017 vs 0.011, light 0.83 vs 0.77; gutters dark 0.037 vs 0.022, light 0.73 vs
   0.62), so the two read differently even in greyscale.
+- The changed part within a line is underlined as well as tinted, and its added tint stays
+  lighter than its deleted one (dark 0.044 vs 0.026, light 0.71 vs 0.64).
 
 ## The mark
 A rounded speech bubble with a check: a review comment that says "looks good". It is

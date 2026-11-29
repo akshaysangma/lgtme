@@ -24,6 +24,7 @@ const (
 
 type job struct {
 	threadID int64
+	fresh    bool   // answered in a separate, one-question session (store.Thread.Fresh)
 	prompt   string // message sent to the agent
 	msg      *store.Message
 	text     strings.Builder // streamed answer; msg.Text mirrors it
@@ -45,6 +46,17 @@ func checkQuestion(q string) (string, error) {
 // CreateThread starts a thread on an anchor (nil = the whole PR) and asks its first question.
 // seenHead is the head the user is looking at ("" to skip the check).
 func (a *App) CreateThread(ctx context.Context, ref github.PRRef, anchor *store.Anchor, question, seenHead string) (*store.Thread, error) {
+	return a.createThread(ctx, ref, anchor, question, seenHead, false)
+}
+
+// AskFresh asks a question in a new, separate agent session that doesn't see
+// the PR's conversation, for a second opinion. The answer goes in a new
+// thread marked fresh; the PR's own session is left as it is.
+func (a *App) AskFresh(ctx context.Context, ref github.PRRef, anchor *store.Anchor, question, seenHead string) (*store.Thread, error) {
+	return a.createThread(ctx, ref, anchor, question, seenHead, true)
+}
+
+func (a *App) createThread(ctx context.Context, ref github.PRRef, anchor *store.Anchor, question, seenHead string, fresh bool) (*store.Thread, error) {
 	question, err := checkQuestion(question)
 	if err != nil {
 		return nil, err
@@ -63,7 +75,11 @@ func (a *App) CreateThread(ctx context.Context, ref github.PRRef, anchor *store.
 			return nil, errf(http.StatusBadRequest, "bad_anchor", "That selection isn't in the PR's diff: %v", err)
 		}
 	}
-	t, err := a.cfg.Store.CreateThread(ctx, ps.key, kind, anchor)
+	create := a.cfg.Store.CreateThread
+	if fresh {
+		create = a.cfg.Store.CreateFreshThread
+	}
+	t, err := create(ctx, ps.key, kind, anchor)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +95,9 @@ func (a *App) Ask(ctx context.Context, threadID int64, question string) (*store.
 	ps, t, err := a.prForThread(ctx, threadID)
 	if err != nil {
 		return nil, err
+	}
+	if t.Fresh {
+		return nil, errf(http.StatusBadRequest, "fresh", "A fresh-context thread takes one question. Ask AI on these lines to follow up in the PR's session")
 	}
 	return a.ask(ctx, ps, t, question)
 }
@@ -129,7 +148,7 @@ func (a *App) askWith(ctx context.Context, ps *prState, t *store.Thread, questio
 	if agentPrompt != "" {
 		p = agentPrompt
 	}
-	j := &job{threadID: t.ID, prompt: p, msg: am}
+	j := &job{threadID: t.ID, fresh: t.Fresh, prompt: p, msg: am}
 	ps.mu.Lock()
 	ps.reserved--
 	if ps.jobs == nil {
@@ -262,6 +281,18 @@ func (a *App) work(ps *prState) {
 	}
 }
 
+// segmentBreak is what goes between an answer's text so far (prev) and the
+// first text the agent writes after a tool call (next), so the two are
+// separate paragraphs: newlines up to a blank line, counting those already
+// at the end of prev and the start of next (some harnesses add their own).
+func segmentBreak(prev, next string) string {
+	if prev == "" {
+		return ""
+	}
+	have := len(prev) - len(strings.TrimRight(prev, "\n")) + len(next) - len(strings.TrimLeft(next, "\n"))
+	return strings.Repeat("\n", max(0, 2-have))
+}
+
 // snapshot copies a message for publishing: the turn keeps mutating the
 // original while subscribers encode what they received.
 func snapshot(m *store.Message) store.Message {
@@ -339,26 +370,13 @@ func (a *App) run(ps *prState, j *job) {
 		return
 	}
 
-	res, err := a.turn(ctx, ps, j, m)
+	answer := a.sessionTurn
+	if j.fresh {
+		answer = a.freshTurn
+	}
+	res, err := answer(ctx, ps, j, m)
 	var modelErr *agent.ModelError
-	if errors.Is(err, agent.ErrSessionLost) {
-		// The agent no longer has the session: start a new one and retry once.
-		ps.closeSession()
-		a.forgetSession(ps)
-		res, err = a.turn(ctx, ps, j, m)
-	}
-	if errors.Is(err, agent.ErrSessionDead) && ctx.Err() == nil {
-		// The process died (not because the user stopped it): reopen it,
-		// resuming the conversation, and retry once.
-		a.log.Warn("agent process died; resuming", "pr", ps.key, "err", err)
-		ps.closeSession()
-		res, err = a.turn(ctx, ps, j, m)
-	}
-	if err != nil && !errors.As(err, &modelErr) {
-		// Whatever failed, don't reuse this process: the next question opens
-		// (and resumes) a fresh one. A refused model leaves it usable.
-		ps.closeSession()
-	}
+	errors.As(err, &modelErr)
 	switch {
 	case modelErr != nil:
 		a.setModelErr(ps, modelErr.Msg)
@@ -387,6 +405,65 @@ func (a *App) run(ps *prState, j *job) {
 	}
 }
 
+// sessionTurn answers a job in the PR's session, replacing or resuming the
+// session once if it was lost or its process died.
+func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
+	res, err := a.turn(ctx, ps, j, m)
+	if errors.Is(err, agent.ErrSessionLost) {
+		// The agent no longer has the session: start a new one and retry once.
+		ps.closeSession()
+		a.forgetSession(ps)
+		res, err = a.turn(ctx, ps, j, m)
+	}
+	if errors.Is(err, agent.ErrSessionDead) && ctx.Err() == nil {
+		// The process died (not because the user stopped it): reopen it,
+		// resuming the conversation, and retry once.
+		a.log.Warn("agent process died; resuming", "pr", ps.key, "err", err)
+		ps.closeSession()
+		res, err = a.turn(ctx, ps, j, m)
+	}
+	var modelErr *agent.ModelError
+	if err != nil && !errors.As(err, &modelErr) {
+		// Whatever failed, don't reuse this process: the next question opens
+		// (and resumes) a fresh one. A refused model leaves it usable.
+		ps.closeSession()
+	}
+	return res, err
+}
+
+// freshTurn answers a job in a new session that hasn't seen the PR's
+// conversation: the same agent, model, folders, instructions and approvals as
+// the PR's session, opened for this one question and closed after it. It is
+// never stored or resumed, and the PR's own session is left as it is. Fresh
+// jobs run in the PR's queue like any other, so a finding or permission
+// request from it lands in its thread.
+func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
+	if err := a.ensurePRModel(ctx, ps); err != nil {
+		return agent.Result{}, err
+	}
+	want := a.wantedModel(ps)
+	ps.mu.Lock()
+	home, co, meta, files := ps.home, ps.checkout, ps.meta, ps.files
+	ps.mu.Unlock()
+	a.setAgentState(ps, "starting", "")
+	sess, err := a.cfg.Harness.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, ""))
+	if err != nil {
+		return agent.Result{}, err
+	}
+	defer func() {
+		if err := sess.Close(); err != nil {
+			a.log.Warn("close fresh session", "pr", ps.key, "err", err)
+		}
+	}()
+	a.setAgentState(ps, "busy", "")
+	p := prContext(meta, co.MergeBase, files, "").Message() + "\n\n" + j.prompt
+	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
+	if res.Model == "" {
+		res.Model = want
+	}
+	return res, err
+}
+
 // turn makes sure a session exists, adds PR context when needed, and asks.
 func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
 	sess, contextMsg, toldHead, err := a.session(ctx, ps)
@@ -398,13 +475,41 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 	if contextMsg != "" {
 		p = contextMsg + "\n\n" + p
 	}
+	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
+	if res.Model == "" {
+		// The agent didn't say: record the model LGTMe asked for.
+		ps.mu.Lock()
+		res.Model = ps.sessModel
+		ps.mu.Unlock()
+	}
+	a.noteModels(sess)
+	if err == nil && !res.IsError && toldHead != "" {
+		// Record the head the agent was told about, not the current one: if the
+		// head moved during the turn, the next question announces it.
+		ps.mu.Lock()
+		ps.sessHead = toldHead
+		home := ps.home
+		ps.mu.Unlock()
+		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
+	}
+	return res, err
+}
+
+// streamer applies a turn's events to the message being answered.
+func (a *App) streamer(ps *prState, j *job, m *store.Message) func(agent.Event) {
 	lastSave := time.Now()
+	afterTool := false // a tool ran since the last text
 	j.text.Reset()
 	j.text.WriteString(m.Text)
-	res, err := sess.Ask(ctx, p, func(ev agent.Event) {
+	return func(ev agent.Event) {
 		switch ev.Kind {
 		case agent.TextDelta:
 			ps.hub.update(func() (string, any) {
+				if afterTool {
+					// Text before and after a tool call are separate paragraphs.
+					ev.Text = segmentBreak(j.text.String(), ev.Text) + ev.Text
+					afterTool = false
+				}
 				j.text.WriteString(ev.Text)
 				m.Text = j.text.String()
 				return "message.delta", map[string]any{"messageId": m.ID, "text": ev.Text}
@@ -415,6 +520,7 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 				_ = a.cfg.Store.UpdateMessage(context.Background(), snapshot(m))
 			}
 		case agent.ToolStart:
+			afterTool = true
 			c := ps.change(m, func() {
 				m.Tools = append(m.Tools, store.Tool{ID: ev.ToolID, Name: friendlyTool(ev.ToolName), Summary: ev.Summary, Status: "running"})
 			})
@@ -434,24 +540,7 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		case agent.Notice:
 			a.log.Info("agent notice", "pr", ps.key, "text", ev.Text)
 		}
-	})
-	if res.Model == "" {
-		// The agent didn't say: record the model LGTMe asked for.
-		ps.mu.Lock()
-		res.Model = ps.sessModel
-		ps.mu.Unlock()
 	}
-	a.noteModels(sess)
-	if err == nil && !res.IsError && toldHead != "" {
-		// Record the head the agent was told about, not the current one: if the
-		// head moved during the turn, the next question announces it.
-		ps.mu.Lock()
-		ps.sessHead = toldHead
-		home := ps.home
-		ps.mu.Unlock()
-		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
-	}
-	return res, err
 }
 
 // session returns the PR's live agent session (opening or resuming it), the
@@ -501,18 +590,7 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		if err == nil && stored.Cwd == home.Dir && stored.SessionID != "" {
 			resumeID, sessHead = stored.SessionID, stored.HeadSHA
 		}
-		sess, err = a.cfg.Harness.Open(ctx, agent.Spec{
-			Key:          ps.key,
-			ResumeID:     resumeID,
-			Cwd:          home.Dir,
-			Worktree:     co.Dir,
-			Instructions: prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, co.Dir),
-			Model:        want,
-			Bridge:       a.cfg.BridgeCommand(ps.key),
-			Approve: func(ctx context.Context, tool string, input map[string]any) (bool, string) {
-				return a.approve(ctx, ps.key, tool, input)
-			},
-		})
+		sess, err = a.cfg.Harness.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, resumeID))
 		var me *agent.ModelError
 		if errors.As(err, &me) {
 			return nil, "", "", err
@@ -526,25 +604,50 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: sessHead})
 		ps.mu.Lock()
 		ps.sess, ps.sessHead, ps.sessModel = sess, sessHead, want
+		ps.lastSess, ps.lastLoaded = &store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir}, true
 		ps.mu.Unlock()
 		a.noteModels(sess)
 	}
 	if sessHead == meta.HeadSHA {
 		return sess, "", "", nil
 	}
+	return sess, prContext(meta, co.MergeBase, files, sessHead).Message(), meta.HeadSHA, nil
+}
+
+// sessionSpec describes a PR's agent session: the agent's folder, the PR
+// worktree, LGTMe's instructions, bridge and approvals.
+func (a *App) sessionSpec(ps *prState, home, worktree, model, resumeID string) agent.Spec {
+	return agent.Spec{
+		Key:          ps.key,
+		ResumeID:     resumeID,
+		Cwd:          home,
+		Worktree:     worktree,
+		Instructions: prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, worktree),
+		Model:        model,
+		Bridge:       a.cfg.BridgeCommand(ps.key),
+		Approve: func(ctx context.Context, tool string, input map[string]any) (bool, string) {
+			return a.approve(ctx, ps.key, tool, input)
+		},
+	}
+}
+
+// prContext is the PR-context message for a session that hasn't seen the
+// head (previousHead: the head it was told about before, if any).
+func prContext(meta *github.PR, mergeBase string, files []diff.File, previousHead string) prompt.PRContext {
 	names := make([]string, len(files))
 	for i, f := range files {
 		names[i] = f.Path
 	}
-	return sess, prompt.PRContext{
+	return prompt.PRContext{
 		Title: meta.Title, Body: meta.Body, Author: meta.Author, BaseRef: meta.BaseRef, HeadRef: meta.HeadRef,
-		HeadSHA: meta.HeadSHA, MergeBase: co.MergeBase, Files: names, PreviousHead: sessHead,
-	}.Message(), meta.HeadSHA, nil
+		HeadSHA: meta.HeadSHA, MergeBase: mergeBase, Files: names, PreviousHead: previousHead,
+	}
 }
 
 func (a *App) forgetSession(ps *prState) {
 	ps.mu.Lock()
 	ps.sessHead = ""
+	ps.lastSess, ps.lastLoaded = nil, true
 	ps.mu.Unlock()
 	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, a.cfg.Harness.ID())
 }

@@ -41,6 +41,8 @@ type ProposeArgs struct {
 	Severity   string `json:"severity" jsonschema:"blocker, major, minor or nit"`
 	Body       string `json:"body" jsonschema:"the review comment in Markdown, written to the PR author"`
 	Evidence   string `json:"evidence" jsonschema:"the code, test output or reasoning that shows the problem"`
+	Suggestion string `json:"suggestion,omitempty" jsonschema:"optional: the exact code that replaces lines start_line to end_line (side RIGHT), with their indentation and without a code fence. Only when you are sure of the exact replacement and it is small; the author can apply it on GitHub in one click"`
+	SideRemark bool   `json:"side_remark,omitempty" jsonschema:"true when the issue isn't part of what the user asked about: something you noticed on the way"`
 }
 
 type PRDiffArgs struct {
@@ -268,7 +270,10 @@ func newMCPServer(c *client) *mcp.Server {
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "propose_comment", Description: "Propose a review comment on the PR under review. " +
 		"Use only for issues worth raising with the author (correctness, security, data, clear simplifications), not style nits unless asked. " +
-		"The user decides whether to post it. Anchor it to lines in the PR's diff; quoted_line must be the exact text of end_line."},
+		"The user decides whether to post it. Anchor it to lines in the PR's diff; quoted_line must be the exact text of end_line. " +
+		"Add suggestion only when you are confident of the exact replacement code for the anchored lines and it is small (a few lines); otherwise describe the fix in body. " +
+		"For an issue you noticed that isn't part of the user's question, propose it with side_remark set to true rather than only mentioning it in your answer. " +
+		"Propose every verified issue you mention instead of asking whether to; the user dismisses what they don't want."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a ProposeArgs) (*mcp.CallToolResult, any, error) {
 			text, err := c.call(ctx, "propose_comment", a)
 			if err != nil {

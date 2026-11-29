@@ -29,6 +29,14 @@ export interface DiffFile {
   hunks: Hunk[] | null;
 }
 
+/** Code colours of a file's diff lines: by line number, runs of role and
+ * length (UTF-16 units), flattened. Old: removed lines; new: added and context lines. */
+export interface Highlight {
+  old?: Record<number, number[]>;
+  new?: Record<number, number[]>;
+  skip?: string;
+}
+
 export interface Anchor {
   path: string;
   fileLevel?: boolean;
@@ -63,6 +71,8 @@ export interface Thread {
   /** design: a PR-level thread that asked for the design overview. */
   kind: "pr" | "lines" | "design";
   anchor: Anchor | null;
+  /** Answered in a separate, one-question session that didn't see the PR's conversation. */
+  fresh?: boolean;
   messages: Message[] | null;
 }
 
@@ -99,6 +109,10 @@ export interface Proposal {
   draftId?: ID;
   /** The anchor the agent gave, when its line was a little off and LGTMe placed the finding on the line it quoted. */
   agentAnchor?: Anchor;
+  /** The agent's exact replacement for the anchored lines (RIGHT side only), posted as a suggestion block. */
+  suggestion?: string;
+  /** Not part of what the user asked: the agent noticed it on the way. */
+  sideRemark?: boolean;
 }
 
 export interface Draft {
@@ -107,6 +121,9 @@ export interface Draft {
   severity: Severity;
   body: string;
   source: "agent" | "you";
+  /** Replaces the anchored lines; posted as a GitHub suggestion block. */
+  suggestion?: string;
+  /** The comment or its suggested change is still the agent's text. */
   unedited: boolean;
   outdated: boolean;
 }
@@ -168,7 +185,10 @@ export interface AgentState {
   name: string;
   state: "idle" | "starting" | "busy" | "error";
   error?: string;
+  /** The PR's conversation: the open session's, else the one the next question resumes. */
   sessionId?: string;
+  /** The shell command that continues the conversation in a terminal (Claude Code, OpenCode). */
+  resumeCommand?: string;
   /** Once a session is open. "default": LGTMe asks before actions; anything else comes from the user's Claude Code settings. */
   permissionMode?: string;
   model?: ModelState;
