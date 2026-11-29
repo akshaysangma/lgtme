@@ -138,21 +138,12 @@ func Selected(optionID string) PermissionOutcome {
 // was stopped).
 var Cancelled = PermissionOutcome{Outcome: "cancelled"}
 
-// SessionInfo is the result of session/new, session/load and session/resume.
-// Agents report their models either as session config options (the
-// standard: an option with category "model") or, in older or unstable
-// versions, as a "models" object (Gemini CLI).
+// SessionInfo is the result of session/new and session/resume. Agents
+// report their models as session config options (an option with category
+// "model").
 type SessionInfo struct {
 	SessionID     string         `json:"sessionId"`
 	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
-	Models        *struct {
-		AvailableModels []struct {
-			ModelID     string `json:"modelId"`
-			Name        string `json:"name"`
-			Description string `json:"description,omitempty"`
-		} `json:"availableModels"`
-		CurrentModelID string `json:"currentModelId"`
-	} `json:"models,omitempty"`
 }
 
 // ConfigOption is a session config option. Only "select" options are read;
@@ -203,9 +194,7 @@ func (o ConfigOption) Current() string {
 
 // ModelState is what a session says about its model.
 type ModelState struct {
-	// ConfigID is the config option that selects the model ("" if the
-	// agent reported its models with the "models" object instead).
-	ConfigID  string
+	ConfigID  string // the config option that selects the model
 	Current   string
 	Available []SelectOption
 }
@@ -233,18 +222,8 @@ func ModelOption(opts []ConfigOption) (ModelState, bool) {
 	return ModelState{ConfigID: o.ID, Current: o.Current(), Available: o.Values()}, true
 }
 
-// Model returns the session's model state, from its config options or its
-// "models" object; ok is false if the agent reported neither.
+// Model returns the session's model state from its config options; ok is
+// false if the agent reported none.
 func (si SessionInfo) Model() (ModelState, bool) {
-	if m, ok := ModelOption(si.ConfigOptions); ok {
-		return m, true
-	}
-	if si.Models == nil {
-		return ModelState{}, false
-	}
-	m := ModelState{Current: si.Models.CurrentModelID}
-	for _, a := range si.Models.AvailableModels {
-		m.Available = append(m.Available, SelectOption{Value: a.ModelID, Name: a.Name, Description: a.Description})
-	}
-	return m, true
+	return ModelOption(si.ConfigOptions)
 }

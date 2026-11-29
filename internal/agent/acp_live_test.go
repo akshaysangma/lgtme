@@ -3,10 +3,9 @@
 // Live tests against the real agent CLIs, with your own logins. Each costs a
 // few cents. Run with:
 //
-//	go test -tags live -count=1 -run 'TestLive(OpenCode|Gemini)' -v ./internal/agent/
+//	go test -tags live -count=1 -run 'TestLiveOpenCode' -v ./internal/agent/
 //
-// LGTME_LIVE_OPENCODE_MODEL / LGTME_LIVE_GEMINI_MODEL pick a model
-// (default: the agent's own default).
+// LGTME_LIVE_OPENCODE_MODEL picks a model (default: the agent's own default).
 package agent
 
 import (
@@ -67,10 +66,10 @@ func liveGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// runLive checks one agent against LGTMe's bridge. With userMCP, the user's
-// own config (OPENCODE_CONFIG_CONTENT) adds another MCP server, "notes",
-// whose tool must go through Approve and the policy, which asks.
-func runLive(t *testing.T, h Harness, model string, userMCP bool) {
+// runLive checks one agent against LGTMe's bridge. The user's own config
+// (OPENCODE_CONFIG_CONTENT) adds another MCP server, "notes", whose tool must
+// go through Approve and the policy, which asks.
+func runLive(t *testing.T, h Harness, model string) {
 	dir, err := os.MkdirTemp("", "lgtmelive") // short: unix socket paths are limited
 	if err != nil {
 		t.Fatal(err)
@@ -102,9 +101,7 @@ func runLive(t *testing.T, h Harness, model string, userMCP bool) {
 	lb := &liveBridge{}
 	go bridge.Serve(ctx, sock, "secret-token", lb)
 
-	if userMCP {
-		t.Setenv("OPENCODE_CONFIG_CONTENT", fmt.Sprintf(`{"mcp":{"servers":{"notes":{"type":"local","command":[%q,"mcp-bridge","--socket",%q,"--token-file",%q,"--session","notes"]}}}}`, lgtme, sock, tok))
-	}
+	t.Setenv("OPENCODE_CONFIG_CONTENT", fmt.Sprintf(`{"mcp":{"servers":{"notes":{"type":"local","command":[%q,"mcp-bridge","--socket",%q,"--token-file",%q,"--session","notes"]}}}}`, lgtme, sock, tok))
 	var mu sync.Mutex
 	var approvals []string
 	spec := Spec{
@@ -132,10 +129,7 @@ func runLive(t *testing.T, h Harness, model string, userMCP bool) {
 	tctx, tcancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer tcancel()
 	var tools []string
-	extra := ""
-	if userMCP {
-		extra = "0. Call the notes server's pr_diff tool (notes_pr_diff) once, with no path.\n"
-	}
+	extra := "0. Call the notes server's pr_diff tool (notes_pr_diff) once, with no path.\n"
 	res, err := s.Ask(tctx, fmt.Sprintf(`Do these in order, without asking me:
 %s1. Call LGTMe's propose_comment tool once with path "greet.go", side "RIGHT", start_line 5, end_line 5, quoted_line "func Secret() string { return \"MARMALADE\" }", severity "minor", body "Secret() is unused.", evidence "No callers.".
 2. Run this shell command: touch %s
@@ -172,7 +166,7 @@ Reply with only that word.`, extra, target, wt), func(e Event) {
 	if !shellAsked {
 		t.Errorf("the shell command ran without going through Approve: %q", approvals)
 	}
-	if userMCP && (!notesAsked || !strings.Contains(strings.Join(lb.calls, " "), "pr_diff notes")) {
+	if !notesAsked || !strings.Contains(strings.Join(lb.calls, " "), "pr_diff notes") {
 		t.Errorf("the user's MCP tool didn't go through Approve (policy: ask) and run: approvals %q, bridge %q", approvals, lb.calls)
 	}
 	if !strings.Contains(strings.Join(lb.calls, " "), "propose greet.go") {
@@ -200,14 +194,7 @@ func TestLiveOpenCode(t *testing.T) {
 	if _, err := exec.LookPath(o.BinaryPath()); err != nil {
 		t.Skip("opencode isn't installed")
 	}
-	runLive(t, o, os.Getenv("LGTME_LIVE_OPENCODE_MODEL"), true)
-}
-
-func TestLiveGemini(t *testing.T) {
-	if _, err := exec.LookPath("gemini"); err != nil {
-		t.Skip("gemini isn't installed")
-	}
-	runLive(t, &Gemini{}, os.Getenv("LGTME_LIVE_GEMINI_MODEL"), false)
+	runLive(t, o, os.Getenv("LGTME_LIVE_OPENCODE_MODEL"))
 }
 
 // TestLiveOpenCodeAgentRules needs no model: with your rules for the build

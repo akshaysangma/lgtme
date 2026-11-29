@@ -59,8 +59,8 @@ type Verdict struct {
 	// run code from the PR (tests, builds, scripts).
 	RunsCode bool
 	// Unseen is set when LGTMe can't see what the call will do: the agent
-	// sent no input (OpenCode's and Gemini CLI's calls to MCP tools may
-	// come without arguments), or marked it with InputUnseen. Such a call
+	// sent no input (OpenCode's calls to MCP tools may come without
+	// arguments), or marked it with InputUnseen. Such a call
 	// may only be allowed once: allowing it "for the PR" would allow it
 	// with any input.
 	Unseen bool

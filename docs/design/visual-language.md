@@ -1,9 +1,8 @@
 # Visual language
 
-LGTMe has its own look. The mockup (`mockup/`) fixes layout and interaction (inline
-threads, selection bar, drafts drawer, dialogs); it is not a colour or brand spec. All
-tokens live as CSS custom properties at the top of `web/src/styles.css`. Components use
-only the role tokens, never raw colours, so a theme is just a different set of values.
+LGTMe has its own look. All tokens live as CSS custom properties at the top of
+`web/src/styles.css`. Components use only the role tokens, never raw colours, so a
+theme is just a different set of values.
 
 ## Principles
 - **Calm and dense.** Reviewing code is reading. Chrome stays quiet (graphite neutrals,

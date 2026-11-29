@@ -5,7 +5,7 @@ open PR → select lines → ask the AI → streamed answer inline → the agent
 `propose_comment` becomes a proposal → accept into a draft → submit one GitHub review.
 Deliberately bare: no dashboard, no syntax highlighting, no virtualization (M2–M3).
 
-Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
+Design source of truth: `docs/plan.md` (sections 0, 0.4 and 4). This file fixes the
 **interfaces between packages** so they can be built in parallel.
 
 ## Process and files
@@ -16,9 +16,9 @@ Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
   `state/bridge.token` (0600), `state/bridge.sock` (unix socket, 0600), `repos/<o>/<r>.git`,
   `wt/<o>/<r>/<n>`, `home/<o>/<r>`, `logs/`.
 - Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT`
-  (`claude` default, `opencode`, `gemini`, `codex`), `LGTME_AGENT_MODEL` (replaces the saved
+  (`claude` default, `opencode`, `codex`), `LGTME_AGENT_MODEL` (replaces the saved
   default model while set; see "Models"), `LGTME_AGENT_BIN` (path of `claude`),
-  `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_CODEX_BIN`, `LGTME_NO_BROWSER=1`.
+  `LGTME_OPENCODE_BIN`, `LGTME_CODEX_BIN`, `LGTME_NO_BROWSER=1`.
 
 ## Agents (`internal/agent`, `internal/acp`, `internal/codexapp`)
 
@@ -37,27 +37,25 @@ type Spec struct {
   `policy.Evaluate`, then the PR's remembered "Allow for this PR" actions, then a pending
   `Permission` the UI answers. Claude Code reaches it through the bridge's `approve` tool
   (`--permission-prompt-tool`); ACP agents and Codex through `Spec.Approve`, which the app sets
-  on every session. A call with no input but a description (OpenCode or Gemini CLI calling
+  on every session. A call with no input but a description (OpenCode calling
   another MCP server's tool without arguments, or an ACP call LGTMe can't read, marked
   `policy.InputUnseen`) is `Verdict.Unseen`: its card says LGTMe can't see what it sends, and it
   is never remembered.
 - **Your own MCP servers, like a local session.** Every agent loads the user's own MCP servers
   (and, for Claude Code, claude.ai connectors and skills) next to LGTMe's: Claude Code gets
-  LGTMe's server through `--mcp-config` without `--strict-mcp-config`, Gemini CLI runs without
-  `--allowed-mcp-server-names`, OpenCode and Codex keep their configured servers. The PR's
+  LGTMe's server through `--mcp-config` without `--strict-mcp-config`, OpenCode and Codex keep their configured servers. The PR's
   own agent config never loads: the worktree is only a file-access permission
-  (`--settings` `permissions.additionalDirectories`, ACP `additionalDirectories`,
-  `--include-directories`), never the working folder. `TestLiveClaudeMCPServers` checks this
+  (`--settings` `permissions.additionalDirectories`, ACP `additionalDirectories`), never the working folder. `TestLiveClaudeMCPServers` checks this
   against the real `claude` without a model (its stream's init event lists the servers). The agent's own "always allow" is never chosen (it would save rules in the user's
   project); LGTMe remembers instead.
 - **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
   override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
-  every row (Claude Code, OpenCode, Gemini CLI, Codex) with path and version, and for Codex
+  every row (Claude Code, OpenCode, Codex) with path and version, and for Codex
   whether `codex login status` says it is logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
   (no client fs or terminal), `session/new` with `cwd` = `Spec.Cwd` and LGTMe's bridge in
   `mcpServers`, `additionalDirectories: [worktree]` when advertised, `session/resume` when
-  advertised (else `session/load`, whose replay is dropped), `session/prompt` with
+  advertised, `session/prompt` with
   `session/update` streaming, `session/cancel`, `session/request_permission`. The agent runs in
   its own process group; a cancelled turn that doesn't end within 5 s kills it
   (`ErrSessionDead`, then resumed). Errors: missing binary → `ErrAgentNotFound`; process exit →
@@ -68,14 +66,10 @@ type Spec struct {
   to the agent's (`lgtme_pr_diff` for OpenCode).
 - **Tool vocabulary** (`internal/agent/acptools.go`): OpenCode sends its tool id and input
   (`shell {command, cwd}`, `read {path}`, `edit {path, oldString, newString}`, `write`,
-  `patch`, `webfetch`, `websearch`, `lgtme_<tool>`, …); Gemini CLI sends only a kind, a title
-  (the command, for shell), locations and diffs, plus `_meta["gemini-cli"].mcp` for MCP calls.
-  Both map to `Bash`/`Read`/`Edit`/`Write`/`WebFetch`/`mcp__lgtme__<tool>`; a shell command run
+  `patch`, `webfetch`, `websearch`, `lgtme_<tool>`, …), mapped to `Bash`/`Read`/`Edit`/`Write`/`WebFetch`/`mcp__lgtme__<tool>`; a shell command run
   outside the agent's folder is checked as `cd <dir> && <command>`. Calls that can't be read
-  (no path, or a named shell call without `rawInput.command`: its title is only a label) become
-  unknown tools, which always ask; only Gemini's nameless `execute` calls use the title as the
-  command. When a call touches several files (a patch; Gemini read, edit, delete and move calls
-  with several locations or diffs), every path goes to the policy as `file_paths` (a LGTMe
+  (no tool id, no path, or a shell call without `rawInput.command`: its title is only a label)
+  become unknown tools, which always ask. When a call touches several files (a patch), every path goes to the policy as `file_paths` (a LGTMe
   extension to the Read/Edit/Write inputs): each is checked (outside or `~` → a read asks, a
   write is denied), and the card says "Edit a.go and 2 more" and lists every file and change.
 - **OpenCode** (`opencode acp`, verified with 2.4.2): the worktree is attached with
@@ -98,19 +92,8 @@ type Spec struct {
   the card then says LGTMe can't see what the call sends, and it can only be allowed once. A rejected permission ends OpenCode's turn (`stopReason:
   cancelled`); LGTMe reports that as a finished answer with a note, not as "Stopped".
   Sub-agent (child session) updates are hidden; their permission requests are still answered.
-- **Gemini CLI** (`gemini --acp`, or `--experimental-acp` on versions whose `--help` lacks
-  `--acp`): no `additionalDirectories`, so the worktree is attached with
-  `--include-directories` and LGTMe refuses to start when `context.loadMemoryFromIncludeDirectories`
-  is on (in the user's or the working folder's settings), so the PR's `GEMINI.md` isn't loaded.
-  Flags (each only if `--help` lists it): `--approval-mode
-  default` unless the user's own `~/.gemini/settings.json` sets `general.defaultApprovalMode`
-  (reported as the permission mode), `--skip-trust` (an untrusted folder wouldn't connect MCP
-  servers), `--model`. **Live verification pending:** Gemini CLI isn't installed where this was
-  built; the adapter is tested against the fake agent only (`go test -tags live -run
-  TestLiveGemini ./internal/agent/` runs it when `gemini` is on PATH).
 - **Models** (`agent.Models`, `ModelLister`, `ModelSetter`, `ModelError`, `ErrModelRestart`).
-  What each agent offers, checked against the real CLIs (Claude Code 2.1, OpenCode 2.4.2; Gemini
-  CLI from its source; Codex from its app-server JSON schema, 0.172.0):
+  What each agent offers, checked against the real CLIs (Claude Code 2.1, OpenCode 2.4.2; Codex from its app-server JSON schema, 0.172.0):
   - *Claude Code:* the harness lists the aliases `sonnet`, `opus`, `haiku` and takes any other
     name (`Custom`). The model is fixed per process, so a switch reopens the session with
     `--resume <session> --model <m>` (`SwitchResume`); the conversation is kept (live test:
@@ -122,21 +105,15 @@ type Spec struct {
     `ANTHROPIC_MODEL`, else `model` from the user's, project's or local project settings
     (`UserModel`, also reported as `Models.Default`). When none is set, `ResumeKeepsModel` makes
     the menu say that "Agent default" keeps the conversation's last model.
-  - *OpenCode:* `session/new`, `session/resume` and `session/load` return `configOptions` with a
+  - *OpenCode:* `session/new` and `session/resume` return `configOptions` with a
     `select` option `{id: "model", category: "model", currentValue, options}` (also `effort` and
     `mode`, unused). `session/set_config_option {configId: "model", value}` switches the running
     session and returns the full list; an unlisted value is refused (`-32602 model not found`).
-    `session/set_model` doesn't exist. The model is stored with the session (a resume keeps it).
-  - *Gemini CLI:* `session/new` and `session/load` return the unstable
-    `models: {availableModels: [{modelId, name, description}], currentModelId}` ("auto" by
-    default); `session/set_model` (unstable) switches with any name; `session/set_config_option`
-    doesn't exist. `--model` sets it per process; a version without `session/set_model` is
-    restarted with the new `--model` and the session loaded (`SwitchResume`; `SwitchNew` when it
-    can't load sessions either, which the menu says).
-  - The ACP adapter reads either shape (`acp.SessionInfo.Model`, groups flattened), follows
+    The model is stored with the session (a resume keeps it).
+  - The ACP adapter reads the model option (`acp.SessionInfo.Model`, groups flattened), follows
     `config_option_update`, and reports the agent's own default (the current model of a new
     session). A session opened with `Spec.Model` switches right after `session/new`/resume when
-    the agent isn't already on it. Agents with neither method say `SwitchNone`.
+    the agent isn't already on it. Agents without `session/set_config_option` say `SwitchNone`.
   - *Codex:* `thread/start` and `thread/resume` return the thread's `model`; `model/list`
     (paged with `cursor`/`nextCursor`) lists `{id, model, displayName, description, hidden,
     isDefault}`: hidden ones are skipped, `isDefault` is the agent's default, and names not listed
@@ -157,9 +134,9 @@ type Spec struct {
     menu has them after a restart before the first question. Each answer stores its model
     (`messages.model`). Store migration 8 adds `settings`, `pr_models` and `messages.model` (7 is #27's).
 - **Tests:** `internal/acp/acptest` is a scripted fake ACP agent (the test binary re-executed),
-  with OpenCode and Gemini flavours: streaming, tool calls, permissions allow/deny/cancel,
-  cancel, an agent ignoring cancel, crash, resume and load, error kinds, models (listed, switched,
-  refused, missing `set_model` or resume; a per-session history for `[recall]`), and the app's
+  behaving like OpenCode: streaming, tool calls, permissions allow/deny/cancel,
+  cancel, an agent ignoring cancel, crash, resume, error kinds, models (listed, switched,
+  refused, or not offered; a per-session history for `[recall]`), and the app's
   full permission round trip (`internal/app/acp_test.go`) and model switches
   (`internal/app/models_test.go`). Live: `go test -tags live -run TestLive
   ./internal/agent/` (real `opencode acp`, real `lgtme mcp-bridge`); `-run
@@ -571,7 +548,7 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   drafts, AI threads). Keys: `/` paste box, `j`/`k` or arrows move between rows, Enter opens, `r`
   refreshes; coming back from a PR focuses its row. The lists are kept in memory between visits and
   refreshed quietly (when stale, on `r`, and when the tab comes back after a minute).
-- PR page (visual spec: `mockup/`, inline threads round): header, file tree,
+- PR page (inline threads round): header, file tree,
   unified diff, gutter click/shift-click/drag selection within one hunk, selection bar (Ask AI, quick
   questions, Comment), inline AI threads under the selection (question, streaming text, tool steps,
   permission card with Allow / Deny, proposals with Add to drafts / Edit first / Dismiss / Undo),
@@ -595,8 +572,8 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   updates; make real fixes in your own clone."). The command is
   `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
   (never `--add-dir`, which would load the PR's skills and agent config) or
-  `cd '<agent folder>' && opencode -s <id>`; Codex and Gemini CLI get the panel without it until their
-  resume commands are confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
+  `cd '<agent folder>' && opencode -s <id>`; Codex gets the panel without it until its
+  resume command is confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
   (title "wait for the answer to finish"). Copy first calls `POST …/terminal`; only when that succeeds
   is the command copied and the thread of the PR's latest message marked "Continued in terminal at
   HH:MM" after that message (kept in the per-PR prefs). A `409 busy` copies nothing and says to wait.

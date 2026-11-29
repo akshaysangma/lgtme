@@ -2,11 +2,10 @@
 
 Status: **draft for review**. Consolidates every decision made so far.
 Built so far: the thin slice (open → ask → propose → draft → submit) with Claude Code and
-OpenCode (ACP, verified live with 2.4.2); a Gemini CLI adapter on the same ACP client, not yet
-verified against a real Gemini CLI; and a Codex adapter on Codex's own `codex app-server`
-protocol, not yet verified with a logged-in Codex. Agent details: `docs/design/thin-slice.md`.
-The earlier working notes are kept in `docs/history/plan-notes-2026-11-27.md`;
-features and priorities are in `FEATURES.md`; the clickable mockup is in `mockup/`.
+OpenCode (ACP, verified live with 2.4.2), and a Codex adapter on Codex's own `codex app-server`
+protocol, not yet verified with a logged-in Codex. The Gemini CLI adapter was removed (Gemini
+CLI is being replaced by Antigravity CLI). Agent details: `docs/design/thin-slice.md`.
+Features and priorities are in `docs/features.md`.
 
 Legend: ✅ verified on this machine · 🔬 needs a short spike before building · ⚠ known risk
 
@@ -64,12 +63,11 @@ with your own agent safely and reliably, and post one review.
   docs say plainly what approvals show (#32, M1, M3, L1, L5). Sessions load
   your own MCP servers, connectors and skills like a local session; the PR's
   agent config never loads.
-- To do: merge the release PR (#6). Gemini review findings L2–L4 wait for
-  after v0.1.0 (Gemini CLI is experimental).
+- To do: merge the release PR (#6).
 
 Deferred to after v0.1.0 (user decision): the Mac (Apple Silicon) check
-(`docs/testing/mac.md`) and the Gemini CLI and Codex live tests. Until then,
-Gemini CLI and Codex are labelled experimental; macOS is covered by CI only.
+(`docs/testing/mac.md`) and the Codex live tests. Until then, Codex is
+labelled experimental; macOS is covered by CI only.
 
 **Phase 2: smarter review, still led by you.** Claim checking and the GitHub
 conversation (absorbs M6 re-review: threads, reply/resolve, Verify author
@@ -679,9 +677,9 @@ type Session interface {
   (↑/↓, Shift extends), restricted to one hunk.
 - Streaming: SSE events applied to signals; text appended per animation frame;
   only the active thread re-renders.
-- Keyboard map as in the mockup's `?` dialog. Accessibility: focus rings,
+- Keyboard map as in the `?` dialog. Accessibility: focus rings,
   ARIA labels on icon buttons, `prefers-reduced-motion` respected.
-- The mockup's look (colors, layout, components) is the visual spec.
+- The visual spec is `docs/design/visual-language.md`.
 
 ### 4.10 Author mode (phase 2; revised Nov 29, user decision)
 The author gets the same loop as the reviewer: discuss first, change later.

@@ -694,7 +694,7 @@ func friendlyTool(name string) string {
 func friendlyAgentError(agentName, kind, detail string) string {
 	switch kind {
 	case "auth":
-		login := map[string]string{"Claude Code": "claude auth login", "OpenCode": "opencode auth login", "Gemini CLI": "gemini", "Codex": "codex login"}[agentName]
+		login := map[string]string{"Claude Code": "claude auth login", "OpenCode": "opencode auth login", "Codex": "codex login"}[agentName]
 		if login == "" {
 			return agentName + " isn't logged in. Run its login command in a terminal, then ask again."
 		}

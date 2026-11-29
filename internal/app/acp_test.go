@@ -29,7 +29,6 @@ func TestMain(m *testing.M) {
 func newACPEnv(t *testing.T) *env {
 	t.Helper()
 	t.Setenv("FAKE_ACP_AGENT", "1")
-	t.Setenv("FAKE_ACP_FLAVOR", "opencode")
 	t.Setenv("FAKE_ACP_STATE", t.TempDir())
 	dir, head := remote(t)
 	var ghHead atomic.Value

@@ -218,7 +218,7 @@ export interface ModelState {
   /** Other names may be typed in. */
   custom: boolean;
   /** What a switch does to the conversation. */
-  switch?: "live" | "resume" | "new" | "none";
+  switch?: "live" | "resume" | "none";
   /** With no model named, a resumed conversation keeps the one it last used (Claude Code). */
   resumeKeepsModel?: boolean;
   /** Why the model was last refused. */

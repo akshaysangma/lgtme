@@ -17,11 +17,9 @@ import (
 // go into the input as "file_paths": the policy checks each, and the
 // permission card lists them.
 //
-// OpenCode sends its tool's id (Name) and input (RawInput). Gemini CLI sends
-// neither, only a Kind, a Title (the command, for shell calls), Locations and
-// diffs; MCP calls carry _meta["gemini-cli"].mcp. When a call can't be
-// understood well enough to check it, it's returned as an unknown tool, which
-// the policy always asks about.
+// OpenCode sends its tool's id (Name) and input (RawInput). When a call can't
+// be understood well enough to check it, it's returned as an unknown tool,
+// which the policy always asks about.
 func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 	in := tc.RawInput
 	str := func(keys ...string) string {
@@ -53,9 +51,6 @@ func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 			return p
 		}
 		return loc
-	}
-	if server, tool, ok := geminiMCP(tc.Meta); ok {
-		return "mcp__" + server + "__" + tool, orEmpty(in)
 	}
 	bash := func(cmd string) (string, map[string]any) {
 		if cmd == "" {
@@ -116,65 +111,6 @@ func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 		return tc.Name, orEmpty(in)
 	}
 
-	// No tool id (Gemini CLI): go by the kind.
-	switch tc.Kind {
-	case "execute":
-		return bash(tc.Title)
-	case "read":
-		return reads("Read", withAll(map[string]any{}, locs), loc)
-	case "search":
-		return reads("Grep", map[string]any{"pattern": tc.Title}, loc)
-	case "edit", "delete", "move":
-		// Every diff and location counts.
-		paths := append([]string(nil), locs...)
-		seen := map[string]bool{}
-		for _, p := range paths {
-			seen[p] = true
-		}
-		var diffs []acp.ToolCallContent
-		for _, c := range tc.Content {
-			if c.Type != "diff" {
-				continue
-			}
-			if c.Path == "" {
-				c.Path = loc
-			}
-			diffs = append(diffs, c)
-			if c.Path != "" && !seen[c.Path] {
-				seen[c.Path] = true
-				paths = append(paths, c.Path)
-			}
-		}
-		if len(paths) > 1 {
-			var edits []any
-			for _, c := range diffs {
-				e := map[string]any{"file_path": c.Path, "new_string": c.NewText}
-				if c.OldText != nil {
-					e["old_string"] = *c.OldText
-				}
-				edits = append(edits, e)
-			}
-			in := map[string]any{"file_path": paths[0], "file_paths": paths}
-			if len(edits) > 0 {
-				in["edits"] = edits
-			}
-			return "Edit", in
-		}
-		p := ""
-		if len(paths) == 1 {
-			p = paths[0]
-		}
-		if len(diffs) > 0 {
-			c := diffs[0]
-			if c.OldText == nil {
-				return "Write", map[string]any{"file_path": p, "content": c.NewText}
-			}
-			return "Edit", map[string]any{"file_path": p, "old_string": *c.OldText, "new_string": c.NewText}
-		}
-		return "Edit", map[string]any{"file_path": p}
-	case "fetch":
-		return "WebFetch", map[string]any{"url": tc.Title}
-	}
 	return unknownCall(tc)
 }
 
@@ -212,24 +148,6 @@ func unknownCall(tc acp.ToolCall) (string, map[string]any) {
 		in["details"] = strings.Join(text, "\n")
 	}
 	return name, in
-}
-
-// geminiMCP reads Gemini CLI's _meta["gemini-cli"].mcp {server_name, tool_name}.
-func geminiMCP(meta map[string]json.RawMessage) (server, tool string, ok bool) {
-	raw, found := meta["gemini-cli"]
-	if !found {
-		return "", "", false
-	}
-	var m struct {
-		MCP *struct {
-			Server string `json:"server_name"`
-			Tool   string `json:"tool_name"`
-		} `json:"mcp"`
-	}
-	if json.Unmarshal(raw, &m) != nil || m.MCP == nil || m.MCP.Server == "" || m.MCP.Tool == "" {
-		return "", "", false
-	}
-	return m.MCP.Server, m.MCP.Tool, true
 }
 
 func orEmpty(m map[string]any) map[string]any {

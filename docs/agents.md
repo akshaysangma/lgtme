@@ -1,7 +1,7 @@
 # Agents
 
 LGTMe drives the coding agent you already pay for and are logged in to:
-Claude Code, OpenCode, Gemini CLI or OpenAI's Codex CLI (experimental). It
+Claude Code, OpenCode or OpenAI's Codex CLI (experimental). It
 never proxies or resells AI usage, and your code only goes where your agent
 already sends it.
 
@@ -11,12 +11,12 @@ Claude Code is the default. To use another agent, set `LGTME_AGENT` when LGTMe
 starts:
 
 ```sh
-LGTME_AGENT=opencode lgtme serve   # or gemini or codex; claude is the default
+LGTME_AGENT=opencode lgtme serve   # or codex; claude is the default
 ```
 
 To pick a model, click the model chip next to the agent in the PR header (or
 press `m`). It lists what your agent offers: `sonnet`, `opus`, `haiku` or any
-name Claude Code takes, and whatever list OpenCode, Gemini CLI or Codex report. The
+name Claude Code takes, and whatever list OpenCode or Codex report. The
 choice sticks to the PR, and "Use as default" makes it the default for that
 agent. Switching keeps the conversation, and each answer shows which model wrote
 it. `LGTME_AGENT_MODEL` replaces the default while it's set.
@@ -31,8 +31,8 @@ Whichever agent you use, it works in its own folder with the PR attached for
 reading, and goes through the same approvals. It feels like your own local
 session: your own MCP servers, connectors and skills load, with LGTMe's tools
 added; the PR's own agent config (`CLAUDE.md`, `.mcp.json`, skills, hooks)
-never does. Your MCP servers' tools ask before they run; with OpenCode and
-Gemini CLI, a call whose input LGTMe can't see says so and asks every time.
+never does. Your MCP servers' tools ask before they run; with OpenCode, a
+call whose input LGTMe can't see says so and asks every time.
 
 Reading the PR is silent. Running anything (tests, a build, a web fetch) asks
 first, with the full command shown when the agent sends it, and "Allow once",
@@ -46,9 +46,6 @@ doesn't ask, LGTMe respects that.
   the PR and its own folder asks you first. Sessions run LGTMe's own agent,
   `lgtme`, so rules you gave `build` or another agent don't loosen LGTMe's. When you deny something, OpenCode
   ends that answer; ask again to carry on.
-- **Gemini CLI:** runs in its `default` approval mode unless your own
-  `~/.gemini/settings.json` picks another. I haven't tried it against the real
-  CLI yet, so treat it as experimental.
 - **Codex:** LGTMe talks to it through `codex app-server`, Codex's own
   protocol, so you need a Codex CLI that has it (I built against 0.172.0).
   It runs with a read-only sandbox: it can read the PR but can't change
@@ -66,10 +63,10 @@ doesn't ask, LGTMe respects that.
 
 | Variable | What it does |
 | --- | --- |
-| `LGTME_AGENT` | `claude` (default), `opencode`, `gemini` or `codex` |
+| `LGTME_AGENT` | `claude` (default), `opencode` or `codex` |
 | `LGTME_AGENT_MODEL` | Replaces the default model while it's set |
 | `LGTME_ALWAYS_ASK=1` | Ask before any action, whatever your agent's mode (a command one of your own Codex rules allows still runs without asking) |
-| `LGTME_AGENT_BIN`, `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_CODEX_BIN` | Where Claude Code, OpenCode, Gemini CLI or Codex is, if it isn't on your `PATH` |
+| `LGTME_AGENT_BIN`, `LGTME_OPENCODE_BIN`, `LGTME_CODEX_BIN` | Where Claude Code, OpenCode or Codex is, if it isn't on your `PATH` |
 | `LGTME_HOME` | Where LGTMe keeps its data (default `~/.lgtme`) |
 | `LGTME_NO_UPDATE_CHECK=1` | Don't mention newer releases |
 
