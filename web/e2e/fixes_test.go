@@ -90,6 +90,7 @@ func (h *harness) ask(f, a, b int) {
 func TestNarrowLayout(t *testing.T) {
 	for _, theme := range []string{"dark", "light"} {
 		h := quick(t, "narrow-"+theme, devserver.Options{}, theme, "acme/payments/482")
+		h.eval(`document.querySelector('.pr-title .tt').textContent = 'SD-162826 | Pin lint, build and test commands in .dev-pipeline.json so the pipeline runs the same checks as CI on every push', ""`, new(string))
 		for _, w := range []int64{1280, 1100, 1000, 880} {
 			h.run(emulation.SetDeviceMetricsOverride(w, 800, 1, false))
 			h.key(kb.Escape)
@@ -115,6 +116,11 @@ func TestNarrowLayout(t *testing.T) {
 				return ''; })()`, &clash)
 			if clash != "" {
 				t.Errorf("%s %dpx: header: %s", theme, w, clash)
+			}
+			var cut bool
+			h.eval(`(() => { const t = document.querySelector('.pr-title .tt'); return t.scrollWidth > t.clientWidth && getComputedStyle(t).textOverflow === 'ellipsis'; })()`, &cut)
+			if !cut {
+				t.Errorf("%s %dpx: the long title isn't cut off with an ellipsis", theme, w)
 			}
 			if w == 880 || w == 1280 {
 				h.shot(fmt.Sprintf("w%d", w))
