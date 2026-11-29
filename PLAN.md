@@ -49,9 +49,12 @@ with your own agent safely and reliably, and post one review.
   trusted clone on a feature branch, anchor from quoted text, answered
   permission buttons); a simple home page (recent PRs, review requested, paste
   a link); model picker; final Fable security and code review of everything
-  since the last review; Mac (Apple Silicon) validation by the maintainer;
-  Gemini/Codex live tests where logged in, else marked experimental; go public
+  since the last review; go public
   (SECURITY.md checklist, logo trademark check); merge the release PR.
+
+Deferred to after v0.1.0 (user decision): the Mac (Apple Silicon) check
+(`docs/testing/mac.md`) and the Gemini CLI and Codex live tests. Until then,
+Gemini CLI and Codex are labelled experimental; macOS is covered by CI only.
 
 **Phase 2: smarter review, still led by you.** Claim checking and the GitHub
 conversation (absorbs M6 re-review: threads, reply/resolve, Verify author
