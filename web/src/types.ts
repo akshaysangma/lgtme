@@ -70,13 +70,22 @@ export interface Permission {
   tool: string;
   summary: string;
   reason: string;
-  state: "pending" | "allowed" | "denied";
+  /** Everything being approved: the full command, a file path and content, a URL or JSON. */
+  detail?: string;
+  /** True when allowing it runs code from the PR (tests, builds, scripts). */
+  runsCode?: boolean;
+  /** The card may offer "Allow for this PR" (decision "always"). */
+  canRemember: boolean;
+  /** Allowed for the rest of this PR. */
+  remembered?: boolean;
+  /** cancelled: the turn was stopped while the request was pending. */
+  state: "pending" | "allowed" | "denied" | "cancelled";
 }
 
 export interface Proposal {
   id: ID;
   threadId: ID;
-  messageId?: ID; // not in the contract yet; used when present
+  messageId?: ID; // the agent message it was proposed in (absent only on very old proposals)
   anchor: Anchor;
   severity: Severity;
   body: string;
@@ -114,13 +123,15 @@ export interface AgentState {
   state: "idle" | "starting" | "busy" | "error";
   error?: string;
   sessionId?: string;
-  cwd?: string;
-  worktree?: string;
+  /** Once a session is open. "default": LGTMe asks before actions; anything else comes from the user's Claude Code settings. */
+  permissionMode?: string;
 }
 
 export interface WorkspaceState {
   state: "preparing" | "ready" | "error";
   message?: string;
+  worktree?: string; // absolute path of the PR checkout
+  home?: string; // the agent's working folder
 }
 
 export interface PRView {
@@ -129,16 +140,29 @@ export interface PRView {
   threads: Thread[] | null;
   proposals: Proposal[] | null;
   drafts: Draft[] | null;
-  permissions?: Permission[] | null; // not in the contract yet; used when present
+  permissions: Permission[] | null;
   agent: AgentState;
   workspace: WorkspaceState;
-  seq?: number; // not in the contract yet; events with seq <= this are skipped
+  seq: number; // events with seq <= this are already in the view
+}
+
+/** Data of the `pr.updated` event: the server saw new commits. */
+export interface PRUpdated {
+  headSha: string;
+  previousHeadSha: string;
 }
 
 export interface StreamEvent {
   seq?: number;
   type: string;
   data?: unknown;
+}
+
+/** `details` of a 409 foreign_pending: comments you wrote on github.com in your pending review. */
+export interface ForeignPending {
+  reviewUrl: string;
+  count: number;
+  comments: { path: string; line: number; body: string }[] | null;
 }
 
 export interface SubmitResult {

@@ -1,7 +1,8 @@
-// Small shared pieces: icons (drawn for LGTMe), chips and the logo mark.
+// Small shared pieces: icons (drawn for LGTMe), chips, the logo mark and
+// keyboard hints.
 import type { Draft, Severity } from "./types";
 
-const PATHS: Record<string, string> = {
+const PATHS = {
   // A small robot head: the neutral "AI" glyph.
   ai: "M7.25 1.5a.75.75 0 0 1 1.5 0V3h2.5A2.75 2.75 0 0 1 14 5.75v5.5A2.75 2.75 0 0 1 11.25 14h-6.5A2.75 2.75 0 0 1 2 11.25v-5.5A2.75 2.75 0 0 1 4.75 3h2.5ZM4.75 4.5c-.69 0-1.25.56-1.25 1.25v5.5c0 .69.56 1.25 1.25 1.25h6.5c.69 0 1.25-.56 1.25-1.25v-5.5c0-.69-.56-1.25-1.25-1.25ZM6 7a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z",
   comment: "M2.5 3.75c0-.69.56-1.25 1.25-1.25h8.5c.69 0 1.25.56 1.25 1.25v5.5c0 .69-.56 1.25-1.25 1.25H8.6l-2.85 2.38A.5.5 0 0 1 5 12.5v-2H3.75c-.69 0-1.25-.56-1.25-1.25ZM3.75 1A2.75 2.75 0 0 0 1 3.75v5.5A2.75 2.75 0 0 0 3.5 12v.5a2 2 0 0 0 3.28 1.54L9.15 12h3.1A2.75 2.75 0 0 0 15 9.25v-5.5A2.75 2.75 0 0 0 12.25 1Z",
@@ -9,10 +10,13 @@ const PATHS: Record<string, string> = {
   check: "M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.75.75 0 1 1 1.06-1.06L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z",
   x: "M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z",
   warn: "M8 1.5a1.6 1.6 0 0 1 1.4.82l5.3 9.6A1.6 1.6 0 0 1 13.3 14.3H2.7a1.6 1.6 0 0 1-1.4-2.38l5.3-9.6A1.6 1.6 0 0 1 8 1.5Zm0 4a.75.75 0 0 0-.75.75v3a.75.75 0 0 0 1.5 0v-3A.75.75 0 0 0 8 5.5Zm0 7a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z",
+  chev: "M3.3 5.3a1 1 0 0 1 1.4 0L8 8.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 0 1 0-1.4Z",
   ext: "M9.5 2a.75.75 0 0 1 0-1.5h5.25a.75.75 0 0 1 .75.75V6.5a.75.75 0 0 1-1.5 0V3.06L8.53 8.53a.75.75 0 0 1-1.06-1.06L12.94 2ZM2.5 4.75c0-.14.11-.25.25-.25H6a.75.75 0 0 0 0-1.5H2.75A1.75 1.75 0 0 0 1 4.75v8.5c0 .97.78 1.75 1.75 1.75h8.5A1.75 1.75 0 0 0 13 13.25V10a.75.75 0 0 0-1.5 0v3.25a.25.25 0 0 1-.25.25h-8.5a.25.25 0 0 1-.25-.25Z",
 };
 
-export function Icon({ name, label }: { name: keyof typeof PATHS | string; label?: string }) {
+export type IconName = keyof typeof PATHS;
+
+export function Icon({ name, label }: { name: IconName; label?: string }) {
   return (
     <svg class="ico" viewBox="0 0 16 16" aria-hidden={label ? undefined : "true"} role={label ? "img" : undefined} aria-label={label}>
       <path d={PATHS[name]} />
@@ -20,13 +24,25 @@ export function Icon({ name, label }: { name: keyof typeof PATHS | string; label
   );
 }
 
-/** The LGTMe mark: a review bubble with a check. */
+/** The LGTMe mark: a heavy L holding an indigo block (assets/brand). The L follows the text colour. */
 export function LogoMark({ size = 20 }: { size?: number }) {
   return (
-    <svg class="logo-mark" width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
-      <path class="lm-bubble" d="M8 3h16a5 5 0 0 1 5 5v11a5 5 0 0 1-5 5h-9.5L8.6 29.2A1 1 0 0 1 7 28.4V24h0a5 5 0 0 1-4-4.9V8a5 5 0 0 1 5-5Z" />
-      <path class="lm-check" d="m10 13.5 4 4 8-8" />
+    <svg class="logo-mark" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
+      <path fill="currentColor" d="M10 8h10a2 2 0 0 1 2 2v32h32a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z" />
+      <rect class="lm-block" x="30" y="12" width="22" height="22" rx="3" />
     </svg>
+  );
+}
+
+/** Mark and wordmark: live "LGTM" text, then the "e" knocked out of the indigo block. */
+export function Logo({ size = 20 }: { size?: number }) {
+  return (
+    <span class="logo" aria-label="LGTMe" role="img">
+      <LogoMark size={size} />
+      <span class="wordmark" aria-hidden="true">
+        LGTM<span class="wm-e">e</span>
+      </span>
+    </span>
   );
 }
 
@@ -52,3 +68,9 @@ export function SourceChip({ d }: { d: Draft }) {
 }
 
 export const Spinner = () => <span class="spin" aria-hidden="true" />;
+
+/** Text for screen readers only. */
+export const Sr = ({ children }: { children: string }) => <span class="sr">{children}</span>;
+
+/** The modifier for "send" shortcuts on this platform. */
+export const modKey = () => (navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl");

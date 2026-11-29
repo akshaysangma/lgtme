@@ -84,27 +84,32 @@ type Thread struct {
 }
 
 type Permission struct {
-	ID        string `json:"id"`
-	ThreadID  string `json:"threadId"`
-	MessageID string `json:"messageId"`
-	Tool      string `json:"tool"`
-	Summary   string `json:"summary"`
-	Reason    string `json:"reason"`
-	State     string `json:"state"`
-	pr        string
-	decided   chan string
+	ID          string `json:"id"`
+	ThreadID    string `json:"threadId"`
+	MessageID   string `json:"messageId"`
+	Tool        string `json:"tool"`
+	Summary     string `json:"summary"`
+	Detail      string `json:"detail,omitempty"`
+	RunsCode    bool   `json:"runsCode,omitempty"`
+	Reason      string `json:"reason"`
+	State       string `json:"state"` // pending | allowed | denied | cancelled
+	CanRemember bool   `json:"canRemember"`
+	Remembered  bool   `json:"remembered,omitempty"`
+	pr          string
+	decided     chan string
 }
 
 type Proposal struct {
-	ID       string `json:"id"`
-	ThreadID string `json:"threadId"`
-	Anchor   Anchor `json:"anchor"`
-	Severity string `json:"severity"`
-	Body     string `json:"body"`
-	Evidence string `json:"evidence"`
-	State    string `json:"state"`
-	DraftID  *int64 `json:"draftId,omitempty"`
-	pr       string
+	ID        string `json:"id"`
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
+	Anchor    Anchor `json:"anchor"`
+	Severity  string `json:"severity"`
+	Body      string `json:"body"`
+	Evidence  string `json:"evidence"`
+	State     string `json:"state"`
+	DraftID   *int64 `json:"draftId,omitempty"`
+	pr        string
 }
 
 type Draft struct {
@@ -134,14 +139,16 @@ type PRInfo struct {
 }
 
 type AgentState struct {
-	Name  string `json:"name"`
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
+	Name           string `json:"name"`
+	State          string `json:"state"`
+	Error          string `json:"error,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"` // "default": LGTMe asks; else the user's Claude Code setting
 }
 
 type WorkspaceState struct {
-	State   string `json:"state"`
-	Message string `json:"message,omitempty"`
+	State    string `json:"state"`
+	Message  string `json:"message,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
 }
 
 type PRView struct {
@@ -158,9 +165,17 @@ type PRView struct {
 
 // SubmitRequest is what the UI posted to /submit (recorded for tests).
 type SubmitRequest struct {
-	Event    string `json:"event"`
-	Body     string `json:"body"`
-	DraftIDs []any  `json:"draftIds"`
+	Event          string `json:"event"`
+	Body           string `json:"body"`
+	DraftIDs       []any  `json:"draftIds"`
+	IncludeForeign bool   `json:"includeForeign"`
+}
+
+// ForeignComment is a comment written on github.com in the user's pending review.
+type ForeignComment struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Body string `json:"body"`
 }
 
 // Options tune the fake. Zero values give the defaults used by the dev server.
@@ -169,6 +184,13 @@ type Options struct {
 	Chunk          time.Duration // pause between streamed text chunks (default 25ms)
 	WorkspaceDelay time.Duration // "preparing" → "ready" (default 1.5s)
 	Ping           time.Duration // keep-alive interval (default 15s)
+	SubmitDelay    time.Duration // how long a submit takes
+	PatchDelay     time.Duration // delay before answering a draft PATCH (after applying it)
+
+	Files        []File // the diff (default: the fixture PR)
+	Answer       string // the answer to a first question about lines (default: the fixture's)
+	NoPermission bool   // skip the permission step in that answer (and propose one finding)
+	NoSeed       bool   // start without the earlier conversation and drafts
 }
 
 // Server is the fake API plus the static UI.
@@ -200,7 +222,14 @@ type Server struct {
 	workspace   WorkspaceState
 	submits     []SubmitRequest
 	views       int
+	failViews   int
+	held        [][]byte
+	hold        bool
+	foreign     []ForeignComment
 }
+
+// Worktree is where the fake says it checked the PR out (tool steps mention it).
+const Worktree = "/home/dev/.lgtme/wt/acme/payments/482"
 
 // New returns a fake server for the UI files in dist.
 func New(dist fs.FS, opt Options) *Server {
@@ -221,9 +250,9 @@ func New(dist fs.FS, opt Options) *Server {
 		keys: map[string]bool{}, tokens: map[string]bool{}, subs: map[chan []byte]bool{},
 		threads: map[string]*Thread{}, perms: map[string]*Permission{}, props: map[string]*Proposal{},
 		drafts: map[int64]*Draft{}, cancels: map[string]context.CancelFunc{}, ctxs: map[string]context.Context{},
-		agent:     AgentState{Name: "Claude Code", State: "idle"},
+		agent:     AgentState{Name: "Claude Code", State: "idle", PermissionMode: "default"},
 		workspace: WorkspaceState{State: "preparing"},
-		files:     fixtureFiles(),
+		files:     opt.Files,
 		prs:       map[string]*PRInfo{},
 	}
 	for _, p := range []PRInfo{
@@ -233,12 +262,17 @@ func New(dist fs.FS, opt Options) *Server {
 		p.URL = fmt.Sprintf("https://github.com/%s/%s/pull/%d", p.Owner, p.Repo, p.Number)
 		s.prs[prKey(p.Owner, p.Repo, p.Number)] = &p
 	}
-	s.seed("acme/payments/482")
-	s.seed("acme/payments/479")
+	if s.files == nil {
+		s.files = fixtureFiles()
+	}
+	if !opt.NoSeed {
+		s.seed("acme/payments/482")
+		s.seed("acme/payments/479")
+	}
 	time.AfterFunc(opt.WorkspaceDelay, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.workspace = WorkspaceState{State: "ready"}
+		s.workspace = WorkspaceState{State: "ready", Worktree: Worktree}
 		s.emit("workspace.state", s.workspace)
 	})
 	s.routes()
@@ -253,15 +287,15 @@ func (s *Server) seed(pr string) {
 	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: "Give me a quick map of this PR before I dive in.", Status: "done", Tools: []Tool{}}
 	a := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "agent", Text: mapAnswer, Status: "done", CostUSD: 0.21, Tools: []Tool{
 		{ID: s.id("x"), Name: "Bash", Summary: "git diff --stat origin/main...HEAD", Status: "done"},
-		{ID: s.id("x"), Name: "Read", Summary: "internal/fetch/retry.go", Status: "done"},
-		{ID: s.id("x"), Name: "Read", Summary: "internal/fetch/backoff.go", Status: "done"},
+		{ID: s.id("x"), Name: "Read", Summary: Worktree + "/internal/fetch/retry.go", Status: "done"},
+		{ID: s.id("x"), Name: "Read", Summary: Worktree + "/internal/fetch/backoff.go", Status: "done"},
 		{ID: s.id("x"), Name: "Grep", Summary: "NewRetryingClient", Status: "done"},
 	}}
 	th.Messages = []*Message{q, a}
 	s.threads[th.ID] = th
 	s.threadOrder = append(s.threadOrder, th.ID)
 	d1 := s.newDraft(pr, Anchor{Path: "internal/fetch/backoff.go", Side: "RIGHT", Line: 19}, "major", randBugBody, "agent")
-	p := &Proposal{ID: s.id("p"), ThreadID: th.ID, Anchor: d1.Anchor, Severity: "major", Body: randBugBody, Evidence: "`rand.Int64N(0)` panics: \"invalid argument to Int64N\".", State: "accepted", DraftID: &d1.ID, pr: pr}
+	p := &Proposal{ID: s.id("p"), ThreadID: th.ID, MessageID: a.ID, Anchor: d1.Anchor, Severity: "major", Body: randBugBody, Evidence: "`rand.Int64N(0)` panics: \"invalid argument to Int64N\".", State: "accepted", DraftID: &d1.ID, pr: pr}
 	s.props[p.ID] = p
 	s.propOrder = append(s.propOrder, p.ID)
 	s.newDraft(pr, Anchor{Path: "internal/fetch/fetch.go", Side: "RIGHT", Line: 51}, "nit", "Consider `dec.DisallowUnknownFields()` here so upstream schema drift fails loudly.", "you")
@@ -325,6 +359,87 @@ func (s *Server) DropStreams() {
 	}
 }
 
+// SetFiles replaces the diff (the next PRView has it).
+func (s *Server) SetFiles(f []File) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files = f
+}
+
+// Files returns the diff.
+func (s *Server) Files() []File {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.files)
+}
+
+// FailViews makes the next n PRView fetches fail with a 502, like GitHub being unreachable.
+func (s *Server) FailViews(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failViews = n
+}
+
+// SetHead moves every PR's head to sha (new commits) and announces it with pr.updated.
+func (s *Server) SetHead(sha string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.prs {
+		prev := p.HeadSha
+		p.HeadSha = sha
+		if prev != sha && p.Number == 482 {
+			s.emit("pr.updated", map[string]string{"headSha": sha, "previousHeadSha": prev})
+		}
+	}
+	for _, d := range s.drafts {
+		d.Outdated = true
+	}
+}
+
+// HoldEvents stops delivering events (they queue) until ReleaseEvents, as if the stream stalled.
+func (s *Server) HoldEvents() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold = true
+}
+
+// ReleaseEvents delivers the held events.
+func (s *Server) ReleaseEvents() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hold = false
+	for _, b := range s.held {
+		s.send(b)
+	}
+	s.held = nil
+}
+
+// SetForeign puts comments written on github.com into the user's pending review:
+// a submit without includeForeign is refused with foreign_pending.
+func (s *Server) SetForeign(cs []ForeignComment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.foreign = cs
+}
+
+// AddThread adds a finished thread (a question and its answer) to a PR.
+func (s *Server) AddThread(pr string, a *Anchor, question, answer string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: a, pr: pr}
+	if a != nil {
+		th.Kind = "lines"
+	}
+	th.Messages = []*Message{
+		{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: question, Status: "done", Tools: []Tool{}},
+		{ID: s.id("m"), ThreadID: th.ID, Role: "agent", Text: answer, Status: "done", Tools: []Tool{}},
+	}
+	s.threads[th.ID] = th
+	s.threadOrder = append(s.threadOrder, th.ID)
+	s.emit("thread.upserted", th)
+	return th.ID
+}
+
 // SetWorkspace changes the workspace state and announces it.
 func (s *Server) SetWorkspace(state, message string) {
 	s.mu.Lock()
@@ -333,11 +448,19 @@ func (s *Server) SetWorkspace(state, message string) {
 	s.emit("workspace.state", s.workspace)
 }
 
+// SetPermissionMode sets the agent's permission mode (as if from the user's Claude Code settings) and announces it.
+func (s *Server) SetPermissionMode(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agent.PermissionMode = mode
+	s.emit("agent.state", s.agent)
+}
+
 // SetAgentError puts the agent into the error state (or back to idle with "").
 func (s *Server) SetAgentError(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.agent = AgentState{Name: s.agent.Name, State: "idle"}
+	s.agent = AgentState{Name: s.agent.Name, State: "idle", PermissionMode: s.agent.PermissionMode}
 	if msg != "" {
 		s.agent.State, s.agent.Error = "error", msg
 	}
@@ -349,9 +472,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.Serve
 // ---------------------------------------------------------------- plumbing
 
 type apiErr struct {
-	status int
-	code   string
-	msg    string
+	status  int
+	code    string
+	msg     string
+	details any
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -361,7 +485,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func fail(w http.ResponseWriter, e apiErr) {
-	writeJSON(w, e.status, map[string]string{"error": e.msg, "code": e.code})
+	body := map[string]any{"error": e.msg, "code": e.code}
+	if e.details != nil {
+		body["details"] = e.details
+	}
+	writeJSON(w, e.status, body)
 }
 
 // emit records an event; the caller holds s.mu, so data is marshalled consistently.
@@ -369,6 +497,14 @@ func (s *Server) emit(typ string, data any) {
 	s.seq++
 	b, _ := json.Marshal(map[string]any{"seq": s.seq, "type": typ, "data": data})
 	b = append(b, '\n')
+	if s.hold {
+		s.held = append(s.held, b)
+		return
+	}
+	s.send(b)
+}
+
+func (s *Server) send(b []byte) {
 	for c := range s.subs {
 		select {
 		case c <- b:
@@ -397,7 +533,7 @@ func (s *Server) routes() {
 			ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
 			s.mu.Unlock()
 			if !ok {
-				fail(w, apiErr{http.StatusUnauthorized, "unauthorized", "missing or invalid token"})
+				fail(w, apiErr{status: http.StatusUnauthorized, code: "unauthorized", msg: "missing or invalid token"})
 				return
 			}
 			v, e := h(w, r)
@@ -426,7 +562,7 @@ func (s *Server) routes() {
 
 func decode(r *http.Request, v any) *apiErr {
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil {
-		return &apiErr{http.StatusBadRequest, "bad_request", "invalid JSON: " + err.Error()}
+		return &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "invalid JSON: " + err.Error()}
 	}
 	return nil
 }
@@ -434,12 +570,12 @@ func decode(r *http.Request, v any) *apiErr {
 func (s *Server) pr(r *http.Request) (string, *PRInfo, *apiErr) {
 	n, err := strconv.Atoi(r.PathValue("n"))
 	if err != nil {
-		return "", nil, &apiErr{http.StatusBadRequest, "bad_request", "bad PR number"}
+		return "", nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "bad PR number"}
 	}
 	k := prKey(r.PathValue("o"), r.PathValue("r"), n)
 	p, ok := s.prs[k]
 	if !ok {
-		return "", nil, &apiErr{http.StatusNotFound, "not_found", "no such pull request"}
+		return "", nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: fmt.Sprintf("%s/%s#%d doesn't exist, or your GitHub login can't see it", r.PathValue("o"), r.PathValue("r"), n)}
 	}
 	return k, p, nil
 }
@@ -466,7 +602,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if !ok {
-		fail(w, apiErr{http.StatusUnauthorized, "bad_key", "unknown or used key"})
+		fail(w, apiErr{status: http.StatusUnauthorized, code: "bad_key", msg: "unknown or used key"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
@@ -480,6 +616,10 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 		return nil, e
 	}
 	s.views++
+	if s.failViews > 0 {
+		s.failViews--
+		return nil, &apiErr{status: http.StatusBadGateway, code: "github", msg: fmt.Sprintf("Couldn't load %s from GitHub: dial tcp: i/o timeout", k)}
+	}
 	v := PRView{PR: *p, Files: s.files, Agent: s.agent, Workspace: s.workspace, Seq: s.seq,
 		Threads: []*Thread{}, Proposals: []*Proposal{}, Drafts: []*Draft{}, Permissions: []*Permission{}}
 	for _, id := range s.threadOrder {
@@ -561,17 +701,21 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 	var req struct {
 		Anchor   *Anchor `json:"anchor"`
 		Question string  `json:"question"`
+		HeadSha  string  `json:"headSha"`
 	}
 	if e := decode(r, &req); e != nil {
 		return nil, e
 	}
 	if strings.TrimSpace(req.Question) == "" {
-		return nil, &apiErr{http.StatusBadRequest, "bad_request", "empty question"}
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "empty question"}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k, _, e := s.pr(r)
+	k, p, e := s.pr(r)
 	if e != nil {
+		return nil, e
+	}
+	if e := headMoved(p, req.HeadSha); e != nil {
 		return nil, e
 	}
 	th := &Thread{ID: s.id("t"), Kind: "pr", Anchor: req.Anchor, pr: k}
@@ -588,6 +732,14 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 	return json.RawMessage(b), nil
 }
 
+// headMoved refuses work done against an old head (the UI sends the head it shows).
+func headMoved(p *PRInfo, seen string) *apiErr {
+	if seen != "" && seen != p.HeadSha {
+		return &apiErr{status: http.StatusConflict, code: "head_moved", msg: "The PR has new commits since you loaded it. Reload to see them."}
+	}
+	return nil
+}
+
 func (s *Server) ask(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	var req struct {
 		Question string `json:"question"`
@@ -599,7 +751,7 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	defer s.mu.Unlock()
 	th, ok := s.threads[r.PathValue("id")]
 	if !ok {
-		return nil, &apiErr{http.StatusNotFound, "not_found", "no such thread"}
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such thread"}
 	}
 	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
 	th.Messages = append(th.Messages, q)
@@ -625,17 +777,21 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if e := decode(r, &req); e != nil {
 		return nil, e
 	}
-	if req.Decision != "allow" && req.Decision != "deny" {
-		return nil, &apiErr{http.StatusBadRequest, "bad_request", "decision must be allow or deny"}
+	if req.Decision != "allow" && req.Decision != "always" && req.Decision != "deny" {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "decision must be allow, always or deny"}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.perms[r.PathValue("id")]
 	if !ok {
-		return nil, &apiErr{http.StatusNotFound, "not_found", "no such permission"}
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such permission"}
+	}
+	if req.Decision == "always" && !p.CanRemember {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "decision", msg: "This action can't be allowed for the whole PR"}
 	}
 	if p.State == "pending" {
-		p.State = map[string]string{"allow": "allowed", "deny": "denied"}[req.Decision]
+		p.State = map[string]string{"allow": "allowed", "always": "allowed", "deny": "denied"}[req.Decision]
+		p.Remembered = req.Decision == "always"
 		s.emit("permission.upserted", p)
 		p.decided <- req.Decision
 	}
@@ -656,9 +812,9 @@ func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *a
 	defer s.mu.Unlock()
 	p, ok := s.props[r.PathValue("id")]
 	if !ok {
-		return nil, &apiErr{http.StatusNotFound, "not_found", "no such proposal"}
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such proposal"}
 	}
-	conflict := &apiErr{http.StatusConflict, "conflict", "the proposal is " + p.State}
+	conflict := &apiErr{status: http.StatusConflict, code: "conflict", msg: "the proposal is " + p.State}
 	switch r.PathValue("action") {
 	case "accept":
 		if p.State != "proposed" {
@@ -696,7 +852,7 @@ func (s *Server) proposalAction(w http.ResponseWriter, r *http.Request) (any, *a
 		}
 		p.State = "proposed"
 	default:
-		return nil, &apiErr{http.StatusNotFound, "not_found", "unknown action"}
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "unknown action"}
 	}
 	s.emit("proposal.upserted", p)
 	b, _ := json.Marshal(p)
@@ -710,17 +866,21 @@ func (s *Server) createDraft(w http.ResponseWriter, r *http.Request) (any, *apiE
 		Anchor   Anchor `json:"anchor"`
 		Body     string `json:"body"`
 		Severity string `json:"severity"`
+		HeadSha  string `json:"headSha"`
 	}
 	if e := decode(r, &req); e != nil {
 		return nil, e
 	}
 	if strings.TrimSpace(req.Body) == "" || !severities[req.Severity] || req.Anchor.Path == "" {
-		return nil, &apiErr{http.StatusBadRequest, "bad_request", "anchor, body and severity are required"}
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "anchor, body and severity are required"}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k, _, e := s.pr(r)
+	k, p, e := s.pr(r)
 	if e != nil {
+		return nil, e
+	}
+	if e := headMoved(p, req.HeadSha); e != nil {
 		return nil, e
 	}
 	d := s.newDraft(k, req.Anchor, req.Severity, req.Body, "you")
@@ -733,7 +893,7 @@ func (s *Server) draft(r *http.Request) (*Draft, *apiErr) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	d, ok := s.drafts[id]
 	if err != nil || !ok {
-		return nil, &apiErr{http.StatusNotFound, "not_found", "no such draft"}
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such draft"}
 	}
 	return d, nil
 }
@@ -747,14 +907,19 @@ func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiEr
 		return nil, e
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.mu.Unlock()
+		}
+	}()
 	d, e := s.draft(r)
 	if e != nil {
 		return nil, e
 	}
 	if req.Severity != nil {
 		if !severities[*req.Severity] {
-			return nil, &apiErr{http.StatusBadRequest, "bad_request", "bad severity"}
+			return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "bad severity"}
 		}
 		d.Severity = *req.Severity
 	}
@@ -764,6 +929,9 @@ func (s *Server) patchDraft(w http.ResponseWriter, r *http.Request) (any, *apiEr
 	}
 	s.emit("draft.upserted", d)
 	b, _ := json.Marshal(d)
+	unlocked = true
+	s.mu.Unlock()
+	time.Sleep(s.opt.PatchDelay) // a slow reply: it can arrive after later changes
 	return json.RawMessage(b), nil
 }
 
@@ -807,6 +975,10 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if e := decode(r, &req); e != nil {
 		return nil, e
 	}
+	if strings.Contains(req.Body, "simulate:submitting") {
+		return nil, &apiErr{status: http.StatusConflict, code: "submitting", msg: "This review is already being submitted"}
+	}
+	time.Sleep(s.opt.SubmitDelay)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k, p, e := s.pr(r)
@@ -816,27 +988,33 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	switch req.Event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
-		return nil, &apiErr{http.StatusBadRequest, "bad_request", "event must be COMMENT, APPROVE or REQUEST_CHANGES"}
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "event must be COMMENT, APPROVE or REQUEST_CHANGES"}
 	}
 	if p.IsOwn && req.Event != "COMMENT" {
-		return nil, &apiErr{http.StatusUnprocessableEntity, "own_pr", "GitHub doesn't allow approving or requesting changes on your own PR"}
+		return nil, &apiErr{status: http.StatusUnprocessableEntity, code: "own_pr", msg: "GitHub doesn't allow approving or requesting changes on your own PR"}
 	}
 	if strings.Contains(req.Body, "simulate:head_moved") {
-		return nil, &apiErr{http.StatusConflict, "head_moved", "the PR has new commits since these drafts were written"}
+		return nil, &apiErr{status: http.StatusConflict, code: "head_moved", msg: "the PR has new commits since these drafts were written"}
 	}
 	if strings.Contains(req.Body, "simulate:github") {
-		return nil, &apiErr{http.StatusBadGateway, "github", "GitHub returned 502 Bad Gateway"}
+		return nil, &apiErr{status: http.StatusBadGateway, code: "github", msg: "GitHub returned 502 Bad Gateway"}
+	}
+	if len(s.foreign) > 0 && !req.IncludeForeign {
+		return nil, &apiErr{status: http.StatusConflict, code: "foreign_pending",
+			msg:     fmt.Sprintf("Your pending review on GitHub already has %d comment(s) you wrote there. Submit again including them, or remove them on GitHub first.", len(s.foreign)),
+			details: map[string]any{"reviewUrl": p.URL + "/files", "count": len(s.foreign), "comments": s.foreign}}
 	}
 	var ds []*Draft
 	for _, raw := range req.DraftIDs {
 		id, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64)
 		d, ok := s.drafts[id]
 		if err != nil || !ok || d.pr != k {
-			return nil, &apiErr{http.StatusBadRequest, "bad_request", fmt.Sprintf("unknown draft %v", raw)}
+			return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: fmt.Sprintf("unknown draft %v", raw)}
 		}
 		ds = append(ds, d)
 	}
 	s.submits = append(s.submits, req)
+	s.foreign = nil
 	inline, notes := 0, 0
 	for _, d := range ds {
 		if s.inDiff(d.Anchor) && !d.Outdated {
@@ -914,6 +1092,9 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		for _, p := range s.perms {
 			if p.MessageID == m.ID && p.State == "pending" {
 				p.State = "denied"
+				if status == "stopped" {
+					p.State = "cancelled" // Stop while it was pending: not a denial
+				}
 				s.emit("permission.upserted", p)
 			}
 		}
@@ -961,7 +1142,7 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 
 	path := ""
 	if th.Anchor != nil {
-		path = th.Anchor.Path
+		path = Worktree + "/" + th.Anchor.Path
 	}
 	if !s.sleep(ctx, s.opt.Step) {
 		finish("stopped")
@@ -990,18 +1171,39 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 			finish("stopped")
 			return
 		}
+	case s.opt.NoPermission:
+		ans := linesAnswer
+		if s.opt.Answer != "" {
+			ans = s.opt.Answer
+		}
+		if !stream(ans) {
+			finish("stopped")
+			return
+		}
+		s.mu.Lock()
+		pp := &Proposal{ID: s.id("p"), ThreadID: th.ID, MessageID: m.ID, Severity: "major", Anchor: *th.Anchor, Body: "A finding about `these lines`.", Evidence: "e", State: "proposed", pr: th.pr}
+		s.props[pp.ID] = pp
+		s.propOrder = append(s.propOrder, pp.ID)
+		s.emit("proposal.upserted", pp)
+		s.mu.Unlock()
 	default:
-		for _, t := range [][2]string{{"Grep", "\\.Do\\(  →  2 callers"}, {"Read", path}} {
+		for _, t := range [][3]string{
+			{"Grep", "\\.Do\\( " + Worktree, "done"},
+			{"Read", path, "done"},
+			{"Read", Worktree + "/internal/fetch/doc.go", "error"}, // a harmless miss
+		} {
 			i := tool(t[0], t[1])
 			if !s.sleep(ctx, s.opt.Step) {
 				finish("stopped")
 				return
 			}
-			toolDone(i, "done")
+			toolDone(i, t[2])
 		}
 		i := tool("Bash", "go test ./internal/fetch/ -run Retry -v")
 		s.mu.Lock()
 		p := &Permission{ID: s.id("perm"), ThreadID: th.ID, MessageID: m.ID, Tool: "Bash", Summary: "go test ./internal/fetch/ -run Retry -v",
+			Detail:   "cd " + Worktree + " && GOFLAGS=-mod=mod go test ./internal/fetch/ -run Retry -v -count=1 -timeout 120s",
+			RunsCode: true, CanRemember: true,
 			Reason: "Running tests executes code from this PR. It isn't on the read-only list.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
 		s.perms[p.ID] = p
 		s.emit("permission.upserted", p)
@@ -1013,7 +1215,7 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 			finish("stopped")
 			return
 		}
-		if decision == "allow" {
+		if decision != "deny" {
 			if !s.sleep(ctx, s.opt.Step) {
 				finish("stopped")
 				return
@@ -1037,7 +1239,7 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 				return
 			}
 			s.mu.Lock()
-			pp.ID, pp.ThreadID, pp.State, pp.pr = s.id("p"), th.ID, "proposed", th.pr
+			pp.ID, pp.ThreadID, pp.MessageID, pp.State, pp.pr = s.id("p"), th.ID, m.ID, "proposed", th.pr
 			s.props[pp.ID] = pp
 			s.propOrder = append(s.propOrder, pp.ID)
 			s.emit("proposal.upserted", pp)

@@ -1,14 +1,28 @@
 // UI-only state (selection, open panels, toasts) and the actions shared by components.
-import { computed, signal } from "@preact/signals";
+import { batch, computed, effect, signal } from "@preact/signals";
 import { api, ApiError } from "./api";
-import { anchorLabel, files, key, locate, prRef, upsertDraft, upsertThread, type FileModel } from "./store";
-import type { Anchor, ID, Severity } from "./types";
+import { isViewed, prefs } from "./prefs";
+import { anchorLabel, createDraft, files, initialThreads, key, locateRange, pr, prRef, reloadView, staleHead, upsertThread, type FileModel } from "./store";
+import type { Anchor, Severity } from "./types";
 
+/** First questions, offered in the Ask box. */
 export const QUICK = [
   { label: "Is this necessary?", prompt: "Is this code necessary? Is it used, and could it be removed or simplified?" },
   { label: "Overengineered?", prompt: "Is this overengineered for what the PR needs? What would the simplest correct version look like?" },
   { label: "Error cases covered?", prompt: "Are all the error cases handled correctly here?" },
 ];
+
+/** Next steps offered after an answer, to turn a remark into a finding or dig further. */
+export const FOLLOW_UPS = {
+  lines: [
+    { label: "Propose a comment for that", prompt: "Propose a review comment for the most important problem in your answer, anchored to the exact lines." },
+    { label: "Show me the callers", prompt: "Show me where this code is called from and how the callers use it, with file:line references." },
+  ],
+  pr: [
+    { label: "Propose comments for that", prompt: "Propose review comments for the problems in your answer, each anchored to the exact lines." },
+    { label: "Where should I start reading?", prompt: "Which files and lines should I read first, and why? Give file:line references." },
+  ],
+};
 
 export const SEVERITIES: Severity[] = ["blocker", "major", "minor", "nit"];
 
@@ -18,23 +32,32 @@ export interface Toast {
   id: number;
   text: string;
   kind: "info" | "error";
+  link?: { href: string; label: string };
 }
 export const toasts = signal<Toast[]>([]);
 let toastSeq = 0;
-export function toast(text: string, kind: Toast["kind"] = "info", ms = 5000) {
+/** Info toasts fade after a few seconds; errors stay until dismissed. */
+export function toast(text: string, kind: Toast["kind"] = "info", link?: Toast["link"]) {
   const id = ++toastSeq;
-  toasts.value = [...toasts.value.slice(-3), { id, text, kind }];
-  setTimeout(() => dismissToast(id), ms);
+  toasts.value = [...toasts.value.slice(-3), { id, text, kind, link }];
+  if (kind === "info") setTimeout(() => dismissToast(id), link ? 12000 : 5000);
 }
 export function dismissToast(id: number) {
   toasts.value = toasts.value.filter((t) => t.id !== id);
 }
 export function errorText(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;
   return String(err);
 }
-export const toastError = (prefix: string) => (err: unknown) => toast(`${prefix}: ${errorText(err)}`, "error", 8000);
+export const toastError = (prefix: string) => (err: unknown) => toast(`${prefix}: ${errorText(err)}`, "error");
+
+/** A 409 head_moved: the PR has new commits. Shows the reload banner; true if handled. */
+export function headMoved(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.code !== "head_moved") return false;
+  if (!staleHead.value) staleHead.value = {};
+  toast("Not sent: the PR has new commits. Reload to review the latest; your text is kept.", "error");
+  return true;
+}
 
 // ---------------------------------------------------------------- panels
 
@@ -42,16 +65,26 @@ export const drawerOpen = signal(false);
 export const submitOpen = signal(false);
 export const helpOpen = signal(false);
 export const currentFile = signal(0);
-export const collapsed = signal<Set<string>>(new Set());
 export const focusDraft = signal<string | null>(null);
+/** Files you expanded or collapsed by hand this session (path → open). */
+export const fileOpen = signal<Map<string, boolean>>(new Map());
 
-export function toggleCollapsed(threadId: ID, value?: boolean) {
-  const s = new Set(collapsed.value);
-  const k = key(threadId);
-  const on = value ?? !s.has(k);
-  if (on) s.add(k);
-  else s.delete(k);
-  collapsed.value = s;
+/** Viewed files start collapsed; your own toggles win. */
+export function fileCollapsed(fm: FileModel): boolean {
+  const o = fileOpen.value.get(fm.f.path);
+  return o === undefined ? isViewed(fm.f.path, fm.vkey) : !o;
+}
+
+export function setFileOpen(path: string, open: boolean) {
+  const m = new Map(fileOpen.value);
+  m.set(path, open);
+  fileOpen.value = m;
+}
+
+/** Threads you toggled keep that state; others that were finished when the page loaded start collapsed. */
+export function threadCollapsed(id: string, settled: boolean): boolean {
+  const p = prefs.value.threads[id];
+  return p ?? (settled && initialThreads.has(id));
 }
 
 // ---------------------------------------------------------------- selection
@@ -75,6 +108,10 @@ export interface Composer {
   label: string;
 }
 export const composer = signal<Composer | null>(null);
+/** Unsent text of every composer, by composer key, so closing one never loses what you typed. */
+export const composerTexts = new Map<string, string>();
+
+export const composerKey = (mode: string, a: Anchor) => `${mode}|${a.path}|${a.startSide || ""}${a.startLine || ""}|${a.side || ""}${a.line || ""}`;
 
 export const range = (s: Sel) => ({ lo: Math.min(s.a, s.b), hi: Math.max(s.a, s.b) });
 
@@ -84,9 +121,10 @@ export function clampToHunk(fm: FileModel, a: number, i: number): number {
   return Math.max(fm.hunkStart[h], Math.min(fm.hunkEnd[h], i));
 }
 
-export function anchorFor(fm: FileModel, lo: number, hi: number): Anchor {
+export function anchorFor(fm: FileModel, lo: number, hi: number): Anchor | null {
   const s = fm.rows[lo];
   const e = fm.rows[hi];
+  if (!s || !e) return null;
   const a: Anchor = { path: fm.f.path, side: e.side, line: e.num };
   if (lo !== hi) {
     a.startSide = s.side;
@@ -102,12 +140,23 @@ export const selInfo = computed(() => {
   if (!fm) return null;
   const { lo, hi } = range(s);
   const anchor = anchorFor(fm, lo, hi);
+  if (!anchor) return null;
   return { fi: s.fi, lo, hi, anchor, label: anchorLabel(anchor), n: hi - lo + 1 };
 });
 
-export function clearSelection() {
-  sel.value = null;
+/** Closes the composer. Its text is kept for those lines unless `discard` is set. */
+export function closeComposer(discard = false) {
+  const c = composer.value;
+  if (!c) return;
+  const k = composerKey(c.mode, c.anchor);
+  if (discard) composerTexts.delete(k);
+  else if (composerTexts.get(k)?.trim()) toast(`Your unsent ${c.mode === "ask" ? "question" : "comment"} on ${c.label} is kept. Select those lines again to continue.`);
   composer.value = null;
+}
+
+export function clearSelection() {
+  closeComposer();
+  sel.value = null;
 }
 
 export function openComposer(mode: Composer["mode"]) {
@@ -117,56 +166,164 @@ export function openComposer(mode: Composer["mode"]) {
   return true;
 }
 
+// A new diff (new commits, or the PR changed under a reconnect) invalidates row indexes.
+let shownFiles = files.peek();
+effect(() => {
+  const f = files.value;
+  if (f === shownFiles) return;
+  shownFiles = f;
+  batch(() => {
+    sel.value = null;
+    cursor.value = null;
+    composer.value = null;
+  });
+});
+
+/** Back to a fresh page, for another PR. */
+export function resetUI() {
+  composerTexts.clear();
+  batch(() => {
+    sel.value = null;
+    cursor.value = null;
+    composer.value = null;
+    dragging.value = false;
+    drawerOpen.value = false;
+    submitOpen.value = false;
+    helpOpen.value = false;
+    currentFile.value = 0;
+    focusDraft.value = null;
+    fileOpen.value = new Map();
+    toasts.value = [];
+  });
+}
+
+/** Loads the PR's latest head. Drafts stay (the server marks them outdated). */
+export async function reloadLatest() {
+  await reloadView();
+  batch(() => {
+    sel.value = null;
+    cursor.value = null;
+    composer.value = null;
+  });
+}
+
 // ---------------------------------------------------------------- actions
 
 export async function askNew(anchor: Anchor | null, question: string): Promise<boolean> {
   const ref = prRef.value;
-  if (!ref || !question.trim()) return false;
+  const info = pr.value;
+  if (!ref || !info || !question.trim()) return false;
   try {
-    const t = await api.createThread(ref, anchor, question.trim());
-    upsertThread(t, false);
-    toggleCollapsed(t.id, false);
+    upsertThread(await api.createThread(ref, anchor, question.trim(), info.headSha), false);
     return true;
   } catch (err) {
-    toastError("Couldn't ask")(err);
+    if (!headMoved(err)) toastError("Couldn't ask")(err);
     return false;
   }
-}
-
-export async function askSelection(question: string) {
-  const info = selInfo.value;
-  if (!info) return;
-  const ok = await askNew(info.anchor, question);
-  if (ok) clearSelection();
 }
 
 export async function addComment(anchor: Anchor, body: string, severity: Severity): Promise<boolean> {
-  const ref = prRef.value;
-  if (!ref || !body.trim()) return false;
+  if (!body.trim()) return false;
   try {
-    upsertDraft(await api.createDraft(ref, anchor, body.trim(), severity));
+    await createDraft(anchor, body.trim(), severity);
     toast("Added to drafts");
     return true;
   } catch (err) {
-    toastError("Couldn't add the comment")(err);
+    if (!headMoved(err)) toastError("Couldn't add the comment")(err);
     return false;
   }
 }
 
-/** Scrolls the diff to an anchor's end line and flashes it. */
-export function jumpTo(a: Anchor | null | undefined) {
-  const loc = locate(a);
+/** Opens the comment composer on an anchor's lines, pre-filled with text. */
+export function commentOn(anchor: Anchor, text: string) {
+  const loc = locateRange(anchor);
+  const fm = loc && files.value[loc.fi];
+  if (!loc || !fm || loc.lo < 0) {
+    toast("Those lines aren't in this diff.");
+    return;
+  }
+  closeComposer();
+  sel.value = { fi: loc.fi, a: loc.lo, b: loc.hi };
+  cursor.value = { fi: loc.fi, i: loc.hi };
+  const a = anchorFor(fm, loc.lo, loc.hi);
+  if (!a) return;
+  const k = composerKey("comment", a);
+  const had = composerTexts.get(k)?.trim();
+  composerTexts.set(k, had ? `${had}\n\n${text}` : text);
+  if (fileCollapsed(fm)) setFileOpen(fm.f.path, true);
+  openComposer("comment");
+}
+
+// ---------------------------------------------------------------- scrolling
+
+/** When the view last jumped on purpose; the scroll-following file tracker waits for it to settle. */
+export const nav = { at: 0 };
+const nextRender = () => new Promise((r) => setTimeout(r, 0));
+const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Smooth for short hops; instant for long jumps (and with reduced motion). */
+export function scrollBehavior(el: Element): ScrollBehavior {
+  if (reduced()) return "auto";
+  const pane = document.getElementById("diff");
+  const r = el.getBoundingClientRect();
+  const h = pane ? pane.clientHeight : innerHeight;
+  return Math.abs(r.top - (pane?.getBoundingClientRect().top || 0)) > 2 * h ? "auto" : "smooth";
+}
+
+export function flash(els: Element[]) {
+  for (const el of els) el.classList.remove("flash");
+  if (els[0]) void (els[0] as HTMLElement).offsetWidth;
+  for (const el of els) el.classList.add("flash");
+}
+
+export function scrollToFile(fi: number) {
+  const n = files.value.length;
+  if (!n) return;
+  fi = Math.max(0, Math.min(n - 1, fi));
+  currentFile.value = fi;
+  nav.at = performance.now();
+  const el = document.getElementById(`file-${fi}`);
+  el?.scrollIntoView({ block: "start", behavior: scrollBehavior(el) });
+}
+
+/** Scrolls the diff to an anchor's lines and flashes them. */
+export async function jumpTo(a: Anchor | null | undefined) {
+  const loc = locateRange(a);
   if (!loc) {
     toast("That line isn't in this diff.");
     return;
   }
+  const fm = files.value[loc.fi];
+  if (fm && fileCollapsed(fm)) {
+    setFileOpen(fm.f.path, true);
+    await nextRender();
+  }
   currentFile.value = loc.fi;
-  const el = loc.i < 0 ? document.getElementById(`file-${loc.fi}`) : document.querySelector(`#diff tr[data-f="${loc.fi}"][data-i="${loc.i}"]`);
+  nav.at = performance.now();
+  const row = (i: number) => document.querySelector(`#diff tr[data-f="${loc.fi}"][data-i="${i}"]`);
+  const el = loc.hi < 0 ? document.getElementById(`file-${loc.fi}`) : row(loc.hi);
   if (!el) return;
-  el.scrollIntoView({ block: "center", behavior: smooth() });
-  el.classList.remove("flash");
-  void (el as HTMLElement).offsetWidth;
-  el.classList.add("flash");
+  el.scrollIntoView({ block: loc.hi < 0 ? "start" : "center", behavior: scrollBehavior(el) });
+  if (loc.hi < 0) return;
+  const els: Element[] = [];
+  for (let i = Math.max(loc.lo, loc.hi - 200); i <= loc.hi; i++) {
+    const r = row(i);
+    if (r) els.push(r);
+  }
+  flash(els);
 }
 
-export const smooth = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+/** Scrolls to a pending finding (the next one after the last visited). */
+let findingTurn = 0;
+export async function nextFinding(ids: string[], expand: (threadId: string) => void, threadOf: (id: string) => string) {
+  if (!ids.length) return;
+  const id = ids[findingTurn++ % ids.length];
+  expand(threadOf(id));
+  await nextRender();
+  const el = document.querySelector(`[data-proposal="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center", behavior: scrollBehavior(el) });
+  flash([el]);
+}
+
+export { key };

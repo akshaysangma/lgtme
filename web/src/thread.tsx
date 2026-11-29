@@ -2,19 +2,19 @@
 // requests, proposals (AI findings) and the reply box.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api";
-import { Icon, SevChip, Spinner } from "./bits";
+import { Icon, SevChip, Spinner, Sr } from "./bits";
+import { Composer } from "./composer";
 import { Markdown, plain } from "./markdown";
-import { anchorLabel, drafts, key, messagesOf, permissions, proposalMessage, proposals, prThreads, threads, upsertDraft, upsertMessage, upsertPermission, upsertProposal } from "./store";
-import type { ID, Message, Permission, Proposal, ToolStep } from "./types";
-import { askNew, collapsed, jumpTo, QUICK, toastError, toggleCollapsed } from "./ui";
+import { setThreadCollapsed } from "./prefs";
+import { acceptedDraft, anchorLabel, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
+import type { Anchor, ID, Message, Permission, Proposal, ToolStep } from "./types";
+import { commentOn, FOLLOW_UPS, jumpTo, threadCollapsed, toastError } from "./ui";
 
 const isBusy = (msgs: Message[]) => msgs.some((m) => m.status === "queued" || m.status === "streaming");
-const modKey = () => (navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl");
 
 export function ThreadView({ id }: { id: string }) {
   const t = threads.value.get(id);
   const msgs = messagesOf(id).value;
-  const isCollapsed = collapsed.value.has(id);
   const allPerms = permissions.value;
   const allProps = proposals.value;
   if (!t) return null;
@@ -22,63 +22,71 @@ export function ThreadView({ id }: { id: string }) {
   const agentMsgs = msgs.filter((m) => m.role === "agent");
   const lastAgent = agentMsgs.length ? key(agentMsgs[agentMsgs.length - 1].id) : undefined;
   const agentKeys = new Set(agentMsgs.map((m) => key(m.id)));
-  const propsByMsg = new Map<string, Proposal[]>();
-  for (const p of allProps.values()) {
-    if (key(p.threadId) !== id) continue;
-    let mk = proposalMessage(p);
-    if (!mk || !agentKeys.has(mk)) mk = lastAgent;
-    if (!mk) continue;
-    const list = propsByMsg.get(mk) || [];
-    list.push(p);
-    propsByMsg.set(mk, list);
-  }
-  const permsByMsg = new Map<string, Permission[]>();
-  for (const p of allPerms.values()) {
-    if (key(p.threadId) !== id) continue;
-    let mk = key(p.messageId);
-    if (!agentKeys.has(mk) && lastAgent) mk = lastAgent;
-    const list = permsByMsg.get(mk) || [];
-    list.push(p);
-    permsByMsg.set(mk, list);
-  }
+  // Findings and permission requests show under the answer they belong to.
+  const byMsg = <T extends { messageId?: ID }>(list: T[]) => {
+    const out = new Map<string, T[]>();
+    for (const x of list) {
+      const mk = x.messageId !== undefined && agentKeys.has(key(x.messageId)) ? key(x.messageId) : lastAgent;
+      if (mk) out.set(mk, [...(out.get(mk) || []), x]);
+    }
+    return out;
+  };
+  const mine = <T extends { threadId: ID }>(m: Map<string, T>) => [...m.values()].filter((x) => key(x.threadId) === id);
+  const props = mine(allProps);
+  const perms = mine(allPerms);
+  const propsByMsg = byMsg(props);
+  const permsByMsg = byMsg(perms);
   const busy = isBusy(msgs);
-  const waiting = [...allPerms.values()].some((p) => key(p.threadId) === id && p.state === "pending");
+  const waiting = perms.some((p) => p.state === "pending");
+  const pend = props.filter((p) => p.state === "proposed").length;
   const isPR = t.kind === "pr" || !t.anchor;
-  const label = isPR ? "Whole PR" : anchorLabel(t.anchor);
+  const collapsed = threadCollapsed(id, !busy && !waiting && pend === 0);
+  const toggle = (v: boolean) => setThreadCollapsed(id, v);
+  const where = isPR ? (
+    <span class="loc">About this PR</span>
+  ) : (
+    <button class="loc link" data-act="where" onClick={(e) => (e.stopPropagation(), jumpTo(t.anchor))} title="Show these lines">
+      {anchorLabel(t.anchor)}
+    </button>
+  );
 
-  if (isCollapsed) {
+  if (collapsed) {
     const q = msgs.filter((m) => m.role === "user").pop();
     const a = agentMsgs[agentMsgs.length - 1];
-    const props = [...allProps.values()].filter((p) => key(p.threadId) === id);
-    const pend = props.filter((p) => p.state === "proposed").length;
     return (
-      <button class={`mini ai ${isPR ? "wide" : ""}`} id={`thread-${id}`} data-thread={id} onClick={() => toggleCollapsed(id, false)} aria-expanded="false">
+      <div class={`mini ai ${isPR ? "wide" : ""}`} id={`thread-${id}`} data-thread={id}>
         <Icon name="ai" />
-        <b>{isPR ? "PR conversation" : "AI thread"}</b>
-        <span class="t">
-          {q ? `You: ${q.text}` : "No questions yet"}
-          {a && a.text ? ` · ${plain(a.text).slice(0, 140)}` : ""}
-        </span>
-        {busy && <Spinner />}
-        {pend > 0 && <span class="prop-tag">{pend} finding{pend === 1 ? "" : "s"}</span>}
-        <span class="chev">▸</span>
-      </button>
+        {where}
+        <button class="mini-open" onClick={() => toggle(false)} aria-expanded="false" aria-label={`Expand the thread${q ? `: ${q.text}` : ""}`}>
+          <span class="t">
+            {q ? q.text : "No questions yet"}
+            {a && a.text ? <span class="muted"> · {plain(a.text).slice(0, 140)}</span> : null}
+          </span>
+          {busy && <Spinner />}
+          {pend > 0 && (
+            <span class="prop-tag">
+              {pend} finding{pend === 1 ? "" : "s"}
+            </span>
+          )}
+          <Icon name="chev" />
+        </button>
+      </div>
     );
   }
 
+  const lastDone = [...agentMsgs].reverse().find((m) => m.status === "done");
   return (
     <div class={`ai-thread ${isPR ? "pr-level" : ""} ${waiting ? "waiting" : ""}`} id={`thread-${id}`} data-thread={id}>
       <div class="at-h">
         <Icon name="ai" />
-        <b>{isPR ? "PR conversation" : "AI thread"}</b>
-        <span class="loc">{label}</span>
+        {where}
         {busy && (
           <span class="badge busy">
             <Spinner /> {waiting ? "waiting for you" : "answering"}
           </span>
         )}
         <span class="spacer" />
-        <button class="btn ghost sm" onClick={() => toggleCollapsed(id, true)} aria-label="Collapse thread">
+        <button class="btn ghost sm" onClick={() => toggle(true)} aria-label="Collapse thread">
           Collapse
         </button>
       </div>
@@ -88,11 +96,18 @@ export function ThreadView({ id }: { id: string }) {
           m.role === "user" ? (
             <UserMsg key={key(m.id)} m={m} />
           ) : (
-            <AgentMsg key={key(m.id)} m={m} perms={permsByMsg.get(key(m.id)) || []} props={propsByMsg.get(key(m.id)) || []} />
+            <AgentMsg
+              key={key(m.id)}
+              m={m}
+              perms={permsByMsg.get(key(m.id)) || []}
+              props={propsByMsg.get(key(m.id)) || []}
+              last={m === lastDone}
+              anchor={isPR ? null : t.anchor}
+            />
           ),
         )}
       </div>
-      <ThreadComposer threadId={t.id} busy={busy} lines={!isPR} />
+      <ThreadComposer threadId={t.id} busy={busy} chips={!busy && lastDone && lastDone === agentMsgs[agentMsgs.length - 1] ? FOLLOW_UPS[isPR ? "pr" : "lines"] : undefined} />
     </div>
   );
 }
@@ -107,44 +122,88 @@ function UserMsg({ m }: { m: Message }) {
   );
 }
 
-function AgentMsg({ m, perms, props }: { m: Message; perms: Permission[]; props: Proposal[] }) {
+function AgentMsg({ m, perms, props, last, anchor }: { m: Message; perms: Permission[]; props: Proposal[]; last: boolean; anchor: Anchor | null }) {
   const streaming = m.status === "streaming";
   const done = m.status === "done";
   return (
     <div class={`msg-a st-${m.status}`} data-msg={key(m.id)}>
-      <span class="who ai-who" aria-label="AI">
-        <Icon name="ai" />
-      </span>
-      <div class="ab">
-        {m.status === "queued" && (
-          <div class="muted">
-            <Spinner /> Queued: the agent will answer when it's free.
-          </div>
-        )}
-        <ToolSteps tools={m.tools || []} live={streaming || m.status === "queued"} />
-        {perms.map((p) => (
-          <PermissionCard key={key(p.id)} p={p} />
-        ))}
-        {m.text ? <Markdown text={m.text} class={streaming ? "caret" : undefined} /> : streaming && !perms.some((p) => p.state === "pending") ? <div class="md caret thinking">Thinking</div> : null}
-        {m.status === "error" && (
-          <div class="msg-err" role="alert">
-            <Icon name="warn" /> {m.error || "The agent stopped with an error."}
-          </div>
-        )}
-        {m.status === "stopped" && <div class="muted">Stopped.</div>}
-        {props.map((p) => (
-          <ProposalCard key={key(p.id)} p={p} />
-        ))}
-        {done && (
-          <div class="at-foot">
-            {props.length === 0 && <span class="no-findings">No findings doesn't mean the code is correct.</span>}
-            <span class="spacer" />
-            {m.costUsd !== undefined && m.costUsd > 0 && <span class="cost">${m.costUsd.toFixed(2)}</span>}
-          </div>
-        )}
-      </div>
+      {m.status === "queued" && (
+        <div class="muted">
+          <Spinner /> Queued: the agent will answer when it's free.
+        </div>
+      )}
+      <ToolSteps tools={m.tools || []} live={streaming || m.status === "queued"} />
+      {perms.map((p) => (
+        <PermissionCard key={key(p.id)} p={p} />
+      ))}
+      {m.text ? <Markdown text={m.text} class={streaming ? "caret" : undefined} /> : streaming && !perms.some((p) => p.state === "pending") ? <div class="md caret thinking">Thinking</div> : null}
+      {m.status === "error" && (
+        <div class="msg-err" role="alert">
+          <Icon name="warn" /> {m.error || "The agent stopped with an error."}
+        </div>
+      )}
+      {m.status === "stopped" && <div class="muted">Stopped.</div>}
+      {props.map((p) => (
+        <ProposalCard key={key(p.id)} p={p} />
+      ))}
+      {done && (
+        <div class="at-foot">
+          {last && props.length === 0 && <span class="no-findings">No findings doesn't mean the code is correct.</span>}
+          {last && anchor && m.text && (
+            <button class="link" data-act="draft-from-answer" onClick={() => commentOn(anchor, m.text.trim())} title="Open a comment on these lines, pre-filled with this answer">
+              Draft a comment from this answer
+            </button>
+          )}
+          <span class="spacer" />
+          {m.costUsd !== undefined && m.costUsd > 0 && <span class="cost">${m.costUsd.toFixed(2)}</span>}
+        </div>
+      )}
     </div>
   );
+}
+
+/** Absolute paths inside the PR's worktree or the agent's folder, made relative. */
+function relative(s: string): string {
+  const w = workspace.value;
+  for (const root of [w.worktree, w.home]) {
+    if (!root) continue;
+    s = s.split(root + "/").join("").split(root).join(".");
+  }
+  return s.replace(/\/\S*?\/\.lgtme\/wt\/[^/\s]+\/[^/\s]+\/\d+\//g, "");
+}
+
+/** "Read retry.go", "Ran go test ./…": what a tool step did, in words. */
+export function describeTool(t: ToolStep): { verb: string; what: string } {
+  const s = relative(t.summary || "");
+  const file = (p: string) => (fileIndex.value.has(p) ? shortPath(p) : p);
+  switch (t.name) {
+    case "Read":
+      return { verb: "Read", what: file(s) };
+    case "pr_file":
+      return { verb: "Read", what: file(s.replace(/^PR file /, "")) };
+    case "pr_diff":
+      return { verb: "Read", what: s.replace(/^PR diff of /, "the diff of ").replace(/^PR diff$/, "the PR diff") };
+    case "Grep":
+      return { verb: "Searched for", what: s };
+    case "Glob":
+      return { verb: "Looked for", what: s };
+    case "LS":
+      return { verb: "Listed", what: s };
+    case "Bash":
+      return { verb: "Ran", what: s };
+    case "WebFetch":
+      return { verb: "Fetched", what: s };
+    case "WebSearch":
+      return { verb: "Searched the web for", what: s };
+    case "Edit":
+    case "MultiEdit":
+      return { verb: "Edited", what: s };
+    case "Write":
+      return { verb: "Wrote", what: s };
+    case "propose_comment":
+      return { verb: "Proposed a comment", what: s.replace(/^Proposed a comment on /, "on ") };
+  }
+  return { verb: t.name, what: s };
 }
 
 function ToolSteps({ tools, live }: { tools: ToolStep[]; live: boolean }) {
@@ -160,13 +219,16 @@ function ToolSteps({ tools, live }: { tools: ToolStep[]; live: boolean }) {
         </button>
       ) : (
         <>
-          {tools.map((t) => (
-            <div class={`tool ${t.status}`} key={key(t.id)}>
-              <span class="ti">{t.status === "running" ? <Spinner /> : t.status === "done" ? <Icon name="check" label="done" /> : <Icon name="x" label="failed" />}</span>
-              <b>{t.name}</b>
-              <span class="ts">{t.summary}</span>
-            </div>
-          ))}
+          {tools.map((t) => {
+            const d = describeTool(t);
+            return (
+              <div class={`tool ${t.status}`} key={key(t.id)} title={t.status === "error" ? "This step didn't work; the agent carried on without it." : undefined}>
+                <span class="ti">{t.status === "running" ? <Spinner /> : t.status === "done" ? <Icon name="check" label="done" /> : <Icon name="x" label="didn't work" />}</span>
+                <b>{d.verb}</b>
+                <span class="ts">{d.what}</span>
+              </div>
+            );
+          })}
           {!live && !running && (
             <button class="more" onClick={() => setOpen(false)} aria-expanded="true">
               Hide steps
@@ -178,9 +240,31 @@ function ToolSteps({ tools, live }: { tools: ToolStep[]; live: boolean }) {
   );
 }
 
+function wants(tool: string): string {
+  switch (tool) {
+    case "Bash":
+      return "run a command";
+    case "Read":
+    case "Grep":
+    case "Glob":
+    case "LS":
+      return "read outside the PR";
+    case "Edit":
+    case "MultiEdit":
+    case "Write":
+    case "NotebookEdit":
+      return "change a file";
+    case "WebFetch":
+      return "fetch a web page";
+    case "WebSearch":
+      return "search the web";
+  }
+  return `use ${tool}`;
+}
+
 function PermissionCard({ p }: { p: Permission }) {
   const [busy, setBusy] = useState(false);
-  const decide = async (d: "allow" | "deny") => {
+  const decide = async (d: "allow" | "always" | "deny") => {
     setBusy(true);
     try {
       upsertPermission(await api.decide(p.id, d));
@@ -190,24 +274,49 @@ function PermissionCard({ p }: { p: Permission }) {
       setBusy(false);
     }
   };
+  const detail = p.detail && p.detail.trim() !== p.summary.trim() ? p.detail : "";
   if (p.state !== "pending") {
+    const outcome = { allowed: p.remembered ? "allowed for this PR" : "allowed once", denied: "denied", cancelled: "cancelled" }[p.state];
     return (
       <div class={`perm done ${p.state}`} data-perm={key(p.id)}>
-        <Icon name={p.state === "allowed" ? "check" : "x"} /> <b>{p.tool}</b> <span class="mono ts">{p.summary}</span> · {p.state === "allowed" ? "allowed once" : "denied"}
+        <Icon name={p.state === "allowed" ? "check" : "x"} /> <b>{p.tool}</b>{" "}
+        <span class="mono ts" title={p.detail || p.summary}>
+          {p.summary}
+        </span>{" "}
+        · {outcome}
       </div>
     );
   }
   return (
     <div class="perm" data-perm={key(p.id)} role="group" aria-label="Permission request">
       <div class="ph">
-        <Icon name="warn" /> The agent wants to use <b>{p.tool}</b>
+        <Icon name="warn" />
+        <span>
+          The agent wants to {wants(p.tool)} <span class="mono tool-name">({p.tool})</span>
+        </span>
+        {p.runsCode && (
+          <span class="runs-code" data-flag="runs-code">
+            Runs code from this PR
+          </span>
+        )}
       </div>
-      {p.summary && <pre>{p.summary}</pre>}
+      {p.summary && <pre class="perm-sum">{p.summary}</pre>}
+      {detail && (
+        <details class="perm-detail">
+          <summary>Show everything it will {p.tool === "Bash" ? "run" : "do"}</summary>
+          <pre>{detail}</pre>
+        </details>
+      )}
       {p.reason && <div class="pd">{p.reason}</div>}
       <div class="pa">
         <button class="btn sm primary" data-act="allow" disabled={busy} onClick={() => decide("allow")}>
           Allow once
         </button>
+        {p.canRemember && (
+          <button class="btn sm" data-act="always" disabled={busy} onClick={() => decide("always")} title="Allow this exact action again without asking, for the rest of this PR">
+            Allow for this PR
+          </button>
+        )}
         <button class="btn sm danger" data-act="deny" disabled={busy} onClick={() => decide("deny")}>
           Deny
         </button>
@@ -238,22 +347,18 @@ function ProposalCard({ p }: { p: Proposal }) {
   const accept = (body?: string) =>
     run(async () => {
       const d = await api.accept(p.id, body);
-      upsertDraft(d);
+      acceptedDraft(d);
       // The proposal.upserted event may already have arrived; only fill the gap.
       const cur = proposals.value.get(id);
-      if (cur && cur.state === "proposed") upsertProposal({ ...cur, state: "accepted", draftId: d.id }, false);
+      if (cur && cur.state === "proposed") upsertProposal({ ...cur, state: "accepted", draftId: d.id });
       setEditing(false);
     }, "Couldn't add it to drafts");
-  const dismiss = () => run(async () => upsertProposal(await api.dismiss(p.id), false), "Couldn't dismiss it");
+  const dismiss = () => run(async () => upsertProposal(await api.dismiss(p.id)), "Couldn't dismiss it");
   const undo = () =>
     run(async () => {
       const draftId = p.draftId;
-      upsertProposal(await api.undo(p.id), false);
-      if (p.state === "accepted" && draftId !== undefined && drafts.value.has(key(draftId))) {
-        const m = new Map(drafts.value);
-        m.delete(key(draftId));
-        drafts.value = m;
-      }
+      upsertProposal(await api.undo(p.id));
+      if (p.state === "accepted" && draftId !== undefined) forgetDraft(draftId);
     }, "Couldn't undo");
 
   let right = null;
@@ -288,7 +393,7 @@ function ProposalCard({ p }: { p: Proposal }) {
     <div class={`finding st-${p.state}`} data-proposal={id}>
       <div class="fh">
         <SevChip s={p.severity} />
-        <span class="ftag">AI finding</span>
+        <span class="ftag">Finding</span>
         <button class="loc link" onClick={() => jumpTo(p.anchor)} title="Show in the diff">
           {anchorLabel(p.anchor)}
         </button>
@@ -297,12 +402,7 @@ function ProposalCard({ p }: { p: Proposal }) {
       </div>
       {editing ? (
         <>
-          <textarea
-            value={text}
-            aria-label="Edit the finding before adding it"
-            onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-            ref={editRef}
-          />
+          <textarea value={text} aria-label="Edit the finding before adding it" onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} ref={editRef} />
           <div class="acts">
             <button class="btn sm primary" data-act="save" disabled={busy || !text.trim()} onClick={() => accept(text)}>
               Add to drafts
@@ -346,22 +446,7 @@ function ProposalCard({ p }: { p: Proposal }) {
   );
 }
 
-function ThreadComposer({ threadId, busy, lines }: { threadId: ID; busy: boolean; lines: boolean }) {
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const send = async (q?: string) => {
-    const v = (q ?? text).trim();
-    if (!v || sending) return;
-    setSending(true);
-    try {
-      upsertMessage(await api.ask(threadId, v), false);
-      if (q === undefined) setText("");
-    } catch (err) {
-      toastError("Couldn't send")(err);
-    } finally {
-      setSending(false);
-    }
-  };
+function ThreadComposer({ threadId, busy, chips }: { threadId: ID; busy: boolean; chips?: { label: string; prompt: string }[] }) {
   const stop = async () => {
     try {
       await api.stop(threadId);
@@ -369,87 +454,34 @@ function ThreadComposer({ threadId, busy, lines }: { threadId: ID; busy: boolean
       toastError("Couldn't stop the agent")(err);
     }
   };
-  return (
-    <div class="at-composer">
-      <div class="row">
-        <textarea
-          rows={1}
-          value={text}
-          aria-label="Reply to the AI"
-          placeholder={busy ? "Reply (queued until the agent is free)…" : "Reply…"}
-          onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        {busy && (
-          <button class="btn sm" data-act="stop" onClick={stop} title="Stop the agent">
-            ■ Stop
-          </button>
-        )}
-        <button class="btn sm accent" data-act="reply" disabled={!text.trim() || sending} onClick={() => send()} title={`Send (${modKey()}+Enter)`}>
-          Send
-        </button>
-      </div>
-      {lines && !busy && (
-        <div class="quick">
-          {QUICK.map((q) => (
-            <button key={q.label} class="chip-btn" onClick={() => send(q.prompt)} disabled={sending}>
-              {q.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** PR-level threads and the "Ask about this PR" box at the top of the diff. */
-export function PRConversation() {
-  const list = prThreads.value;
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const ta = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    const f = () => ta.current?.focus();
-    window.addEventListener("lgtme:ask-pr", f);
-    return () => window.removeEventListener("lgtme:ask-pr", f);
-  }, []);
-  const send = async () => {
-    if (!text.trim() || sending) return;
-    setSending(true);
-    if (await askNew(null, text)) setText("");
-    setSending(false);
+  const send = async (v: string) => {
+    try {
+      upsertMessage(await api.ask(threadId, v), false);
+      return true;
+    } catch (err) {
+      toastError("Couldn't send")(err);
+      return false;
+    }
   };
   return (
-    <div class="pr-conv">
-      {list.map((t) => (
-        <ThreadView key={key(t.id)} id={key(t.id)} />
-      ))}
-      <div class="pr-ask">
-        <Icon name="ai" />
-        <textarea
-          ref={ta}
-          id="pr-ask"
-          rows={1}
-          value={text}
-          aria-label="Ask about this PR"
-          placeholder="Ask AI about this PR…"
-          onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              send();
-            }
-          }}
-        />
-        <button class="btn sm accent" disabled={!text.trim() || sending} onClick={send}>
-          Ask AI
-        </button>
-      </div>
-    </div>
+    <Composer
+      id={`reply|${key(threadId)}`}
+      inputId={`reply-${key(threadId)}`}
+      compact
+      class="at-composer"
+      label="Reply to the AI"
+      placeholder={busy ? "Reply (queued until the agent is free)…" : "Reply…"}
+      sendLabel="Send"
+      chips={chips}
+      extra={
+        busy && (
+          <button class="btn sm" data-act="stop" onClick={stop} title="Stop the agent">
+            <Sr>Stop</Sr>
+            <span aria-hidden="true">■ Stop</span>
+          </button>
+        )
+      }
+      onSend={send}
+    />
   );
 }

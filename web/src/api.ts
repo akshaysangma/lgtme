@@ -23,15 +23,32 @@ export function setToken(t: string | null) {
 let memToken: string | null = null;
 const token = () => getToken() ?? memToken;
 
-/** An error response from the server: `{error, code}` plus the HTTP status. */
+/** An error response from the server: `{error, code, details?}` plus the HTTP status. */
 export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
     message: string,
+    public details?: unknown,
   ) {
     super(message);
   }
+}
+
+async function errorOf(res: Response): Promise<ApiError> {
+  let code = "http_" + res.status;
+  let msg = res.statusText || "Request failed";
+  let details: unknown;
+  try {
+    const j = await res.json();
+    if (j && typeof j.error === "string") msg = j.error;
+    if (j && typeof j.code === "string") code = j.code;
+    if (j && j.details !== undefined) details = j.details;
+  } catch {
+    /* not JSON */
+  }
+  if (res.status === 401) onUnauthorized();
+  return new ApiError(res.status, code, msg, details);
 }
 
 /** Called when the server rejects the token, so the app can show the sign-in screen. */
@@ -40,30 +57,18 @@ export function setOnUnauthorized(f: () => void) {
   onUnauthorized = f;
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
   const headers: Record<string, string> = {};
   const t = token();
   if (t) headers["X-LGTMe-Token"] = t;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store" });
+    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store", keepalive });
   } catch {
     throw new ApiError(0, "network", "LGTMe isn't reachable. Is `lgtme serve` still running?");
   }
-  if (!res.ok) {
-    let code = "http_" + res.status;
-    let msg = res.statusText || "Request failed";
-    try {
-      const j = await res.json();
-      if (j && typeof j.error === "string") msg = j.error;
-      if (j && typeof j.code === "string") code = j.code;
-    } catch {
-      /* not JSON */
-    }
-    if (res.status === 401) onUnauthorized();
-    throw new ApiError(res.status, code, msg);
-  }
+  if (!res.ok) throw await errorOf(res);
   const text = await res.text();
   return (text ? JSON.parse(text) : {}) as T;
 }
@@ -80,17 +85,22 @@ const prPath = (r: PRRef) => `/api/prs/${enc(r.owner)}/${enc(r.repo)}/${r.number
 export const api = {
   session: (key: string) => call<{ token: string }>("POST", "/api/session", { key }),
   pr: (r: PRRef) => call<PRView>("GET", prPath(r)),
-  createThread: (r: PRRef, anchor: Anchor | null, question: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question }),
+  // headSha is the head the user is looking at; the server answers 409 head_moved if it changed.
+  createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question, headSha }),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
-  decide: (id: ID, decision: "allow" | "deny") => call<Permission>("POST", `/api/permissions/${enc(String(id))}`, { decision }),
+  // "always" allows the same action for the rest of the PR (only when canRemember).
+  decide: (id: ID, decision: "allow" | "always" | "deny") => call<Permission>("POST", `/api/permissions/${enc(String(id))}`, { decision }),
   accept: (id: ID, body?: string) => call<Draft>("POST", `/api/proposals/${enc(String(id))}/accept`, body === undefined ? {} : { body }),
   dismiss: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/dismiss`),
   undo: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/undo`),
-  createDraft: (r: PRRef, anchor: Anchor, body: string, severity: Severity) => call<Draft>("POST", `${prPath(r)}/drafts`, { anchor, body, severity }),
-  patchDraft: (id: ID, patch: { body?: string; severity?: Severity }) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch),
+  createDraft: (r: PRRef, anchor: Anchor, body: string, severity: Severity, headSha: string) => call<Draft>("POST", `${prPath(r)}/drafts`, { anchor, body, severity, headSha }),
+  // keepalive lets a save started while the page is being hidden or closed finish.
+  patchDraft: (id: ID, patch: { body?: string; severity?: Severity }, keepalive = false) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch, keepalive),
   deleteDraft: (id: ID) => call<object>("DELETE", `/api/drafts/${enc(String(id))}`),
-  submit: (r: PRRef, event: string, body: string, draftIds: ID[]) => call<SubmitResult>("POST", `${prPath(r)}/submit`, { event, body, draftIds }),
+  // includeForeign also publishes comments you started on github.com in the same pending review.
+  submit: (r: PRRef, event: string, body: string, draftIds: ID[], includeForeign = false) =>
+    call<SubmitResult>("POST", `${prPath(r)}/submit`, { event, body, draftIds, includeForeign }),
 };
 
 /**
@@ -102,10 +112,8 @@ export async function streamEvents(r: PRRef, signal: AbortSignal, onOpen: () => 
   const t = token();
   if (t) headers["X-LGTMe-Token"] = t;
   const res = await fetch(`${prPath(r)}/events`, { headers, signal, cache: "no-store" });
-  if (!res.ok || !res.body) {
-    if (res.status === 401) onUnauthorized();
-    throw new ApiError(res.status, "http_" + res.status, "event stream refused");
-  }
+  if (!res.ok) throw await errorOf(res);
+  if (!res.body) throw new ApiError(res.status, "http_" + res.status, "The event stream has no body.");
   onOpen();
   const reader = res.body.getReader();
   const dec = new TextDecoder();

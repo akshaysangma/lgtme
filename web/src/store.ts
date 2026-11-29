@@ -1,9 +1,9 @@
 // Client-side state: signal-based stores fed by the PRView snapshot and the
 // event stream. Objects are kept in Maps keyed by String(id); derived indexes
 // give O(1) lookups from a diff line (path → "SIDE:line") to what is anchored there.
-import { batch, computed, signal, type Signal } from "@preact/signals";
+import { batch, computed, signal, untracked, type ReadonlySignal, type Signal } from "@preact/signals";
 import { api, ApiError, streamEvents, type PRRef } from "./api";
-import type { AgentState, Anchor, DiffFile, Draft, ID, Line, Message, Permission, PRInfo, PRView, Proposal, Side, StreamEvent, Thread, WorkspaceState } from "./types";
+import type { AgentState, Anchor, DiffFile, Draft, ID, Line, Message, Permission, PRInfo, PRUpdated, PRView, Proposal, Severity, Side, StreamEvent, Thread, WorkspaceState } from "./types";
 
 export const key = (id: ID) => String(id);
 
@@ -17,33 +17,69 @@ export interface Row {
   num: number;
 }
 
+/** A run of rows rendered as one table: never crosses a hunk, at most CHUNK rows. */
+export interface Chunk {
+  hunk: number;
+  start: number;
+  end: number; // inclusive
+}
+
 export interface FileModel {
   f: DiffFile;
   idx: number;
   rows: Row[];
   hunkStart: number[];
   hunkEnd: number[];
+  chunks: Chunk[];
   rowByKey: Map<string, number>; // "SIDE:line" → row index
+  /** "add" or "del" when every line is added (new file) or removed. */
+  only: "" | "add" | "del";
+  sig: string;
+  /** A short hash of sig, stored when the file is marked viewed. */
+  vkey: string;
 }
 
+const CHUNK = 250;
+
 export const lineKeys = (l: Line): string[] => (l.k === "del" ? [`LEFT:${l.o}`] : l.k === "add" ? [`RIGHT:${l.n}`] : [`RIGHT:${l.n}`, `LEFT:${l.o}`]);
+
+/** Cheap identity of a file's diff: equal signatures (at the same head) mean the same rows. */
+export function fileSig(f: DiffFile): string {
+  const hs = (f.hunks || []).map((h) => `${h.header}#${(h.lines || []).length}`).join("|");
+  return `${f.path}<${f.prevPath || ""}<${f.status}<${f.additions}<${f.deletions}<${f.binary ? 1 : 0}${f.tooLarge ? 1 : 0}<${hs}`;
+}
 
 function fileModel(f: DiffFile, idx: number): FileModel {
   const rows: Row[] = [];
   const hunkStart: number[] = [];
   const hunkEnd: number[] = [];
+  const chunks: Chunk[] = [];
   const rowByKey = new Map<string, number>();
+  let adds = 0;
+  let dels = 0;
   (f.hunks || []).forEach((h, hi) => {
     hunkStart.push(rows.length);
     for (const line of h.lines || []) {
       const i = rows.length;
       const side: Side = line.k === "del" ? "LEFT" : "RIGHT";
       rows.push({ line, hunk: hi, i, side, num: (side === "LEFT" ? line.o : line.n) || 0 });
+      if (line.k === "add") adds++;
+      else if (line.k === "del") dels++;
       for (const k of lineKeys(line)) if (!rowByKey.has(k)) rowByKey.set(k, i);
     }
     hunkEnd.push(rows.length - 1);
+    for (let s = hunkStart[hi]; s < rows.length; s += CHUNK) chunks.push({ hunk: hi, start: s, end: Math.min(rows.length, s + CHUNK) - 1 });
   });
-  return { f, idx, rows, hunkStart, hunkEnd, rowByKey };
+  const only = rows.length && adds === rows.length ? "add" : rows.length && dels === rows.length ? "del" : "";
+  const sig = fileSig(f);
+  return { f, idx, rows, hunkStart, hunkEnd, chunks, rowByKey, only, sig, vkey: hash(sig) };
+}
+
+/** FNV-1a, 32 bits, as hex. */
+function hash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16);
 }
 
 // ---------------------------------------------------------------- stores
@@ -66,9 +102,14 @@ export const drafts = signal<Map<string, Draft>>(new Map());
 export const agent = signal<AgentState>({ name: "", state: "idle" });
 export const workspace = signal<WorkspaceState>({ state: "preparing" });
 export const connection = signal<"connecting" | "live" | "reconnecting">("connecting");
+/** Why the PR couldn't be (re)loaded. Shown as a page only when nothing was loaded yet. */
 export const loadError = signal<string | null>(null);
-/** Agent message a proposal arrived during (the contract has no Proposal.messageId yet). */
-const proposalMsg = new Map<string, string>();
+/** Set when the PR has new commits the page doesn't show yet (headSha unknown after a 409). */
+export const staleHead = signal<{ headSha?: string } | null>(null);
+/** Bumped when an agent answer finishes, for the tab title and screen readers. */
+export const answered = signal<{ n: number; threadId: string }>({ n: 0, threadId: "" });
+/** Threads that already existed when the page loaded (they start collapsed when finished). */
+export let initialThreads = new Set<string>();
 
 export function messagesOf(threadId: ID): Signal<Message[]> {
   const k = key(threadId);
@@ -80,36 +121,85 @@ export function messagesOf(threadId: ID): Signal<Message[]> {
   return s;
 }
 
-export function proposalMessage(p: Proposal): string | undefined {
-  return p.messageId !== undefined ? key(p.messageId) : proposalMsg.get(key(p.id));
-}
-
 export interface Bucket {
   threads: string[];
   drafts: string[];
-  proposals: string[];
 }
 
-/** path → "SIDE:line" (the anchor's end line) → ids anchored there. */
+export interface PathAnchors {
+  /** "SIDE:line" of an anchor's end line, or "FILE" for file-level anchors → what is anchored there. */
+  at: Map<string, Bucket>;
+  /** Line ranges asked about: "SIDE:line" keys of the first and last line. */
+  ranges: [string, string][];
+}
+
+/** Drafts that came from a finding shown in a thread: the thread already shows them. */
+export const findingDrafts = computed(() => {
+  const s = new Set<string>();
+  const ts = threads.value;
+  for (const p of proposals.value.values()) if (p.state === "accepted" && p.draftId !== undefined && ts.has(key(p.threadId))) s.add(key(p.draftId));
+  return s;
+});
+
+const lineKey = (side: Side | undefined, line: number) => `${side || "RIGHT"}:${line}`;
+
+/** path → what is anchored in that file. */
 export const anchorIndex = computed(() => {
-  const idx = new Map<string, Map<string, Bucket>>();
+  const idx = new Map<string, PathAnchors>();
+  const forPath = (path: string) => {
+    let p = idx.get(path);
+    if (!p) idx.set(path, (p = { at: new Map(), ranges: [] }));
+    return p;
+  };
   const at = (a: Anchor | null | undefined): Bucket | null => {
-    if (!a || !a.path || a.fileLevel || !a.line) return null;
-    let m = idx.get(a.path);
-    if (!m) idx.set(a.path, (m = new Map()));
-    const k = `${a.side || "RIGHT"}:${a.line}`;
+    if (!a || !a.path) return null;
+    const m = forPath(a.path).at;
+    const k = a.fileLevel || !a.line ? "FILE" : lineKey(a.side, a.line);
     let b = m.get(k);
-    if (!b) m.set(k, (b = { threads: [], drafts: [], proposals: [] }));
+    if (!b) m.set(k, (b = { threads: [], drafts: [] }));
     return b;
   };
-  for (const [k, t] of threads.value) if (t.kind === "lines") at(t.anchor)?.threads.push(k);
-  for (const [k, d] of drafts.value) at(d.anchor)?.drafts.push(k);
-  for (const [k, p] of proposals.value) at(p.anchor)?.proposals.push(k);
+  for (const [k, t] of threads.value) {
+    if (t.kind !== "lines") continue;
+    at(t.anchor)?.threads.push(k);
+    const a = t.anchor;
+    if (a && a.line && !a.fileLevel) forPath(a.path).ranges.push([lineKey(a.startSide || a.side, a.startLine || a.line), lineKey(a.side, a.line)]);
+  }
+  const hidden = findingDrafts.value;
+  for (const [k, d] of drafts.value) if (!hidden.has(k)) at(d.anchor)?.drafts.push(k);
   return idx;
 });
 
+function signature(p: PathAnchors | undefined): string {
+  if (!p) return "";
+  let s = "";
+  for (const [k, b] of p.at) s += `${k}=${b.threads.join(",")}/${b.drafts.join(",")};`;
+  for (const r of p.ranges) s += `${r[0]}-${r[1]};`;
+  return s;
+}
+
+const pathCache = new Map<string, ReadonlySignal<PathAnchors | undefined>>();
+
+/**
+ * What is anchored in one file. Its value changes only when that file's anchors
+ * change, so an upsert elsewhere doesn't re-render every file.
+ */
+export function anchorsOf(path: string): ReadonlySignal<PathAnchors | undefined> {
+  let s = pathCache.get(path);
+  if (!s) {
+    const sig = computed(() => signature(anchorIndex.value.get(path)));
+    s = computed(() => {
+      sig.value;
+      return untracked(() => anchorIndex.value.get(path));
+    });
+    pathCache.set(path, s);
+  }
+  return s;
+}
+
 export const prThreads = computed(() => [...threads.value.values()].filter((t) => t.kind === "pr" || !t.anchor));
 export const pendingProposals = computed(() => [...proposals.value.values()].filter((p) => p.state === "proposed"));
+export const pendingPermissions = computed(() => [...permissions.value.values()].filter((p) => p.state === "pending"));
 
 /** Drafts in file order, then by line. */
 export const sortedDrafts = computed(() => {
@@ -121,19 +211,48 @@ export const sortedDrafts = computed(() => {
   });
 });
 
+/** The shortest trailing part of each path that no other file in the PR shares. */
+export const shortPaths = computed(() => {
+  const out = new Map<string, string>();
+  let left = files.value.map((fm) => fm.f.path.split("/"));
+  for (let n = 1; left.length; n++) {
+    const suffix = (parts: string[]) => parts.slice(-n).join("/");
+    const count = new Map<string, number>();
+    for (const p of left) count.set(suffix(p), (count.get(suffix(p)) || 0) + 1);
+    left = left.filter((p) => {
+      if (count.get(suffix(p)) === 1 || n >= p.length) {
+        out.set(p.join("/"), suffix(p));
+        return false;
+      }
+      return true;
+    });
+  }
+  return out;
+});
+
+export const shortPath = (path: string) => shortPaths.value.get(path) || path.split("/").pop() || path;
+
 /** Where a row lives in the diff for an anchor's end line, if it is in the diff. */
 export function locate(a: Anchor | null | undefined): { fi: number; i: number } | null {
+  const r = locateRange(a);
+  return r && { fi: r.fi, i: r.hi };
+}
+
+/** The rows an anchor covers; i = -1 for a file-level anchor. Null when it isn't in the diff. */
+export function locateRange(a: Anchor | null | undefined): { fi: number; lo: number; hi: number } | null {
   if (!a) return null;
   const fm = fileIndex.value.get(a.path);
   if (!fm) return null;
-  if (a.fileLevel || !a.line) return { fi: fm.idx, i: -1 };
-  const i = fm.rowByKey.get(`${a.side || "RIGHT"}:${a.line}`);
-  return i === undefined ? null : { fi: fm.idx, i };
+  if (a.fileLevel || !a.line) return { fi: fm.idx, lo: -1, hi: -1 };
+  const hi = fm.rowByKey.get(lineKey(a.side, a.line));
+  if (hi === undefined) return null;
+  const lo = a.startLine ? fm.rowByKey.get(lineKey(a.startSide || a.side, a.startLine)) : hi;
+  return { fi: fm.idx, lo: lo !== undefined && lo <= hi ? lo : hi, hi };
 }
 
 export function anchorLabel(a: Anchor | null | undefined, full = false): string {
   if (!a) return "Whole PR";
-  const name = full ? a.path : a.path.split("/").pop() || a.path;
+  const name = full ? a.path : shortPath(a.path);
   if (a.fileLevel || !a.line) return `${name} · whole file`;
   const one = (side: Side | undefined, n: number) => `L${n}${side === "LEFT" ? " (old)" : ""}`;
   if (a.startLine && (a.startLine !== a.line || a.startSide !== a.side)) return `${name} ${one(a.startSide, a.startLine)}–${one(a.side, a.line)}`;
@@ -167,9 +286,11 @@ export function upsertMessage(m: Message, fresh = true) {
   const s = messagesOf(tk);
   const list = s.value.slice();
   const at = list.findIndex((x) => key(x.id) === mk);
+  const was = at >= 0 ? list[at].status : undefined;
   if (at >= 0) list[at] = m;
   else list.push(m);
   s.value = list;
+  if (m.role === "agent" && m.status === "done" && was && was !== "done") answered.value = { n: answered.value.n + 1, threadId: tk };
 }
 
 export function upsertThread(t: Thread, fresh = true) {
@@ -180,26 +301,80 @@ export function upsertThread(t: Thread, fresh = true) {
   });
 }
 
-export function upsertDraft(d: Draft) {
-  setIn(drafts, key(d.id), d);
-}
-
-export function upsertProposal(p: Proposal, live: boolean) {
-  const pk = key(p.id);
-  if (live && p.messageId === undefined && !proposalMsg.has(pk)) {
-    const list = messagesOf(p.threadId).value;
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].role === "agent") {
-        proposalMsg.set(pk, key(list[i].id));
-        break;
-      }
-    }
-  }
-  setIn(proposals, pk, p);
+export function upsertProposal(p: Proposal) {
+  setIn(proposals, key(p.id), p);
 }
 
 export function upsertPermission(p: Permission) {
   setIn(permissions, key(p.id), p);
+}
+
+// Draft mutations. HTTP replies can arrive out of order, and after the draft was
+// deleted; each draft has a request counter so only the newest reply applies,
+// and deleted drafts never come back from a late reply.
+const draftReq = new Map<string, number>();
+const goneDrafts = new Set<string>();
+const nextReq = (k: string) => {
+  const n = (draftReq.get(k) || 0) + 1;
+  draftReq.set(k, n);
+  return n;
+};
+
+/** A draft from the event stream (authoritative, in order). */
+function draftEvent(d: Draft) {
+  const k = key(d.id);
+  if (!goneDrafts.has(k)) setIn(drafts, k, d);
+}
+
+function dropDraft(k: string) {
+  goneDrafts.add(k);
+  if (drafts.value.has(k)) setIn(drafts, k, undefined);
+}
+
+export async function createDraft(anchor: Anchor, body: string, severity: Severity): Promise<Draft> {
+  const ref = prRef.value;
+  const info = pr.value;
+  if (!ref || !info) throw new Error("The pull request isn't loaded.");
+  const d = await api.createDraft(ref, anchor, body, severity, info.headSha);
+  draftEvent(d);
+  return d;
+}
+
+/** Adds a draft returned by accepting a proposal. */
+export const acceptedDraft = draftEvent;
+/** A draft the server removed (undoing an accepted proposal). */
+export const forgetDraft = (id: ID) => dropDraft(key(id));
+
+export async function patchDraft(id: ID, patch: { body?: string; severity?: Severity }, keepalive = false): Promise<void> {
+  const k = key(id);
+  const n = nextReq(k);
+  const d = await api.patchDraft(id, patch, keepalive);
+  if (draftReq.get(k) === n && !goneDrafts.has(k)) setIn(drafts, k, d);
+}
+
+export async function deleteDraft(id: ID): Promise<void> {
+  const k = key(id);
+  nextReq(k);
+  const prev = drafts.value.get(k);
+  dropDraft(k);
+  try {
+    await api.deleteDraft(id);
+  } catch (err) {
+    goneDrafts.delete(k);
+    if (prev && !drafts.value.has(k)) setIn(drafts, k, prev);
+    throw err;
+  }
+}
+
+/** Drafts the server has posted: remove them without waiting for the stream. */
+export function postedDrafts(ids: ID[]) {
+  batch(() => {
+    const posted = new Set(ids.map(key));
+    for (const k of posted) dropDraft(k);
+    for (const p of proposals.value.values()) {
+      if (p.state === "accepted" && p.draftId !== undefined && posted.has(key(p.draftId))) upsertProposal({ ...p, state: "posted", draftId: undefined });
+    }
+  });
 }
 
 function flushDeltas() {
@@ -234,19 +409,30 @@ function queueDelta(messageId: ID, text: string) {
 
 export function loadView(v: PRView) {
   pendingDeltas.clear();
+  const first = !pr.value;
   batch(() => {
+    const nf = v.files || [];
+    const old = files.value;
+    // Keep the file models (and so the rendered diff) when nothing in the diff changed.
+    const same = pr.value?.headSha === v.pr.headSha && old.length === nf.length && nf.every((f, i) => old[i].sig === fileSig(f));
     pr.value = v.pr;
-    files.value = (v.files || []).map(fileModel);
+    if (!same) files.value = nf.map(fileModel);
     for (const s of threadMsgs.values()) s.value = [];
     msgThread.clear();
     threads.value = new Map();
     for (const t of v.threads || []) upsertThread(t);
+    if (first) initialThreads = new Set(threads.value.keys());
     proposals.value = new Map((v.proposals || []).map((p) => [key(p.id), p]));
-    drafts.value = new Map((v.drafts || []).map((d) => [key(d.id), d]));
+    const snapshot = v.drafts || [];
+    const ids = new Set(snapshot.map((d) => key(d.id)));
+    for (const k of goneDrafts) if (!ids.has(k)) goneDrafts.delete(k);
+    drafts.value = new Map(snapshot.filter((d) => !goneDrafts.has(key(d.id))).map((d) => [key(d.id), d]));
     permissions.value = new Map((v.permissions || []).map((p) => [key(p.id), p]));
     agent.value = v.agent || { name: "", state: "idle" };
     workspace.value = v.workspace || { state: "ready" };
     loadError.value = null;
+    const st = staleHead.value;
+    if (st && (!st.headSha || st.headSha === v.pr.headSha)) staleHead.value = null;
   });
 }
 
@@ -268,13 +454,13 @@ export function applyEvent(e: StreamEvent) {
       upsertPermission(d);
       break;
     case "proposal.upserted":
-      upsertProposal(d, true);
+      upsertProposal(d);
       break;
     case "draft.upserted":
-      upsertDraft(d);
+      draftEvent(d);
       break;
     case "draft.deleted":
-      setIn(drafts, key((d as { id: ID }).id), undefined);
+      dropDraft(key((d as { id: ID }).id));
       break;
     case "agent.state":
       agent.value = d;
@@ -282,26 +468,108 @@ export function applyEvent(e: StreamEvent) {
     case "workspace.state":
       workspace.value = d;
       break;
+    case "pr.updated": {
+      const u = d as PRUpdated;
+      if (u.headSha && u.headSha !== pr.value?.headSha) staleHead.value = { headSha: u.headSha };
+      break;
+    }
   }
+}
+
+/** Empties every store, for a fresh PR page. */
+export function resetStores() {
+  pendingDeltas.clear();
+  if (deltaFrame) cancelAnimationFrame(deltaFrame);
+  deltaFrame = 0;
+  threadMsgs.clear();
+  msgThread.clear();
+  pathCache.clear();
+  draftReq.clear();
+  goneDrafts.clear();
+  initialThreads = new Set();
+  lastSeq = 0;
+  buffer = null;
+  fetchGen++;
+  batch(() => {
+    pr.value = null;
+    files.value = [];
+    threads.value = new Map();
+    permissions.value = new Map();
+    proposals.value = new Map();
+    drafts.value = new Map();
+    agent.value = { name: "", state: "idle" };
+    workspace.value = { state: "preparing" };
+    connection.value = "connecting";
+    loadError.value = null;
+    staleHead.value = null;
+  });
 }
 
 // ---------------------------------------------------------------- live connection
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Events are applied in seq order and at most once. While a PRView is being
+// fetched they are buffered, then those newer than the snapshot are applied.
+let lastSeq = 0;
+let buffer: StreamEvent[] | null = null;
+let fetchGen = 0;
+
+function apply(e: StreamEvent) {
+  if (e.seq !== undefined) {
+    if (e.seq <= lastSeq) return;
+    lastSeq = e.seq;
+  }
+  applyEvent(e);
+}
+
+function receive(e: StreamEvent) {
+  if (buffer) buffer.push(e);
+  else apply(e);
+}
+
+/** Fetches the PRView and applies it with the events that arrived meanwhile. */
+async function refetch(ref: PRRef): Promise<void> {
+  const gen = ++fetchGen;
+  if (!buffer) buffer = [];
+  try {
+    const v = await api.pr(ref);
+    if (gen !== fetchGen) return;
+    loadView(v);
+    lastSeq = v.seq;
+  } finally {
+    if (gen === fetchGen) {
+      const b = buffer || [];
+      buffer = null;
+      for (const e of b) apply(e);
+    }
+  }
+}
+
+/** Re-fetches the PR (to pick up new commits, or retry after an error). */
+export async function reloadView(): Promise<void> {
+  const ref = prRef.value;
+  if (!ref) return;
+  try {
+    await refetch(ref);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return;
+    loadError.value = err instanceof Error ? err.message : String(err);
+  }
+}
+
 /**
  * Keeps the event stream open, reconnecting with exponential backoff. On every
  * (re)connect it re-fetches the PRView; events that arrive meanwhile are buffered
  * and applied after the snapshot.
  */
-export function connect(ref: PRRef, onFatal: (msg: string) => void): () => void {
+export function connect(ref: PRRef): () => void {
   let stopped = false;
   let ctrl: AbortController | null = null;
   let attempt = 0;
   (async () => {
     while (!stopped) {
       const c = (ctrl = new AbortController());
-      let buffered: StreamEvent[] | null = [];
       let watchdog = 0;
       const kick = () => {
         clearTimeout(watchdog);
@@ -313,16 +581,10 @@ export function connect(ref: PRRef, onFatal: (msg: string) => void): () => void 
           c.signal,
           () => {
             kick();
-            api
-              .pr(ref)
-              .then((v) => {
+            buffer = buffer || [];
+            refetch(ref)
+              .then(() => {
                 if (c.signal.aborted) return;
-                loadView(v);
-                const buf = buffered || [];
-                buffered = null;
-                for (const e of buf) {
-                  if (v.seq !== undefined ? (e.seq ?? 0) > v.seq : e.type !== "message.delta") applyEvent(e);
-                }
                 connection.value = "live";
                 attempt = 0;
               })
@@ -330,22 +592,20 @@ export function connect(ref: PRRef, onFatal: (msg: string) => void): () => void 
                 if (err instanceof ApiError && err.status !== 401 && err.code !== "network") {
                   // 4xx won't fix itself; 5xx (e.g. GitHub unreachable) is shown and retried.
                   if (err.status < 500) stopped = true;
-                  onFatal(err.message);
+                  loadError.value = err.message;
                 }
                 c.abort();
               });
           },
           (e) => {
             kick();
-            if (e.type === "ping") return;
-            if (buffered) buffered.push(e);
-            else applyEvent(e);
+            if (e.type !== "ping") receive(e);
           },
         );
       } catch (err) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
           stopped = true;
-          if (err.status === 404) onFatal("LGTMe doesn't know this pull request.");
+          if (err.status === 404) loadError.value = err.message;
         }
       }
       clearTimeout(watchdog);

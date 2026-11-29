@@ -1,9 +1,8 @@
 // The drafts drawer: every pending review comment, editable before submitting.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api } from "./api";
 import { Icon, SourceChip } from "./bits";
-import { deleteDraft } from "./diff";
-import { anchorLabel, key, locate, pendingProposals, sortedDrafts, upsertDraft } from "./store";
+import { restoreFocus } from "./dialog";
+import { anchorLabel, deleteDraft, key, locate, patchDraft, pendingProposals, sortedDrafts } from "./store";
 import type { Draft, Severity } from "./types";
 import { drawerOpen, focusDraft, jumpTo, SEVERITIES, submitOpen, toastError } from "./ui";
 
@@ -11,14 +10,24 @@ export function Drawer() {
   const open = drawerOpen.value;
   const list = sortedDrafts.value;
   const pend = pendingProposals.value;
-  const inline = list.filter((d) => locate(d.anchor) && !d.outdated).length;
+  const head = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<Element | null>(null);
+  useEffect(() => {
+    if (open) {
+      opener.current = document.activeElement;
+      // Move focus in (unless a draft is about to take it), so Tab and Esc work from the keyboard.
+      if (!focusDraft.value) head.current?.focus();
+    } else if (opener.current) {
+      if (document.activeElement === document.body || document.getElementById("drawer")?.contains(document.activeElement)) restoreFocus(opener.current);
+      opener.current = null;
+    }
+  }, [open]);
   return (
-    <aside class={`drawer ${open ? "open" : ""}`} id="drawer" aria-label="Review drafts" aria-hidden={open ? undefined : "true"} inert={!open}>
+    <aside class={`drawer ${open ? "open" : ""}`} id="drawer" aria-labelledby="drawer-title" aria-hidden={open ? undefined : "true"} inert={!open}>
       <div class="drawer-h">
-        <h2>Review drafts</h2>
-        <span class="muted">
-          {list.length} draft{list.length === 1 ? "" : "s"} · {inline} inline · {list.length - inline} in body
-        </span>
+        <h2 id="drawer-title" tabIndex={-1} ref={head}>
+          Review drafts
+        </h2>
         <span class="spacer" />
         <button class="icon-btn" onClick={() => (drawerOpen.value = false)} aria-label="Close drafts" title="Close (d)">
           <Icon name="x" />
@@ -27,13 +36,12 @@ export function Drawer() {
       <div class="drafts-list">
         {pend.length > 0 && (
           <div class="pend-note">
-            <Icon name="ai" /> {pend.length} AI finding{pend.length === 1 ? " is" : "s are"} waiting for a decision.
+            <Icon name="ai" /> {pend.length} finding{pend.length === 1 ? " is" : "s are"} waiting for a decision.
             <button
               class="link"
               onClick={() => {
                 drawerOpen.value = false;
-                const el = document.querySelector(`[data-proposal="${key(pend[0].id)}"]`);
-                el?.scrollIntoView({ block: "center" });
+                document.querySelector(`[data-proposal="${key(pend[0].id)}"]`)?.scrollIntoView({ block: "center" });
               }}
             >
               Show
@@ -67,20 +75,49 @@ export function Drawer() {
   );
 }
 
+const SAVE_AFTER = 1200;
+
 function DraftItem({ d }: { d: Draft }) {
   const id = key(d.id);
   const [text, setText] = useState(d.body);
+  const [emptyNote, setEmptyNote] = useState(false);
   const saved = useRef(d.body);
   const timer = useRef(0);
+  const latest = useRef(d.body);
   const ta = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     // Take server updates unless the user is mid-edit.
     if (document.activeElement !== ta.current) {
       setText(d.body);
+      latest.current = d.body;
       saved.current = d.body;
     }
   }, [d.body]);
+
+  const save = async (body: string, keepalive = false) => {
+    clearTimeout(timer.current);
+    timer.current = 0;
+    if (body === saved.current) return;
+    if (!body.trim()) return; // an empty comment can't be saved; see onBlur
+    saved.current = body;
+    try {
+      await patchDraft(d.id, { body }, keepalive);
+    } catch (err) {
+      saved.current = "";
+      toastError("Couldn't save the draft")(err);
+    }
+  };
+
+  // A pending save isn't lost when the drawer re-renders, the draft unmounts or the page goes away.
+  useEffect(() => {
+    const flush = () => timer.current && save(latest.current, true);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
 
   const target = focusDraft.value;
   useEffect(() => {
@@ -93,24 +130,14 @@ function DraftItem({ d }: { d: Draft }) {
     }
   }, [target]);
 
-  const save = async (body: string) => {
-    clearTimeout(timer.current);
-    if (body === saved.current || !body.trim()) return;
-    saved.current = body;
-    try {
-      upsertDraft(await api.patchDraft(d.id, { body }));
-    } catch (err) {
-      saved.current = "";
-      toastError("Couldn't save the draft")(err);
-    }
-  };
   const setSev = async (severity: Severity) => {
     try {
-      upsertDraft(await api.patchDraft(d.id, { severity }));
+      await patchDraft(d.id, { severity });
     } catch (err) {
       toastError("Couldn't change the severity")(err);
     }
   };
+  const remove = () => deleteDraft(d.id).catch(toastError("Couldn't delete the draft"));
   const inDiff = !!locate(d.anchor);
   return (
     <div class={`draft ${!inDiff || d.outdated ? "warn" : ""}`} data-draft-item={id}>
@@ -134,7 +161,7 @@ function DraftItem({ d }: { d: Draft }) {
         </button>
         <span class="spacer" />
         <SourceChip d={d} />
-        <button class="icon-btn" data-act="delete" onClick={() => deleteDraft(d)} aria-label="Delete draft" title="Delete">
+        <button class="icon-btn" data-act="delete" onClick={remove} aria-label="Delete draft" title="Delete">
           <Icon name="trash" />
         </button>
       </div>
@@ -145,11 +172,33 @@ function DraftItem({ d }: { d: Draft }) {
         onInput={(e) => {
           const v = (e.target as HTMLTextAreaElement).value;
           setText(v);
+          latest.current = v;
+          setEmptyNote(false);
           clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => save(v), 1200);
+          timer.current = window.setTimeout(() => save(v), SAVE_AFTER);
         }}
-        onBlur={(e) => save((e.target as HTMLTextAreaElement).value)}
+        onBlur={(e) => {
+          const v = (e.target as HTMLTextAreaElement).value;
+          if (!v.trim()) {
+            // An empty comment isn't saved: put the saved text back and say so.
+            clearTimeout(timer.current);
+            timer.current = 0;
+            setText(saved.current);
+            latest.current = saved.current;
+            setEmptyNote(true);
+            return;
+          }
+          save(v);
+        }}
       />
+      {emptyNote && (
+        <div class="draft-note" role="status" data-note="empty">
+          <Icon name="warn" /> A comment can't be empty, so the saved text is back.{" "}
+          <button class="link" data-act="delete-empty" onClick={remove}>
+            Delete this draft
+          </button>
+        </div>
+      )}
       {d.outdated ? (
         <div class="draft-note">
           <Icon name="warn" /> The code changed since this was written. Check it still applies.

@@ -3,7 +3,7 @@
 import { signal } from "@preact/signals";
 import { render } from "preact";
 import { api, getToken, setOnUnauthorized, setToken, type PRRef } from "./api";
-import { Gate, NoToken, PRPage } from "./app";
+import { ErrorBoundary, Gate, NoToken, openCommand, PRPage } from "./app";
 import { Spinner } from "./bits";
 
 const authed = signal(!!getToken());
@@ -67,21 +67,26 @@ function Root() {
     if (authError.value)
       return (
         <Gate title="This link has expired">
-          <p>{authError.value} Each link from the terminal works once.</p>
-          <pre class="cmd">lgtme open owner/repo#123</pre>
+          <p>{authError.value} Each link from the terminal works once; run the command again for a new one:</p>
+          <pre class="cmd">{openCommand(route.value)}</pre>
         </Gate>
       );
-    return <NoToken />;
+    return <NoToken route={route.value} />;
   }
   const r = route.value;
   if (!r)
     return (
       <Gate title="Which pull request?">
         <p>Open a pull request from the terminal:</p>
-        <pre class="cmd">lgtme open owner/repo#123</pre>
+        <pre class="cmd">{openCommand(null)}</pre>
       </Gate>
     );
-  return <PRPage key={`${r.owner}/${r.repo}/${r.number}`} route={r} />;
+  const k = `${r.owner}/${r.repo}/${r.number}`;
+  return (
+    <ErrorBoundary key={k}>
+      <PRPage key={k} route={r} />
+    </ErrorBoundary>
+  );
 }
 
 boot();

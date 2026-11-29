@@ -202,7 +202,14 @@ func fixtureFiles() []File {
 	}
 }
 
-const prBody = "Upstream ledger API returns sporadic 502s during deploys. This adds a `RetryingClient` with exponential backoff and wires it into `fetch.Client` and the `sync` command."
+// A PR template, as most repos have: the HTML comments must not show.
+const prBody = "<!-- Describe your change. Link the issue it fixes. -->\n" +
+	"Upstream ledger API returns sporadic 502s during deploys. This adds a `RetryingClient` with exponential backoff and wires it into `fetch.Client` and the `sync` command.\n\n" +
+	"## Changes\n\n" +
+	"| Where | What |\n|---|---|\n| `internal/fetch/retry.go` | the client and its backoff strategy |\n| `cmd/sync/main.go` | uses it for the ledger POST |\n\n" +
+	"## Testing\n\n" +
+	"- `go test ./internal/fetch/`\n  - covers 5xx then success\n  - not yet: 429, timeouts\n- Ran `sync` against staging during a deploy.\n\n" +
+	"<!-- Checklist: tests, docs, changelog -->"
 
 const mapAnswer = "Three parts:\n\n1. **`retry.go`**: a `RetryingClient` wrapping `http.Client`, plus a pluggable `BackoffStrategy` and a factory for it.\n2. **`backoff.go`**: exponential backoff with full jitter.\n3. **Wiring**: `fetch.Client` (GET only) and `cmd/sync` (a **POST** with a JSON body) now use it.\n\nWhere I'd focus:\n- Retrying the `POST` in `cmd/sync/main.go`. Is it idempotent, and is the body re-sent?\n- The single test only covers *5xx then success*.\n- One real bug in `backoff.go` (logged as a draft)."
 
@@ -211,7 +218,7 @@ const randBugBody = "`rand.Int64N` panics when its argument is 0, which happens 
 // The scripted answer to a first question about some lines. It includes
 // markup that must stay inert (an HTML tag and a javascript: link).
 const linesAnswer = "No. Four gaps, most serious first:\n\n" +
-	"1. **Request body isn't re-sent.** `req` is reused on every attempt, so after the first try the body reader is drained and attempts 2+ send an *empty body*.\n" +
+	"1. **Request body isn't re-sent.** `req` is reused on every attempt, so after the first try the body reader is drained and attempts 2+ send an *empty body* (the POST in `cmd/sync/main.go:23` hits this).\n" +
 	"2. **429 isn't handled.** `429 Too Many Requests` is `< 500`, so it's returned as success and `Retry-After` is ignored.\n" +
 	"3. **Response bodies leak.** On a retry the previous `resp.Body` is never closed.\n" +
 	"4. **Context is ignored.** `time.Sleep` doesn't watch `req.Context()`.\n\n" +

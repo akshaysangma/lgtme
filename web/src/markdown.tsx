@@ -1,27 +1,123 @@
 // A small, safe Markdown renderer for agent text. It never builds HTML strings:
 // the text is parsed into Preact nodes, so every character of the input ends up
 // in a text node (escaped by the DOM) unless it is one of the supported
-// constructs: paragraphs, headings (as bold lines), lists, code spans and
-// fences, bold, italics and http(s) links. Unterminated constructs, which are
-// common while an answer is still streaming, fall back to plain text (or, for
-// a code fence, to a code block that runs to the end).
+// constructs: paragraphs, headings (as bold lines), lists (nested by indent),
+// tables, code spans and fences, bold, italics and http(s) links. HTML comments
+// (PR templates are full of them) are dropped. Unterminated constructs, which
+// are common while an answer is still streaming, fall back to plain text (or,
+// for a code fence, to a code block that runs to the end).
 import type { ComponentChildren, VNode } from "preact";
+
+/**
+ * Turns a code span into something richer (a link to a line in the diff), or
+ * returns null to keep it plain code. Set by the app; the renderer stays pure.
+ */
+let codeRef: (code: string, key: number) => VNode | null = () => null;
+export function setCodeRef(f: typeof codeRef) {
+  codeRef = f;
+}
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/;
 const UL = /^(\s*)[-*+]\s+(.*)$/;
 const OL = /^(\s*)(\d{1,9})[.)]\s+(.*)$/;
 const HEADING = /^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
 const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
+const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+const indentOf = (l: string) => {
+  let n = 0;
+  for (const c of l) {
+    if (c === " ") n++;
+    else if (c === "\t") n += 4;
+    else break;
+  }
+  return n;
+};
+
+/** Splits a table row into cells (a `\|` stays in the cell). */
+function cells(l: string): string[] {
+  let t = l.trim();
+  if (t.startsWith("|")) t = t.slice(1);
+  if (t.endsWith("|") && !t.endsWith("\\|")) t = t.slice(0, -1);
+  const out: string[] = [];
+  let cur = "";
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === "\\" && t[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (t[i] === "|") {
+      out.push(cur.trim());
+      cur = "";
+    } else cur += t[i];
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/** Parses a list starting at lines[i]; nested lists are items indented further. */
+function list(lines: string[], i: number, k: number): [VNode, number] {
+  const ordered = !UL.test(lines[i]);
+  const re = ordered ? OL : UL;
+  const base = indentOf(lines[i]);
+  const items: { text: string; kids: VNode[] }[] = [];
+  let start = 1;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) break;
+    const ind = indentOf(l);
+    const isItem = UL.test(l) || OL.test(l);
+    if (isItem && ind >= base + 2 && items.length) {
+      const [node, j] = list(lines, i, items[items.length - 1].kids.length);
+      items[items.length - 1].kids.push(node);
+      i = j;
+      continue;
+    }
+    if (isItem && ind < base + 2) {
+      const m = l.match(re);
+      if (!m || ind < base) break; // another kind of list, or the parent's next item
+      if (ordered && items.length === 0) start = parseInt(m[2], 10);
+      items.push({ text: ordered ? m[3] : m[2], kids: [] });
+      i++;
+      continue;
+    }
+    if (items.length && ind > base && !startsBlock(l.trimStart())) {
+      items[items.length - 1].text += " " + l.trim();
+      i++;
+      continue;
+    }
+    break;
+  }
+  const lis = items.map((it, n) => (
+    <li key={n}>
+      {inline(it.text)}
+      {it.kids}
+    </li>
+  ));
+  return [
+    ordered ? (
+      <ol key={k} start={start === 1 ? undefined : start}>
+        {lis}
+      </ol>
+    ) : (
+      <ul key={k}>{lis}</ul>
+    ),
+    i,
+  ];
+}
+
+const startsBlock = (l: string) => FENCE.test(l) || UL.test(l) || OL.test(l) || HEADING.test(l) || RULE.test(l);
 
 export function Markdown({ text, class: cls }: { text: string; class?: string }) {
   return <div class={cls ? `md ${cls}` : "md"}>{blocks(text)}</div>;
 }
 
 export function blocks(src: string): VNode[] {
-  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  const lines = src
+    .replace(/\r\n?/g, "\n")
+    .replace(/<!--[\s\S]*?(-->|$)/g, "")
+    .split("\n");
   const out: VNode[] = [];
   let i = 0;
-  const startsBlock = (l: string) => FENCE.test(l) || UL.test(l) || OL.test(l) || HEADING.test(l) || RULE.test(l);
   while (i < lines.length) {
     const l = lines[i];
     const fm = l.match(FENCE);
@@ -65,30 +161,42 @@ export function blocks(src: string): VNode[] {
       continue;
     }
     if (UL.test(l) || OL.test(l)) {
-      const ordered = !UL.test(l);
-      const re = ordered ? OL : UL;
-      const items: string[] = [];
-      let start = 1;
-      while (i < lines.length) {
-        const m = lines[i].match(re);
-        if (m) {
-          if (ordered && items.length === 0) start = parseInt(m[2], 10);
-          items.push(ordered ? m[3] : m[2]);
-          i++;
-        } else if (items.length && lines[i].trim() && /^\s+/.test(lines[i]) && !startsBlock(lines[i].trimStart())) {
-          items[items.length - 1] += " " + lines[i].trim();
-          i++;
-        } else break;
-      }
-      const lis = items.map((it, k) => <li key={k}>{inline(it)}</li>);
+      const [node, j] = list(lines, i, out.length);
+      out.push(node);
+      i = j;
+      continue;
+    }
+    if (l.includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+      const head = cells(l);
+      const align = cells(lines[i + 1]).map((c) => (c.startsWith(":") && c.endsWith(":") ? "al-c" : c.endsWith(":") ? "al-r" : undefined));
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(cells(lines[i++]));
       out.push(
-        ordered ? (
-          <ol key={out.length} start={start === 1 ? undefined : start}>
-            {lis}
-          </ol>
-        ) : (
-          <ul key={out.length}>{lis}</ul>
-        ),
+        <div class="md-table" key={out.length}>
+          <table>
+            <thead>
+              <tr>
+                {head.map((c, n) => (
+                  <th key={n} class={align[n]}>
+                    {inline(c)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, rn) => (
+                <tr key={rn}>
+                  {head.map((_, n) => (
+                    <td key={n} class={align[n]}>
+                      {inline(r[n] || "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
       );
       continue;
     }
@@ -138,7 +246,7 @@ export function inline(s: string): ComponentChildren[] {
         flush();
         let code = s.slice(i + n, end);
         if (code.length > 2 && code[0] === " " && code[code.length - 1] === " ") code = code.slice(1, -1);
-        out.push(<code key={out.length}>{code}</code>);
+        out.push(codeRef(code, out.length) || <code key={out.length}>{code}</code>);
         i = end + n;
         continue;
       }
@@ -223,6 +331,7 @@ export function inline(s: string): ComponentChildren[] {
 /** Plain text for one-line previews. */
 export function plain(s: string): string {
   return s
+    .replace(/<!--[\s\S]*?(-->|$)/g, " ")
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[*_`#>]+/g, "")

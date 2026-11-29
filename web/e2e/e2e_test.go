@@ -268,7 +268,7 @@ func TestReviewFlow(t *testing.T) {
 	if hash != "#/pr/acme/payments/482" || token == "" {
 		t.Fatalf("after auth: hash %q, token %q", hash, token)
 	}
-	h.waitJS("workspace ready", `document.getElementById('workspace-pill').textContent.includes('Worktree ready')`)
+	h.waitJS("workspace ready", `!document.getElementById('workspace-pill')`)
 	if s := h.text("#agent-pill"); s != "Agent: Claude Code · idle" {
 		t.Errorf("agent pill = %q", s)
 	}
@@ -307,8 +307,8 @@ func TestReviewFlow(t *testing.T) {
 
 	// 3. Ask AI.
 	h.click(`.sel-bar button[data-act="ask"]`)
-	h.waitJS("ask box focused", `document.activeElement && document.activeElement.closest('.composer-box.ask')`)
-	h.run(chromedp.SendKeys(`.composer-box.ask textarea`, "Are the error cases handled?", chromedp.ByQuery))
+	h.waitJS("ask box focused", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	h.run(chromedp.SendKeys(`.line-composer.ask textarea`, "Are the error cases handled?", chromedp.ByQuery))
 	h.key(kb.Enter, input.ModifierCtrl)
 	h.waitJS("the thread", `document.querySelector('.ai-thread:not(.pr-level) .msg-q')`)
 	if h.count("#diff tr.sel") != 0 {
@@ -329,8 +329,8 @@ func TestReviewFlow(t *testing.T) {
 	// 5. Allow the permission; the answer streams and two proposals arrive.
 	h.click(`.perm button[data-act="allow"]`)
 	h.waitJS("answer done", `document.querySelectorAll('.ai-thread:not(.pr-level) .finding').length === 2 && document.querySelector('.ai-thread:not(.pr-level) .msg-a.st-done')`)
-	if s := h.text(".ai-thread:not(.pr-level) .tools .more"); s != "+3 steps" {
-		t.Errorf("tool steps should fold to +3 steps, got %q", s)
+	if s := h.text(".ai-thread:not(.pr-level) .tools .more"); s != "+4 steps" {
+		t.Errorf("tool steps should fold to +4 steps, got %q", s)
 	}
 	if s := h.text(".perm.done"); !strings.Contains(s, "allowed once") {
 		t.Errorf("permission outcome %q", s)
@@ -380,10 +380,10 @@ func TestReviewFlow(t *testing.T) {
 	h.gutter("mouseup", 0, 66, true)
 	h.blur()
 	h.key("c")
-	h.waitJS("comment box", `document.activeElement && document.activeElement.closest('.composer-box.comment')`)
-	h.run(chromedp.SendKeys(`.composer-box.comment textarea`, "Nice and small.", chromedp.ByQuery))
+	h.waitJS("comment box", `document.activeElement && document.activeElement.closest('.line-composer.comment')`)
+	h.run(chromedp.SendKeys(`.line-composer.comment textarea`, "Nice and small.", chromedp.ByQuery))
 	h.key(kb.Enter, input.ModifierCtrl)
-	h.waitJS("own draft", `document.querySelector('[data-act="drafts"] .count').textContent === "4" && !document.querySelector('.composer-box')`)
+	h.waitJS("own draft", `document.querySelector('[data-act="drafts"] .count').textContent === "4" && !document.querySelector('.line-composer')`)
 
 	// j/k move between files.
 	h.blur()
@@ -499,7 +499,8 @@ func TestOwnPRLightThemeAndErrors(t *testing.T) {
 	h.gutter("mousedown", 0, 68, true)
 	h.gutter("mouseup", 0, 68, true)
 	h.blur()
-	h.key("1")
+	h.key("a")
+	h.click(`.line-composer button[data-act="chip"]`)
 	h.waitJS("permission", `document.querySelector('.perm button[data-act="deny"]')`)
 	h.click(`.perm button[data-act="deny"]`)
 	h.waitJS("answer done", `document.querySelectorAll('.ai-thread:not(.pr-level) .finding').length === 2`)
@@ -530,7 +531,7 @@ func TestOwnPRLightThemeAndErrors(t *testing.T) {
 	h.waitJS("live again", `!document.querySelector('.pill.warn')`)
 	h.srv.SetWorkspace("error", "git fetch failed")
 	h.srv.SetAgentError("The agent CLI is not logged in. Run `claude` once to log in.")
-	h.waitJS("errors shown", `document.getElementById('workspace-pill').textContent.includes('git fetch failed') && document.querySelector('.banner.danger')`)
+	h.waitJS("errors shown", `document.querySelector('[data-banner="workspace"]').textContent.includes('git fetch failed') && document.querySelector('[data-banner="agent"]')`)
 	h.shot("errors")
 
 	h.noConsoleErrors()
