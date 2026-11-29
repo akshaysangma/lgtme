@@ -72,7 +72,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 ## 5. Findings and drafts
 | Feature | Priority |
 |---|---|
-| The agent reports comment-worthy issues as **findings** through LGTMe's MCP tool (file, lines, severity, comment text, quoted line for validation) | MVP |
+| The agent reports comment-worthy issues as **findings** through LGTMe's MCP tool (file, lines, severity, comment text, quoted line for validation; a line number a few lines off is corrected from the quoted line) | MVP |
 | Findings arrive as **proposals** you accept, edit or dismiss (with Undo); accepted ones become drafts labeled as from the agent or written by you | MVP |
 | Write your own draft on any selection | MVP |
 | Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |

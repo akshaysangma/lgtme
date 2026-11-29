@@ -196,6 +196,11 @@ func (f File) LineText(side Side, line int) (string, bool)
 // the quoted text and returns *AnchorError with Suggest set. FileLevel anchors need only the path.
 func Validate(files []File, a Anchor, quoted string) error
 type AnchorError struct { Reason string; Suggest *Anchor }
+// Reanchor places an anchor by its quote when the line number is a little off: the line on the
+// same side within ReanchorWindow (10) lines of the end line whose trimmed text equals the quote's
+// last non-blank line; only a unique match counts. A range keeps its length when the shifted range
+// is valid, else becomes that one line. The result always passes Validate.
+func Reanchor(files []File, a Anchor, quoted string) (Anchor, bool)
 ```
 
 ### `internal/github` additions (helper C)
@@ -350,7 +355,8 @@ Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streamin
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
               state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
-            state: "proposed"|"accepted"|"dismissed"|"posted", draftId?}
+            state: "proposed"|"accepted"|"dismissed"|"posted", draftId?,
+            agentAnchor?}                       // the anchor the agent gave, when LGTMe placed it by quoted_line
 Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
 DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
                 items: {kind: "type"|"function"|"interface"|"flow"|"config"|"other", name,
@@ -379,6 +385,13 @@ noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, tex
 `agent.state`, `workspace.state`, `design.upserted` (a `DesignReport`), `pr.updated` (`{headSha, previousHeadSha}`: a refresh saw new
 commits), `ping`. HTTP replies can be older than events already received; clients should prefer the
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
+
+Findings: `mcp__lgtme__propose_comment` (`{path, side, start_line, end_line, quoted_line, severity,
+body, evidence}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
+the quoted line nearby, the proposal is placed there and keeps the agent's anchor in `agentAnchor`
+(store migration 7, `proposals.agent_anchor`); the tool's reply names both lines, and the UI only
+mentions it in the location's tooltip. Otherwise the agent gets the error, with a suggestion when the
+quoted text is elsewhere in the file, or the file's commentable line ranges on that side.
 
 Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
 (`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}],

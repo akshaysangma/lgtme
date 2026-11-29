@@ -73,7 +73,18 @@ func FuzzParsePatch(f *testing.F) {
 		// Validate must not panic on anchors around the parsed lines either.
 		for _, side := range []Side{Left, Right} {
 			for _, line := range []int{0, 1, 2, 5} {
-				_ = Validate([]File{file}, Anchor{Path: "f", StartSide: side, StartLine: 1, Side: side, Line: line}, "x")
+				a := Anchor{Path: "f", StartSide: side, StartLine: 1, Side: side, Line: line}
+				_ = Validate([]File{file}, a, "x")
+				// A re-anchored comment always lands on a valid place.
+				for _, h := range file.Hunks {
+					for _, l := range h.Lines {
+						if got, ok := Reanchor([]File{file}, a, l.Text); ok {
+							if err := Validate([]File{file}, got, l.Text); err != nil {
+								t.Fatalf("Reanchor(%+v, %q) = %+v, which doesn't validate: %v", a, l.Text, got, err)
+							}
+						}
+					}
+				}
 			}
 		}
 	})

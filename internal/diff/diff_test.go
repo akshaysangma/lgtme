@@ -329,3 +329,53 @@ func TestValidateQuotedMismatch(t *testing.T) {
 		})
 	}
 }
+
+func TestReanchor(t *testing.T) {
+	files := []File{
+		mustFile(t, "fetch.go", multiHunk),
+		mustFile(t, "dup.md", patch("@@ -0,0 +1,4 @@", "+- x", "+- y", "+- x", "+- z")),
+	}
+	tests := []struct {
+		name   string
+		a      Anchor
+		quoted string
+		want   *Anchor // nil: not re-anchored
+	}{
+		{"off by one", Anchor{Path: "fetch.go", Side: Right, Line: 12},
+			"defer resp.Body.Close()", &Anchor{Path: "fetch.go", Side: Right, Line: 13}},
+		{"line not in the diff", Anchor{Path: "fetch.go", Side: Right, Line: 9},
+			"  defer resp.Body.Close()  ", &Anchor{Path: "fetch.go", Side: Right, Line: 13}},
+		{"multi-line quote uses its last line", Anchor{Path: "fetch.go", Side: Right, Line: 11},
+			"resp, err := http.Get(url)\ndefer resp.Body.Close()\n", &Anchor{Path: "fetch.go", Side: Right, Line: 13}},
+		{"LEFT side", Anchor{Path: "fetch.go", Side: Left, Line: 9},
+			"}", &Anchor{Path: "fetch.go", Side: Left, Line: 12}},
+		{"range keeps its length", Anchor{Path: "fetch.go", StartSide: Right, StartLine: 2, Side: Right, Line: 3},
+			`"net/http"`, &Anchor{Path: "fetch.go", StartSide: Right, StartLine: 3, Side: Right, Line: 4}},
+		{"range collapses when the shifted start isn't in the hunk", Anchor{Path: "fetch.go", StartLine: 1, Side: Right, Line: 4},
+			"defer resp.Body.Close()", &Anchor{Path: "fetch.go", Side: Right, Line: 13}},
+		{"too far away", Anchor{Path: "fetch.go", Side: Right, Line: 2}, "defer resp.Body.Close()", nil},
+		{"only the same side", Anchor{Path: "fetch.go", Side: Right, Line: 4}, `import "net/http"`, nil},
+		{"two matches nearby", Anchor{Path: "dup.md", Side: Right, Line: 4}, "- x", nil},
+		{"blank quote", Anchor{Path: "fetch.go", Side: Right, Line: 5}, "  \n", nil},
+		{"no quote", Anchor{Path: "fetch.go", Side: Right, Line: 12}, "", nil},
+		{"file level", Anchor{Path: "fetch.go", FileLevel: true}, "}", nil},
+		{"unknown file", Anchor{Path: "nope.go", Side: Right, Line: 1}, "}", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := Reanchor(files, tt.a, tt.quoted)
+			if tt.want == nil {
+				if ok {
+					t.Fatalf("re-anchored to %+v", got)
+				}
+				return
+			}
+			if !ok || !reflect.DeepEqual(got, *tt.want) {
+				t.Fatalf("Reanchor = %+v, %v; want %+v", got, ok, *tt.want)
+			}
+			if err := Validate(files, got, tt.quoted); err != nil {
+				t.Errorf("result doesn't validate: %v", err)
+			}
+		})
+	}
+}

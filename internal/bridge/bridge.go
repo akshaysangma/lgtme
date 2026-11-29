@@ -37,7 +37,7 @@ type ProposeArgs struct {
 	Side       string `json:"side" jsonschema:"RIGHT for new or unchanged lines (new line numbers), LEFT for removed lines (old line numbers)"`
 	StartLine  int    `json:"start_line" jsonschema:"first line of the range (same as end_line for one line)"`
 	EndLine    int    `json:"end_line" jsonschema:"last line of the range; the comment is anchored here"`
-	QuotedLine string `json:"quoted_line" jsonschema:"exact text of end_line, used to check the anchor"`
+	QuotedLine string `json:"quoted_line" jsonschema:"exact text of end_line, used to check the anchor; if end_line is a few lines off, the comment is placed on the nearby line with this text"`
 	Severity   string `json:"severity" jsonschema:"blocker, major, minor or nit"`
 	Body       string `json:"body" jsonschema:"the review comment in Markdown, written to the PR author"`
 	Evidence   string `json:"evidence" jsonschema:"the code, test output or reasoning that shows the problem"`

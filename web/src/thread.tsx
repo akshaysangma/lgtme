@@ -402,7 +402,11 @@ function ProposalCard({ p }: { p: Proposal }) {
       <div class="fh">
         <SevChip s={p.severity} />
         <span class="ftag">Finding</span>
-        <button class="loc link" onClick={() => jumpTo(p.anchor)} title="Show in the diff">
+        <button
+          class="loc link"
+          onClick={() => jumpTo(p.anchor)}
+          title={p.agentAnchor ? `Show in the diff (placed on the line the AI quoted; it said line ${p.agentAnchor.line})` : "Show in the diff"}
+        >
           {anchorLabel(p.anchor)}
         </button>
         <span class="spacer" />

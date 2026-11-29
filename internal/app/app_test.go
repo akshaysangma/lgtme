@@ -146,7 +146,7 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 		return agent.Result{}, err
 	}
 	// A wrong anchor is reported back to the agent with a suggestion.
-	if _, err := h.Propose(ctx, s.key, bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 1, EndLine: 1, QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "x", Evidence: "y"}); err == nil {
+	if _, err := h.Propose(ctx, s.key, bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 1, EndLine: 1, QuotedLine: "func A() int { return 1 }", Severity: "minor", Body: "x", Evidence: "y"}); err == nil || !strings.Contains(err.Error(), "LEFT line 3") {
 		return agent.Result{}, errors.New("expected an anchor error")
 	}
 	dec, _ := h.Approve(ctx, s.key, bridge.ApproveArgs{ToolName: "WebFetch", Input: map[string]any{"url": "https://example.com"}})
@@ -602,6 +602,36 @@ func TestAllowForThisPRAnswersPendingDuplicates(t *testing.T) {
 	}
 	manualPerms.Store(false)
 	<-done
+}
+
+// A line number that's a little off is corrected from the quoted text; the
+// proposal records the anchor the agent gave.
+func TestProposeReanchorsByQuotedLine(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	h := e.app.Bridge()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	text, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 1, EndLine: 1,
+		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Why 2?", Evidence: "magic number"})
+	if err != nil || !strings.Contains(text, "line 3, where the quoted text is, not line 1") {
+		t.Fatalf("propose = %q, %v", text, err)
+	}
+	props := e.view(t).Proposals
+	if len(props) != 1 {
+		t.Fatalf("proposals = %+v", props)
+	}
+	p := props[0]
+	if p.Anchor.Line != 3 || p.Anchor.StartLine != 0 || p.AgentAnchor == nil || p.AgentAnchor.Line != 1 {
+		t.Fatalf("anchor %+v, agent anchor %+v", p.Anchor, p.AgentAnchor)
+	}
+	// No quoted text nearby: the agent is told which lines it can use.
+	_, err = h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 7, EndLine: 7,
+		QuotedLine: "not in the file", Severity: "minor", Body: "b", Evidence: "e"})
+	if err == nil || !strings.Contains(err.Error(), "RIGHT lines of a.go in the diff: 1-3") {
+		t.Fatalf("err = %v", err)
+	}
 }
 
 func TestIdlePRsAreForgotten(t *testing.T) {
