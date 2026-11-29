@@ -1,0 +1,50 @@
+name: Fuzz
+
+# Nightly native Go fuzzing, ~2 minutes per target. A failing input is saved
+# under <pkg>/testdata/fuzz/<target>/ and uploaded as an artifact; commit it
+# to keep it as a regression test (plain `go test` replays it).
+on:
+  schedule:
+    - cron: "23 3 * * *" # 03:23 UTC nightly
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: ./internal/update, target: FuzzParseVersion }
+          - { pkg: ./internal/update, target: FuzzCompareVersions }
+          - { pkg: ./internal/github, target: FuzzParsePRRef }
+          - { pkg: ./internal/claude, target: FuzzEventDecode }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          PKG: ${{ matrix.pkg }}
+          TARGET: ${{ matrix.target }}
+        run: go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime=2m "$PKG"
+
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashers-${{ matrix.target }}
+          path: ${{ matrix.pkg }}/testdata/fuzz/${{ matrix.target }}
+          if-no-files-found: warn
+          retention-days: 30
