@@ -41,6 +41,18 @@ func TestCategorize(t *testing.T) {
 		".claude/settings.json": "", ".claude/commands/review.md": "", ".cursor/rules/go.mdc": "", ".gemini/settings.json": "",
 		".codex/config.toml": "", ".agents/reviewer.md": "", ".opencode/agent/review.md": "", "prompts/review.md": "",
 		"internal/prompts/system.txt": "",
+		// never hidden: skills, Copilot instructions, prompts, agents and chat modes, commands
+		"SKILL.md": "", "skills/review/SKILL.md": "", ".claude/skills/go/skill.md": "", "docs/Skill.md": "", "tools/skills/lint/README.md": "",
+		"skills/review.md": "", ".github/instructions/go.instructions.md": "", ".github/prompts/review.prompt.md": "",
+		".github/agents/reviewer.agent.md": "", ".github/chatmodes/plan.chatmode.md": "", "web/src/api.instructions.md": "",
+		"docs/review.prompt.md": "", "commands/deploy.md": "", "docs/commands/run.mdc": "", "agents/reviewer.md": "",
+		"internal/agents/README.md": "",
+		// ...but code in such folders follows the usual rules
+		"internal/agents/registry.go": "", "internal/agents/registry_test.go": "tests", "web/src/commands/run.ts": "",
+		"internal/skills/testdata/a.json": "tests",
+		// never hidden: files that run commands on their own
+		".vscode/tasks.json": "", ".vscode/launch.json": "", ".devcontainer/devcontainer.json": "", ".devcontainer.json": "",
+		".pre-commit-config.yaml": "", ".husky/pre-commit": "", ".husky/commit-msg": "", "lefthook.yml": "", "lefthook.yaml": "",
 		// never hidden: CI
 		".github/workflows/ci.yml": "", ".github/workflows/release.yaml": "", ".gitlab-ci.yml": "", ".circleci/config.yml": "",
 		// never hidden: CODEOWNERS and licences
@@ -77,9 +89,9 @@ func TestCategorize(t *testing.T) {
 		// config: editor, lint, format and tooling settings only
 		".editorconfig": "config", ".prettierrc": "config", ".prettierrc.json": "config", ".eslintrc.json": "config", ".eslintrc.cjs": "config",
 		"eslint.config.js": "config", "tsconfig.json": "config", "web/tsconfig.base.json": "config", ".golangci.yml": "config",
-		".vscode/settings.json": "config", ".devcontainer/devcontainer.json": "config", ".github/ISSUE_TEMPLATE/bug.yml": "config",
+		".vscode/settings.json": "config", ".github/ISSUE_TEMPLATE/bug.yml": "config",
 		".github/ISSUE_TEMPLATE/feature.md": "config", ".github/dependabot.yml": "config", "renovate.json": "config",
-		".pre-commit-config.yaml": "config", ".gitignore": "config",
+		".gitignore": "config", ".vscode/extensions.json": "config", ".devcontainer/README.md": "config",
 		// plain YAML, TOML and INI aren't config
 		"config.toml": "", "setup.ini": "", "app/settings.yaml": "", "mkdocs.yml": "", ".github/actions/setup/action.yml": "",
 		// generated (wins over the others)

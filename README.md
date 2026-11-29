@@ -70,7 +70,7 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Helps you read.** Split view for old and new side by side, rendered Markdown
   with changes marked, keyboard navigation, and "viewed" progress per file.
   Tests, docs, config and generated files are hidden by default (toggle them per
-  PR, or change your default), but agent instruction files and CI workflows
+  PR, or change your default), but agent instructions, skills and CI workflows
   always show, and a finding or permission request in a hidden file is never buried.
 
 ## Get started

@@ -346,7 +346,11 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   each path gets at most one kind; everything else is code and never hidden.
   - **Never hidden**, whatever the rules say: agent instructions and settings (`CLAUDE.md`,
     `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, anything under `.claude/`,
-    `.cursor/`, `.gemini/`, `.codex/`, `.agents/`, `.opencode/`, `prompts/`); CI (`.github/workflows/`,
+    `.cursor/`, `.gemini/`, `.codex/`, `.agents/`, `.opencode/`, `prompts/`), skills and Copilot files
+    (`SKILL.md`, `*.instructions.md`, `*.prompt.md`, `*.agent.md`, `*.chatmode.md`, and Markdown under
+    `skills/`, `commands/` or `agents/` at any depth); files that run commands on their own
+    (`.vscode/tasks.json`, `.vscode/launch.json`, `devcontainer.json`, `.pre-commit-config.yaml`,
+    `.husky/`, `lefthook.yml`); CI (`.github/workflows/`,
     `.gitlab-ci.yml`, `.circleci/`); `CODEOWNERS`; licences; dependency manifests (`package.json`,
     `go.mod`, `Cargo.toml`, `pyproject.toml`, `requirements*.txt`, `Gemfile`, `pom.xml`,
     `build.gradle*`); Docker, compose, `*.tf`, nginx/apache `.conf` and the non-code files under
@@ -361,8 +365,8 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     `tests/`, `__tests__/`, `testdata/`; non-code files under `e2e/` (code there only by name); Ruby
     files under `spec/`.
   - **config** means editor, lint, format and tooling settings only (`.editorconfig`, prettier,
-    eslint, `tsconfig*.json`, `.golangci.yml`, `.vscode/`, `.devcontainer/`,
-    `.github/ISSUE_TEMPLATE/`, `.github/dependabot.yml`, renovate, `.pre-commit-config.yaml`…).
+    eslint, `tsconfig*.json`, `.golangci.yml`, the rest of `.vscode/` and `.devcontainer/`,
+    `.github/ISSUE_TEMPLATE/`, `.github/dependabot.yml`, renovate…).
     Plain YAML, TOML and INI aren't hidden.
   - **docs**: Markdown, MDX, reST, changelogs, and doc-like files (text, images) under `docs/`;
     code under `docs/` is code.
