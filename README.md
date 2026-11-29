@@ -94,7 +94,8 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
   until you submit one review, under your name. When the agent is sure of a
   small fix, it comes as a suggested change you can edit, which the author
-  applies on GitHub in one click.
+  applies on GitHub in one click. For a second opinion, "Ask fresh" asks the
+  same agent in a new session that hasn't seen your conversation.
 - **Asks before it acts.** Reading the PR is silent. Running anything (tests, a
   build, a web fetch) asks first, with the full command shown when the agent
   sends it, and "Allow once", "Allow for this PR" or "Deny". What you allow runs
