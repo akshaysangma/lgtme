@@ -146,6 +146,8 @@ type AgentState struct {
 	State          string      `json:"state"`
 	Error          string      `json:"error,omitempty"`
 	PermissionMode string      `json:"permissionMode,omitempty"` // "default": LGTMe asks; else the user's Claude Code setting
+	SessionID      string      `json:"sessionId,omitempty"`
+	ResumeCommand  string      `json:"resumeCommand,omitempty"`
 	Model          *ModelState `json:"model,omitempty"`
 }
 
@@ -235,7 +237,8 @@ type Options struct {
 	WithClutter  bool   // add linter settings (LintPath) and a changelog: config and docs files
 
 	// The model picker: Agent is "" (Claude Code: sonnet, opus, haiku and any
-	// name) or "opencode" (a long list, switched live). EnvModel acts as
+	// name), "opencode" (a long list, switched live) or "codex" (no terminal
+	// resume command, otherwise like Claude Code). EnvModel acts as
 	// LGTME_AGENT_MODEL; ModelSwitch overrides what a switch does (live,
 	// resume, new, none). A model containing "bogus" is refused when asked.
 	Agent       string
@@ -284,6 +287,7 @@ type Server struct {
 	modelErr    map[string]string // by PR
 	modelReqs   []ModelRequest
 	lastPR      string // the PR last viewed, for agent.state events
+	terminals   int    // POST …/terminal calls
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).
@@ -316,8 +320,11 @@ func New(dist fs.FS, opt Options) *Server {
 		prModels:  map[string]*string{},
 		modelErr:  map[string]string{},
 	}
-	if opt.Agent == "opencode" {
+	switch opt.Agent {
+	case "opencode":
 		s.agent.Name = "OpenCode"
+	case "codex":
+		s.agent.Name = "Codex"
 	}
 	for _, p := range []PRInfo{
 		{Owner: "acme", Repo: "payments", Number: 482, Title: "Add retrying HTTP client for upstream fetches", Author: "priya-k", BaseRef: "main", HeadRef: "priya/retrying-fetch", HeadSha: "9c41e7a2b8d4e6f0a13c5b7d9e1f2a3b4c5d6e7f", Body: prBody},
@@ -343,8 +350,9 @@ func New(dist fs.FS, opt Options) *Server {
 	time.AfterFunc(opt.WorkspaceDelay, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.workspace = WorkspaceState{State: "ready", Worktree: Worktree}
+		s.workspace = WorkspaceState{State: "ready", Worktree: Worktree, Home: CleanHome, HomeKind: "clean"}
 		s.emit("workspace.state", s.workspace)
+		s.emit("agent.state", s.agentFor(s.lastPR))
 	})
 	s.routes()
 	return s
@@ -573,6 +581,7 @@ func (s *Server) SetHome(kind, dir, reason string) {
 	defer s.mu.Unlock()
 	s.workspace = WorkspaceState{State: "ready", Worktree: Worktree, Home: dir, HomeKind: kind, Message: reason}
 	s.emit("workspace.state", s.workspace)
+	s.emit("agent.state", s.agentFor(s.lastPR))
 }
 
 // SetPermissionMode sets the agent's permission mode (as if from the user's Claude Code settings) and announces it.
@@ -678,6 +687,7 @@ func (s *Server) routes() {
 	api("POST /api/prs/{o}/{r}/{n}/threads", s.createThread)
 	api("POST /api/prs/{o}/{r}/{n}/design", s.requestDesign)
 	api("PUT /api/prs/{o}/{r}/{n}/model", s.chooseModel)
+	api("POST /api/prs/{o}/{r}/{n}/terminal", s.continueInTerminal)
 	api("POST /api/threads/{id}/ask", s.ask)
 	api("POST /api/threads/{id}/stop", s.stop)
 	api("POST /api/permissions/{id}", s.decide)
