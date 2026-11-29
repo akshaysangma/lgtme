@@ -543,9 +543,10 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
   (never `--add-dir`, which would load the PR's skills and agent config) or
   `cd '<agent folder>' && opencode -s <id>`; Codex and Gemini CLI get the panel without it until their
-  resume commands are confirmed live (#50). Copy is `aria-disabled` while an answer streams (title "wait
-  for the answer to finish"). After a copy the UI calls `POST …/terminal` and the thread of the PR's
-  latest message shows "Continued in terminal at HH:MM" after that message (kept in the per-PR prefs).
+  resume commands are confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
+  (title "wait for the answer to finish"). Copy first calls `POST …/terminal`; only when that succeeds
+  is the command copied and the thread of the PR's latest message marked "Continued in terminal at
+  HH:MM" after that message (kept in the per-PR prefs). A `409 busy` copies nothing and says to wait.
   Checked against the real CLIs without a model call (Claude Code 2.1.332, OpenCode 2.4.2): `claude
   --resume` finds the session only from its folder (`~/.claude/projects/<folder key>/<id>.jsonl`;
   from another folder: "No conversation found") and keeps the same id; the flags parse; an ACP

@@ -254,40 +254,41 @@ type Server struct {
 
 	agentMu sync.Mutex // one answer at a time, like a single agent session
 
-	mu          sync.Mutex
-	keys        map[string]bool
-	tokens      map[string]bool
-	seq         int64
-	nextID      int
-	subs        map[chan []byte]bool
-	prs         map[string]*PRInfo
-	files       []File
-	threads     map[string]*Thread
-	threadOrder []string
-	perms       map[string]*Permission
-	props       map[string]*Proposal
-	propOrder   []string
-	drafts      map[int64]*Draft
-	nextDraft   int64
-	cancels     map[string]context.CancelFunc
-	ctxs        map[string]context.Context
-	agent       AgentState
-	workspace   WorkspaceState
-	submits     []SubmitRequest
-	views       int
-	failViews   int
-	held        [][]byte
-	hold        bool
-	foreign     []ForeignComment
-	design      map[string]*DesignReport // by PR
-	home        homeState
-	prModels    map[string]*string // by PR: nil follows the default
-	defModel    string
-	activeModel string
-	modelErr    map[string]string // by PR
-	modelReqs   []ModelRequest
-	lastPR      string // the PR last viewed, for agent.state events
-	terminals   int    // POST …/terminal calls
+	mu           sync.Mutex
+	keys         map[string]bool
+	tokens       map[string]bool
+	seq          int64
+	nextID       int
+	subs         map[chan []byte]bool
+	prs          map[string]*PRInfo
+	files        []File
+	threads      map[string]*Thread
+	threadOrder  []string
+	perms        map[string]*Permission
+	props        map[string]*Proposal
+	propOrder    []string
+	drafts       map[int64]*Draft
+	nextDraft    int64
+	cancels      map[string]context.CancelFunc
+	ctxs         map[string]context.Context
+	agent        AgentState
+	workspace    WorkspaceState
+	submits      []SubmitRequest
+	views        int
+	failViews    int
+	held         [][]byte
+	hold         bool
+	foreign      []ForeignComment
+	design       map[string]*DesignReport // by PR
+	home         homeState
+	prModels     map[string]*string // by PR: nil follows the default
+	defModel     string
+	activeModel  string
+	modelErr     map[string]string // by PR
+	modelReqs    []ModelRequest
+	lastPR       string // the PR last viewed, for agent.state events
+	terminals    int    // POST …/terminal calls
+	terminalBusy bool   // RefuseTerminal
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).

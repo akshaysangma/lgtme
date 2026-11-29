@@ -197,6 +197,12 @@ export function messagesOf(threadId: ID): Signal<Message[]> {
   return s;
 }
 
+/** An answer is queued or being written somewhere in the PR (its one agent session is in use). */
+export const answerRunning = computed(() => {
+  for (const k of threads.value.keys()) if (messagesOf(k).value.some((m) => m.status === "queued" || m.status === "streaming")) return true;
+  return false;
+});
+
 /** The PR's latest message and its thread: where its one conversation was last. */
 export function latestMessage(): { thread: string; message: string } | null {
   // Server ids are increasing numbers; the dev server's are "m<n>".

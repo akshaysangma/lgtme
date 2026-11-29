@@ -191,6 +191,14 @@ func (s *Server) chooseModel(w http.ResponseWriter, r *http.Request) (any, *apiE
 	return a, nil
 }
 
+// RefuseTerminal makes POST …/terminal answer 409 busy, as when a question
+// starts between the UI's last update and the copy.
+func (s *Server) RefuseTerminal(refuse bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.terminalBusy = refuse
+}
+
 // TerminalCopies is how often the UI reported copying the resume command.
 func (s *Server) TerminalCopies() int {
 	s.mu.Lock()
@@ -205,7 +213,7 @@ func (s *Server) continueInTerminal(w http.ResponseWriter, r *http.Request) (any
 	if e != nil {
 		return nil, e
 	}
-	if s.agent.State == "busy" {
+	if s.agent.State == "busy" || s.terminalBusy {
 		return nil, &apiErr{status: http.StatusConflict, code: "busy", msg: "Wait for the answer to finish, then copy the command again."}
 	}
 	s.terminals++

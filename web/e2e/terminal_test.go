@@ -98,6 +98,17 @@ func TestContinueInTerminal(t *testing.T) {
 		t.Fatalf("after the answer: aria-disabled %q", d)
 	}
 	h.shot("command")
+
+	// A question that started since (the server says busy): nothing is copied or marked.
+	h.srv.RefuseTerminal(true)
+	h.allow = append(h.allow, "409 (Conflict)")
+	h.click(btn)
+	h.waitJS("busy toast", `document.querySelector('.toasts').textContent.includes('wait for the answer to finish')`)
+	if h.str(`String(window.__copied || "")`) != "" || h.count(`[data-note="terminal"]`) != 0 || h.srv.TerminalCopies() != 0 {
+		t.Fatal("copied or marked although LGTMe refused")
+	}
+	h.shot("refused")
+	h.srv.RefuseTerminal(false)
 	h.click(btn)
 	h.waitJS("copied", `window.__copied`)
 	if c := h.str(`window.__copied`); c != want {

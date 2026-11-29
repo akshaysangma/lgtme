@@ -4,11 +4,11 @@
 // Esc and outside clicks close the panel and focus returns to the pill.
 import { signal } from "@preact/signals";
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { Icon, Spinner } from "./bits";
 import { modelLabel } from "./model";
 import { setTerminalMark } from "./prefs";
-import { agent, latestMessage, prRef, workspace } from "./store";
+import { agent, answerRunning, latestMessage, prRef, workspace } from "./store";
 import { toast, toastError } from "./ui";
 
 export const agentMenuOpen = signal(false);
@@ -96,7 +96,7 @@ function AgentMenu({ onClose }: { onClose: (refocus: boolean) => void }) {
   const cmdRef = useRef<HTMLElement>(null);
   const a = agent.value;
   const w = workspace.value;
-  const busy = a.state === "busy" || a.state === "starting";
+  const busy = a.state === "busy" || a.state === "starting" || answerRunning.value;
 
   useLayoutEffect(() => {
     box.current?.focus();
@@ -124,6 +124,15 @@ function AgentMenu({ onClose }: { onClose: (refocus: boolean) => void }) {
     const r = prRef.value;
     const cmd = a.resumeCommand;
     if (busy || !r || !cmd) return;
+    // LGTMe first stops its own copy of the agent; it refuses while an answer
+    // runs or waits (one may have started since the panel last rendered).
+    try {
+      agent.value = await api.continueInTerminal(r);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "busy") toast("Not copied: wait for the answer to finish.", "error");
+      else toastError("Not copied")(e);
+      return;
+    }
     if (!(await copyText(cmd, cmdRef.current))) {
       toast("Couldn't copy the command. Select it and copy it yourself.", "error");
       return;
@@ -131,11 +140,6 @@ function AgentMenu({ onClose }: { onClose: (refocus: boolean) => void }) {
     const at = latestMessage();
     if (at) setTerminalMark({ thread: at.thread, after: at.message, at: Date.now() });
     toast("Copied. Paste it in a terminal to continue this conversation there.");
-    try {
-      agent.value = await api.continueInTerminal(r);
-    } catch (e) {
-      toastError("LGTMe couldn't stop its copy of the agent; its next answer may miss what you do in the terminal")(e);
-    }
   };
 
   const mode = !a.permissionMode ? "" : a.permissionMode === "default" ? "asks before actions" : MODES[a.permissionMode] || a.permissionMode;
