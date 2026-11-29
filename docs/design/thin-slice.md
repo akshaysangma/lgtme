@@ -215,10 +215,12 @@ Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
 Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
 DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
                 items: {kind: "type"|"function"|"interface"|"flow"|"config"|"other", name,
-                        change: "added"|"changed"|"removed", signature?, note?, anchor: Anchor,
-                        unanchored?}[],                           // unanchored: the line isn't in the diff; links to the file
-                flow: {label, anchor?, unanchored?}[],              // the call flow, in order; steps may be outside the PR
+                        change: "added"|"changed"|"removed", path, line, side, signature?, note?,
+                        unanchored?}[],
+                flow: {label, path?, line?, side?, unanchored?}[],  // the call flow, in order; steps may be outside the PR
                 concerns: string[]}                                 // design-level observations, phrased neutrally
+// Items and flow steps follow one rule: anchored → links to its line; unanchored and in a file the
+// PR changes → links to the file; in a file the PR doesn't change (flow only) → plain text.
 ```
 Ids are numbers except permission ids (strings). Event types (`data` is the full object unless
 noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, text}` to append),
@@ -228,12 +230,19 @@ commits), `ping`. HTTP replies can be older than events already received; client
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
 
 Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
-(`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}], flow?: [{label, path?, line?}],
-concerns?: [string]}`). LGTMe checks every item against the PR's files: an unknown kind or change, an empty
-name or a file the PR doesn't change is refused (all problems listed together, so the agent can fix them
-in one call); a line outside the diff is kept but marked `unanchored`. Reports are stored per PR and head
-(store migration 5, `design_reports`); a newer report for the same head replaces the older one, and a
-report for an older head is shown as outdated.
+(`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}],
+flow?: [{label, path?, line?, side?}], concerns?: [string]}`). `kind` and `change` are enums in the
+tool's schema (`type|function|interface|flow|config|other`, `added|changed|removed`); any other value is
+refused with the list of valid ones. Items and flow steps are anchored by one rule: `side` defaults to
+RIGHT (LEFT for a removed item); a negative line, a bad side or a path outside the repository is refused;
+the place is **unanchored** if there is no line, the line isn't in the diff, the file isn't one the PR
+changes, or (items only) the line doesn't contain the last identifier of `name` as a whole word.
+Unanchored places are kept as the agent wrote them, never moved. An item in a file the PR doesn't change
+is refused (put such code in `flow`). Refusals are listed together in one error, so the agent can fix
+them in one call; the tool's reply lists every unanchored item and step with the reason, so the agent can
+call again with corrected lines. Reports are stored per PR and head (store migration 5,
+`design_reports`); a newer report for the same head replaces the older one, and a report for an older
+head is shown as outdated.
 
 Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
 silently; writes outside them are denied; anything else asks (unless the user's own agent mode

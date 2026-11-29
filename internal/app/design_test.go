@@ -73,15 +73,18 @@ func (s *designSession) Ask(ctx context.Context, p string, on func(agent.Event))
 		Summary: "A now returns 2.",
 		Items: []bridge.DesignItem{
 			{Kind: "function", Name: "A", Change: "changed", Path: "./a.go", Line: 3, Signature: "func A() int", Note: "returns 2 instead of 1"},
-			{Kind: "func", Name: "A (old)", Change: "removed", Path: "a.go", Line: 3},                     // LEFT by default for removed code
-			{Kind: "other", Name: "far away", Change: "changed", Path: "a.go", Line: 50},                  // not in the diff
-			{Kind: "type", Name: "the package", Change: "changed", Path: "a.go"},                          // no line: the file
-			{Kind: "interface", Name: "wrong side", Change: "added", Path: "a.go", Line: 3, Side: "LEFT"}, // old line 3 is a deletion: fine
+			{Kind: "function", Name: "A", Change: "removed", Path: "a.go", Line: 3},                 // LEFT by default for removed code
+			{Kind: "other", Name: "far away", Change: "changed", Path: "a.go", Line: 50},            // not in the diff
+			{Kind: "type", Name: "a", Change: "changed", Path: "a.go"},                              // no line
+			{Kind: "interface", Name: "B", Change: "added", Path: "a.go", Line: 2},                  // the line doesn't name it
+			{Kind: "type", Name: "(*T).A", Change: "changed", Path: "a.go", Line: 3, Side: "right"}, // the last identifier counts
 		},
 		Flow: []bridge.DesignStep{
 			{Label: "main calls A", Path: "cmd/main.go", Line: 10}, // a file the PR doesn't change
 			{Label: "A returns 2", Path: "a.go", Line: 3},
 			{Label: "the caller prints it"},
+			{Label: "A used to return 1", Path: "a.go", Line: 3, Side: "LEFT"},
+			{Label: "outside the hunk", Path: "a.go", Line: 40},
 		},
 		Concerns: []string{"  A's value is a magic number (a.go:3).  ", ""},
 	})
@@ -147,11 +150,28 @@ func TestDesignRequestAndReport(t *testing.T) {
 	if len(asked) != 1 || !strings.Contains(asked[0], "PR context") || !strings.Contains(asked[0], "mcp__lgtme__report_design") || strings.Contains(asked[0], prompt.DesignQuestion) {
 		t.Fatalf("prompt:\n%v", asked)
 	}
-	if len(errs) != 1 || !strings.Contains(errs[0], `item 1 (A): kind "class-ish"`) || !strings.Contains(errs[0], "item 2 (B): b.go isn't one of the PR's files") || !strings.Contains(errs[0], "call report_design again") {
+	if len(errs) != 1 || !strings.Contains(errs[0], `item 1 (A): kind "class-ish" isn't valid; use one of type, function, interface, flow, config, other`) || !strings.Contains(errs[0], "item 2 (B): b.go isn't one of the PR's files") || !strings.Contains(errs[0], "call report_design again") {
 		t.Fatalf("errors told to the agent: %q", errs)
 	}
-	if len(replies) != 1 || !strings.Contains(replies[0], "5 items, 3 flow steps, 1 concern") || !strings.Contains(replies[0], "far away (a.go:50 RIGHT)") || !strings.Contains(replies[0], "the package (a.go)") {
+	if len(replies) != 1 || !strings.Contains(replies[0], "6 items, 5 flow steps, 1 concern") {
 		t.Fatalf("reply to the agent: %q", replies)
+	}
+	for _, want := range []string{
+		"item 3 (far away) at a.go:50: RIGHT line 50 isn't in the diff",
+		"item 4 (a) at a.go:0: no line given",
+		`item 5 (B) at a.go:2: RIGHT line 2 doesn't contain "B"`,
+		"flow step 1 at cmd/main.go:10: the PR doesn't change this file",
+		"flow step 5 at a.go:40: RIGHT line 40 isn't in the diff",
+		"call report_design again with the corrected line",
+	} {
+		if !strings.Contains(replies[0], want) {
+			t.Errorf("reply to the agent lacks %q:\n%s", want, replies[0])
+		}
+	}
+	for _, unwanted := range []string{"item 1 ", "item 2 ", "item 6 ", "flow step 2 ", "flow step 3 ", "flow step 4 "} {
+		if strings.Contains(replies[0], unwanted) {
+			t.Errorf("reply lists an anchored entry (%q):\n%s", unwanted, replies[0])
+		}
 	}
 
 	v := e.view(t)
@@ -165,28 +185,31 @@ func TestDesignRequestAndReport(t *testing.T) {
 	want := []struct {
 		kind, change, side string
 		line               int
-		fileLevel, loose   bool
+		unanchored         bool
 	}{
-		{"function", "changed", "RIGHT", 3, false, false},
-		{"function", "removed", "LEFT", 3, false, false},
-		{"other", "changed", "RIGHT", 50, false, true},
-		{"type", "changed", "", 0, true, true},
-		{"interface", "added", "LEFT", 3, false, false},
+		{"function", "changed", "RIGHT", 3, false},
+		{"function", "removed", "LEFT", 3, false},
+		{"other", "changed", "RIGHT", 50, true},
+		{"type", "changed", "RIGHT", 0, true},
+		{"interface", "added", "RIGHT", 2, true},
+		{"type", "changed", "RIGHT", 3, false},
 	}
 	if len(d.Items) != len(want) {
 		t.Fatalf("items = %+v", d.Items)
 	}
 	for i, w := range want {
 		it := d.Items[i]
-		if it.Kind != w.kind || it.Change != w.change || it.Anchor.Path != "a.go" || it.Anchor.Side != w.side || it.Anchor.Line != w.line || it.Anchor.FileLevel != w.fileLevel || it.Unanchored != w.loose {
+		if it.Kind != w.kind || it.Change != w.change || it.Path != "a.go" || it.Side != w.side || it.Line != w.line || it.Unanchored != w.unanchored {
 			t.Errorf("item %d = %+v, want %+v", i, it, w)
 		}
 	}
 	if d.Items[0].Signature != "func A() int" || d.Items[0].Note != "returns 2 instead of 1" {
 		t.Errorf("item 0 = %+v", d.Items[0])
 	}
-	if len(d.Flow) != 3 || !d.Flow[0].Unanchored || d.Flow[0].Anchor.Path != "cmd/main.go" || d.Flow[1].Unanchored || d.Flow[1].Anchor.Line != 3 || d.Flow[2].Anchor != nil {
-		t.Errorf("flow = %+v", d.Flow)
+	f := d.Flow
+	if len(f) != 5 || !f[0].Unanchored || f[0].Path != "cmd/main.go" || f[1].Unanchored || f[1].Side != "RIGHT" || f[1].Line != 3 ||
+		f[2].Path != "" || f[2].Unanchored || f[3].Unanchored || f[3].Side != "LEFT" || !f[4].Unanchored {
+		t.Errorf("flow = %+v", f)
 	}
 	if len(d.Concerns) != 1 || d.Concerns[0] != "A's value is a magic number (a.go:3)." {
 		t.Errorf("concerns = %q", d.Concerns)
@@ -199,7 +222,7 @@ func TestDesignRequestAndReport(t *testing.T) {
 		}
 	}
 	seenMu.Unlock()
-	if upserted == nil || upserted.ThreadID != th.ID || len(upserted.Items) != 5 {
+	if upserted == nil || upserted.ThreadID != th.ID || len(upserted.Items) != 6 {
 		t.Fatalf("design.upserted = %+v", upserted)
 	}
 
@@ -246,17 +269,17 @@ func TestBuildDesign(t *testing.T) {
 		}}}},
 		{Path: "big.json", Status: "modified", TooLarge: true},
 	}
-	ok := bridge.DesignItem{Kind: "Method", Name: "F", Change: "New", Path: "/wt/o/r/1/old/name.go", Line: 2}
-	body, notes, err := buildDesign(files, bridge.DesignArgs{Summary: " s ", Items: []bridge.DesignItem{ok,
-		{Kind: "config", Name: "big", Change: "modified", Path: "big.json", Line: 4}}}, "/wt/o/r/1")
+	ok := bridge.DesignItem{Kind: "function", Name: "F", Change: "added", Path: "/wt/o/r/1/old/name.go", Line: 2}
+	body, unanchored, err := buildDesign(files, bridge.DesignArgs{Summary: " s ", Items: []bridge.DesignItem{ok,
+		{Kind: "config", Name: "big", Change: "changed", Path: "big.json", Line: 4}}}, "/wt/o/r/1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body.Summary != "s" || body.Items[0].Kind != "function" || body.Items[0].Change != "added" || body.Items[0].Anchor.Path != "new/name.go" || body.Items[0].Unanchored {
+	if body.Summary != "s" || body.Items[0].Path != "new/name.go" || body.Items[0].Side != "RIGHT" || body.Items[0].Unanchored {
 		t.Fatalf("item 0 = %+v (%q)", body.Items[0], body.Summary)
 	}
-	if !body.Items[1].Unanchored || len(notes.loose) != 1 || len(notes.moved) != 0 || body.Items[1].Change != "changed" {
-		t.Fatalf("item 1 = %+v, notes %+v", body.Items[1], notes)
+	if !body.Items[1].Unanchored || len(unanchored) != 1 || !strings.Contains(unanchored[0], "item 2 (big) at big.json:4: RIGHT line 4 isn't in the diff") {
+		t.Fatalf("item 1 = %+v, unanchored %q", body.Items[1], unanchored)
 	}
 	if body.Flow == nil || body.Concerns == nil {
 		t.Error("flow and concerns must be empty lists, not null")
@@ -275,10 +298,18 @@ func TestBuildDesign(t *testing.T) {
 		"no path":       {Summary: "s", Items: []bridge.DesignItem{{Kind: "type", Name: "T", Change: "added"}}},
 		"escaping step": {Summary: "s", Items: []bridge.DesignItem{ok}, Flow: []bridge.DesignStep{{Label: "x", Path: "../etc/passwd"}}},
 		"empty step":    {Summary: "s", Items: []bridge.DesignItem{ok}, Flow: []bridge.DesignStep{{Path: "a.go"}}},
+		"step side":     {Summary: "s", Items: []bridge.DesignItem{ok}, Flow: []bridge.DesignStep{{Label: "x", Path: "new/name.go", Line: 2, Side: "UP"}}},
+		"alias kind":    {Summary: "s", Items: []bridge.DesignItem{{Kind: "method", Name: "F", Change: "added", Path: "new/name.go", Line: 2}}},
+		"alias change":  {Summary: "s", Items: []bridge.DesignItem{{Kind: "function", Name: "F", Change: "new", Path: "new/name.go", Line: 2}}},
 	} {
 		if _, _, err := buildDesign(files, args, "/wt/o/r/1"); err == nil || !strings.Contains(err.Error(), "call report_design again") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+	if _, _, err := buildDesign(files, bridge.DesignArgs{Summary: "s", Items: []bridge.DesignItem{{Kind: "struct", Name: "F", Change: "modified", Path: "new/name.go", Line: 2}}}, ""); err == nil ||
+		!strings.Contains(err.Error(), `kind "struct" isn't valid; use one of type, function, interface, flow, config, other`) ||
+		!strings.Contains(err.Error(), `change "modified" isn't valid; use one of added, changed, removed`) {
+		t.Errorf("invalid kind and change: %v", err)
 	}
 	// Long text is clipped, not refused.
 	long := strings.Repeat("é", 2000)
@@ -288,9 +319,10 @@ func TestBuildDesign(t *testing.T) {
 	}
 }
 
-// Agents counting diff lines are often off by a line or two: an item is moved
-// to the nearby line that names it, preferring code over comments.
-func TestBuildDesignSnapsToTheNamingLine(t *testing.T) {
+// A line in the diff that doesn't contain the item's name stays where the
+// agent put it, marked unanchored; the name's last identifier must be on the
+// line as a whole word.
+func TestBuildDesignChecksTheLineNamesTheItem(t *testing.T) {
 	src := []string{"package fetch", "", "// RetryingClient wraps a client.", "type RetryingClient struct {", "\thttp *http.Client", "}", "",
 		"// Do sends req.", "func (c *RetryingClient) Do(req *http.Request) error {", "\treturn nil", "}"}
 	h := diff.Hunk{}
@@ -301,26 +333,28 @@ func TestBuildDesignSnapsToTheNamingLine(t *testing.T) {
 	item := func(name string, line int) bridge.DesignItem {
 		return bridge.DesignItem{Kind: "type", Name: name, Change: "added", Path: "retry.go", Line: line}
 	}
-	body, notes, err := buildDesign(files, bridge.DesignArgs{Summary: "s", Items: []bridge.DesignItem{
-		item("RetryingClient", 5),       // one below: back to 4, not the comment at 3
-		item("RetryingClient", 2),       // the code line (4) wins over the nearer comment (3)
-		item("(*RetryingClient).Do", 8), // the comment names Do too, but the code line is preferred
-		item("RetryingClient", 4),       // already right
-		item("the retry loop", 10),      // a description: left alone
-		item("Missing", 6),              // nothing nearby names it: left alone
-		item("Do (retry.go)", 10),       // a trailing qualifier is ignored
+	body, unanchored, err := buildDesign(files, bridge.DesignArgs{Summary: "s", Items: []bridge.DesignItem{
+		item("RetryingClient", 4),       // right
+		item("RetryingClient", 5),       // one off: not moved
+		item("(*RetryingClient).Do", 9), // the last identifier, Do, is on the line
+		item("(*RetryingClient).Do", 4), // RetryingClient is, but Do isn't
+		item("Retrying", 4),             // only part of a word
+		item("http.DefaultClient.Do in sync", 9),
 	}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []int
-	for _, it := range body.Items {
-		got = append(got, it.Anchor.Line)
+	var got []bool
+	for i, it := range body.Items {
+		if it.Line != []int{4, 5, 9, 4, 4, 9}[i] {
+			t.Errorf("item %d moved to line %d", i+1, it.Line)
+		}
+		got = append(got, it.Unanchored)
 	}
-	if want := []int{4, 4, 9, 4, 10, 6, 9}; !slices.Equal(got, want) {
-		t.Fatalf("lines = %v, want %v", got, want)
+	if want := []bool{false, true, false, true, true, true}; !slices.Equal(got, want) {
+		t.Fatalf("unanchored = %v, want %v", got, want)
 	}
-	if len(notes.moved) != 4 || !strings.Contains(notes.moved[0], "RetryingClient (retry.go:5 → 4)") {
-		t.Fatalf("moved = %q", notes.moved)
+	if len(unanchored) != 4 || !strings.Contains(unanchored[0], `item 2 (RetryingClient) at retry.go:5: RIGHT line 5 doesn't contain "RetryingClient"`) {
+		t.Fatalf("unanchored = %q", unanchored)
 	}
 }

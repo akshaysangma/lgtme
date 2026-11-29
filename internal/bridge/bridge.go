@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -52,14 +53,21 @@ type PRFileArgs struct {
 	EndLine   int    `json:"end_line,omitempty" jsonschema:"optional last line"`
 }
 
+// DesignKinds and DesignChanges are the values report_design accepts for an
+// item's kind and change (enums in the tool's schema).
+var (
+	DesignKinds   = []string{"type", "function", "interface", "flow", "config", "other"}
+	DesignChanges = []string{"added", "changed", "removed"}
+)
+
 // DesignItem is one declaration in a PR's design overview.
 type DesignItem struct {
-	Kind      string `json:"kind" jsonschema:"type, function, interface, flow, config or other"`
-	Name      string `json:"name" jsonschema:"the identifier as written in the code, e.g. RetryingClient or (*RetryingClient).Do"`
-	Change    string `json:"change" jsonschema:"added, changed or removed"`
+	Kind      string `json:"kind" jsonschema:"what it is"`
+	Name      string `json:"name" jsonschema:"the identifier as written in the code, e.g. RetryingClient or (*RetryingClient).Do; the line must contain it"`
+	Change    string `json:"change" jsonschema:"what the PR does to it"`
 	Path      string `json:"path" jsonschema:"file path in the PR, relative to the repository root"`
 	Line      int    `json:"line" jsonschema:"line of the declaration: the new line number (side RIGHT), or the old line number with side LEFT for removed code"`
-	Side      string `json:"side,omitempty" jsonschema:"RIGHT (default) for new or unchanged lines, LEFT for removed lines"`
+	Side      string `json:"side,omitempty" jsonschema:"RIGHT for new or unchanged lines, LEFT for removed lines; default RIGHT, or LEFT when change is removed"`
 	Signature string `json:"signature,omitempty" jsonschema:"optional: the declaration on one line, e.g. a function signature or a struct's fields"`
 	Note      string `json:"note,omitempty" jsonschema:"one or two sentences: what it is for and, if changed, what changed"`
 }
@@ -68,7 +76,8 @@ type DesignItem struct {
 type DesignStep struct {
 	Label string `json:"label" jsonschema:"what happens at this step, e.g. sync's main builds a RetryingClient"`
 	Path  string `json:"path,omitempty" jsonschema:"optional file path where it happens, relative to the repository root"`
-	Line  int    `json:"line,omitempty" jsonschema:"optional new-side line number where it happens"`
+	Line  int    `json:"line,omitempty" jsonschema:"optional line number where it happens"`
+	Side  string `json:"side,omitempty" jsonschema:"RIGHT (default) for new or unchanged lines, LEFT for removed lines"`
 }
 
 // DesignArgs is the agent's design overview of the PR.
@@ -205,6 +214,22 @@ func errResult(err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
 }
 
+// designSchema is report_design's input schema: the one inferred from
+// DesignArgs, with kind and change restricted to their values.
+func designSchema() *jsonschema.Schema {
+	sch, err := jsonschema.For[DesignArgs](nil)
+	if err != nil {
+		panic(err) // a static type: fails in every test run, never in use
+	}
+	item := sch.Properties["items"].Items
+	for name, values := range map[string][]string{"kind": DesignKinds, "change": DesignChanges} {
+		for _, v := range values {
+			item.Properties[name].Enum = append(item.Properties[name].Enum, v)
+		}
+	}
+	return sch
+}
+
 // RunMCP serves the LGTMe tools over stdio until the agent closes the stream.
 func RunMCP(ctx context.Context, socketPath, tokenFile, session string) error {
 	tok, err := os.ReadFile(tokenFile) // #nosec G304 -- path passed by LGTMe in the agent's MCP config
@@ -267,7 +292,7 @@ func newMCPServer(c *client) *mcp.Server {
 			}
 			return textResult(text), nil, nil
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "report_design", Description: "Report the design of the PR under review, so the user sees its shape before reading the lines: " +
+	mcp.AddTool(s, &mcp.Tool{Name: "report_design", InputSchema: designSchema(), Description: "Report the design of the PR under review, so the user sees its shape before reading the lines: " +
 		"a short summary, the new, changed and removed types, interfaces and function signatures (each anchored to its declaration in the PR's diff), " +
 		"the call flow the change touches, and any design-level concerns. Read the code first; be factual. Call it once per request; a new call replaces the earlier overview."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a DesignArgs) (*mcp.CallToolResult, any, error) {

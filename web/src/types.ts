@@ -107,25 +107,29 @@ export interface Draft {
 
 export type DesignKind = "type" | "function" | "interface" | "flow" | "config" | "other";
 
-/** A declaration in the design overview. */
-export interface DesignItem {
-  kind: DesignKind;
-  name: string;
-  change: "added" | "changed" | "removed";
-  signature?: string;
-  note?: string;
-  /** The declaration's line (file-level when the agent gave none). */
-  anchor: Anchor;
-  /** The line isn't in the diff: the item links to its file. */
+/** A place in the code the overview points at. Items and flow steps follow one rule:
+ * anchored → its line; unanchored → its file if the PR changes it, else plain text. */
+export interface DesignPlace {
+  path?: string;
+  line?: number; // 0 or absent: no line
+  side?: Side;
+  /** No line, a line outside the diff, a line that doesn't contain the name, or a file the PR doesn't change. */
   unanchored?: boolean;
 }
 
+/** A declaration in the design overview. */
+export interface DesignItem extends DesignPlace {
+  kind: DesignKind;
+  name: string;
+  change: "added" | "changed" | "removed";
+  path: string;
+  signature?: string;
+  note?: string;
+}
+
 /** A step of the call flow the PR touches. */
-export interface DesignStep {
+export interface DesignStep extends DesignPlace {
   label: string;
-  anchor?: Anchor;
-  /** The place isn't in the diff (possibly in a file the PR doesn't change). */
-  unanchored?: boolean;
 }
 
 /** The agent's design overview of the PR (report_design). */

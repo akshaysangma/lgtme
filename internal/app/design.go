@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,29 +23,25 @@ import (
 // changed types, signatures, the call flow it touches), reported through the
 // report_design tool and shown above the diff.
 
-// DesignItem is one declaration in the overview.
+// DesignItem is a declaration as the agent reported it (path, side and text
+// normalised), and whether LGTMe could anchor it to its line.
 type DesignItem struct {
-	Kind      string       `json:"kind"`   // type | function | interface | flow | config | other
-	Name      string       `json:"name"`   // as written in the code
-	Change    string       `json:"change"` // added | changed | removed
-	Signature string       `json:"signature,omitempty"`
-	Note      string       `json:"note,omitempty"`
-	Anchor    store.Anchor `json:"anchor"` // the declaration's line; file-level if no line was given
-	// Unanchored: the line isn't in the PR's diff, so the item links to its file.
+	bridge.DesignItem
+	// Unanchored: the line isn't in the diff or doesn't contain the name, so
+	// the item links to its file instead.
 	Unanchored bool `json:"unanchored,omitempty"`
 }
 
-// DesignStep is one step of the call flow.
+// DesignStep is a step of the call flow, anchored by the same rule as items.
 type DesignStep struct {
-	Label  string        `json:"label"`
-	Anchor *store.Anchor `json:"anchor,omitempty"` // nil when no place was given
-	// Unanchored: the place isn't in the PR's diff (it may be in a file the PR
-	// doesn't change).
+	bridge.DesignStep
+	// Unanchored: no line, a line outside the diff, or a file the PR doesn't
+	// change (then shown as plain text).
 	Unanchored bool `json:"unanchored,omitempty"`
 }
 
-// designBody is what gets stored; the rest of DesignReport comes from the row.
-type designBody struct {
+// DesignBody is the overview itself, as stored.
+type DesignBody struct {
 	Summary  string       `json:"summary"`
 	Items    []DesignItem `json:"items"`
 	Flow     []DesignStep `json:"flow"`
@@ -54,14 +51,11 @@ type designBody struct {
 // DesignReport is a PR's design overview as the UI gets it (PRView.design and
 // the design.upserted event).
 type DesignReport struct {
-	HeadSHA   string       `json:"headSha"`            // the head it describes
-	ThreadID  int64        `json:"threadId,omitempty"` // the thread it was reported in
-	CreatedAt time.Time    `json:"createdAt"`
-	Summary   string       `json:"summary"`
-	Items     []DesignItem `json:"items"`
-	Flow      []DesignStep `json:"flow"`
-	Concerns  []string     `json:"concerns"`
-	Outdated  bool         `json:"outdated"` // the PR has a newer head
+	HeadSHA   string    `json:"headSha"`            // the head it describes
+	ThreadID  int64     `json:"threadId,omitempty"` // the thread it was reported in
+	CreatedAt time.Time `json:"createdAt"`
+	DesignBody
+	Outdated bool `json:"outdated"` // the PR has a newer head
 }
 
 const (
@@ -69,20 +63,6 @@ const (
 	maxDesignSteps    = 40
 	maxDesignConcerns = 12
 	maxDesignProblems = 10
-)
-
-var (
-	designKinds = map[string]string{
-		"type": "type", "struct": "type", "class": "type", "enum": "type",
-		"function": "function", "func": "function", "method": "function",
-		"interface": "interface", "trait": "interface", "protocol": "interface",
-		"flow": "flow", "config": "config", "schema": "config", "other": "other",
-	}
-	designChanges = map[string]string{
-		"added": "added", "new": "added",
-		"changed": "changed", "modified": "changed",
-		"removed": "removed", "deleted": "removed",
-	}
 )
 
 // RequestDesign asks the PR's agent for a design overview in a new thread
@@ -143,16 +123,15 @@ func (a *App) design(ctx context.Context, ps *prState) (*DesignReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	var body designBody
+	var body DesignBody
 	if err := json.Unmarshal([]byte(rec.JSON), &body); err != nil {
 		return nil, err
 	}
 	return designReport(rec, body, head), nil
 }
 
-func designReport(rec *store.DesignReport, b designBody, head string) *DesignReport {
-	return &DesignReport{HeadSHA: rec.HeadSHA, ThreadID: rec.ThreadID, CreatedAt: rec.CreatedAt,
-		Summary: b.Summary, Items: b.Items, Flow: b.Flow, Concerns: b.Concerns, Outdated: head != "" && rec.HeadSHA != head}
+func designReport(rec *store.DesignReport, b DesignBody, head string) *DesignReport {
+	return &DesignReport{HeadSHA: rec.HeadSHA, ThreadID: rec.ThreadID, CreatedAt: rec.CreatedAt, DesignBody: b, Outdated: head != "" && rec.HeadSHA != head}
 }
 
 func (h bridgeHandler) ReportDesign(ctx context.Context, session string, args bridge.DesignArgs) (string, error) {
@@ -172,7 +151,7 @@ func (h bridgeHandler) ReportDesign(ctx context.Context, session string, args br
 	}
 	ps.mu.Unlock()
 
-	body, notes, err := buildDesign(files, args, wt)
+	body, unanchored, err := buildDesign(files, args, wt)
 	if err != nil {
 		return "", err
 	}
@@ -189,11 +168,10 @@ func (h bridgeHandler) ReportDesign(ctx context.Context, session string, args br
 	var out strings.Builder
 	fmt.Fprintf(&out, "Recorded the design overview: %s, %s, %s. The user reads it in LGTMe's Design panel; reply in a sentence or two rather than repeating it.",
 		plural(len(body.Items), "item"), plural(len(body.Flow), "flow step"), plural(len(body.Concerns), "concern"))
-	if len(notes.moved) > 0 {
-		fmt.Fprintf(&out, "\nMoved to the line that names them: %s. Take line numbers from pr_file or Read, which number every line.", strings.Join(notes.moved, "; "))
-	}
-	if len(notes.loose) > 0 {
-		fmt.Fprintf(&out, "\nThese items aren't anchored to lines in the PR's diff, so they link to their file: %s. If they should point at changed lines, call report_design again with corrected lines (see pr_diff).", strings.Join(notes.loose, "; "))
+	if len(unanchored) > 0 {
+		fmt.Fprintf(&out, "\nNot anchored to their line, so they link to their file instead:\n- %s\n"+
+			"If an item should point at its declaration, call report_design again with the corrected line (take line numbers from pr_file or Read) and its name as written on that line. "+
+			"Flow steps in files the PR doesn't change are fine as they are.", strings.Join(unanchored, "\n- "))
 	}
 	return out.String(), nil
 }
@@ -205,79 +183,100 @@ func plural(n int, what string) string {
 	return fmt.Sprintf("%d %ss", n, what)
 }
 
-// designNotes tells the agent what LGTMe adjusted in its overview.
-type designNotes struct {
-	moved []string // items moved to the nearby line that names them
-	loose []string // items whose line isn't in the diff
-}
+var identRE = regexp.MustCompile(`[\pL_][\pL\pN_]*`)
 
-// snapDistance is how far (in lines) an item may be moved to the line that
-// names it: agents counting lines in a diff are often off by one or two.
-const snapDistance = 5
-
-var (
-	identRE     = regexp.MustCompile(`[\pL_][\pL\pN_]*`)
-	qualifierRE = regexp.MustCompile(`\s+\([^()]*\)\s*$`)
-)
-
-// snap returns the line of f nearest to line (within snapDistance, on the
-// same side, in the diff) whose text names the item, preferring code over
-// comments, or line itself if it already names it or no nearby line does.
-// Only names written as code (no spaces, e.g. (*Client).Do) are looked for;
-// a description such as "the retry loop" is left where the agent put it.
-func snap(f *diff.File, side diff.Side, line int, name string) int {
-	name = qualifierRE.ReplaceAllString(name, "") // "main (cmd/sync)" names main
+// lastIdent is the identifier a name's line must contain: its last one, so
+// "(*RetryingClient).Do" must be on a line that says Do.
+func lastIdent(name string) string {
 	ids := identRE.FindAllString(name, -1)
-	if f == nil || len(ids) == 0 || strings.ContainsAny(name, " \t") {
-		return line
+	if len(ids) == 0 {
+		return ""
 	}
-	word := regexp.MustCompile(`(^|[^\pL\pN_])` + regexp.QuoteMeta(ids[len(ids)-1]) + `($|[^\pL\pN_])`)
-	names := func(n int, code bool) bool {
-		t, ok := f.LineText(side, n)
-		if !ok || !word.MatchString(t) {
-			return false
-		}
-		t = strings.TrimSpace(t)
-		comment := strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "--")
-		return !code || !comment
-	}
-	for _, code := range []bool{true, false} {
-		if names(line, code) {
-			return line
-		}
-		for d := 1; d <= snapDistance; d++ {
-			for _, n := range []int{line - d, line + d} {
-				if n > 0 && names(n, code) {
-					return n
-				}
-			}
-		}
-	}
-	return line
+	return ids[len(ids)-1]
 }
 
-// buildDesign checks the agent's overview against the PR's files. Problems
-// the agent must fix (unknown kinds, files the PR doesn't change) are
-// returned together as one error, so it can correct them in one go. Lines
-// outside the diff are kept but marked unanchored, and a line next to the
-// one naming the item is moved there; notes lists both for the agent.
-func buildDesign(files []diff.File, args bridge.DesignArgs, worktree string) (designBody, designNotes, error) {
-	var problems []string
-	var notes designNotes
-	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
-	byPath := map[string]string{} // path or previous path → path
-	fileOf := map[string]*diff.File{}
-	for i, f := range files {
-		fileOf[f.Path] = &files[i]
-		byPath[f.Path] = f.Path
-		if f.PrevPath != "" {
-			if _, ok := byPath[f.PrevPath]; !ok {
-				byPath[f.PrevPath] = f.Path
-			}
+// hasWord reports whether text contains word as a whole word.
+func hasWord(text, word string) bool {
+	return regexp.MustCompile(`(^|[^\pL\pN_])` + regexp.QuoteMeta(word) + `($|[^\pL\pN_])`).MatchString(text)
+}
+
+// designCheck checks an overview against the PR's files.
+type designCheck struct {
+	files    []diff.File
+	byPath   map[string]*diff.File // path, or previous path of a renamed file → file
+	worktree string
+}
+
+func newDesignCheck(files []diff.File, worktree string) *designCheck {
+	c := &designCheck{files: files, byPath: map[string]*diff.File{}, worktree: worktree}
+	for i := range files {
+		c.byPath[files[i].Path] = &files[i]
+	}
+	for i := range files {
+		if p := files[i].PrevPath; p != "" && c.byPath[p] == nil {
+			c.byPath[p] = &files[i]
 		}
 	}
+	return c
+}
 
-	body := designBody{Summary: clip(args.Summary, 4000), Items: []DesignItem{}, Flow: []DesignStep{}, Concerns: []string{}}
+// anchor is the one rule for items and flow steps. It normalises a place
+// (path, side, line) and checks it against the diff. problem is a mistake
+// the agent must fix (the overview is refused); why says why a valid place
+// isn't anchored to its line ("" if it is). inPR is false for a file the PR
+// doesn't change. name, when set, must appear on the line.
+func (c *designCheck) anchor(rawPath, rawSide string, line int, defSide diff.Side, name string) (path string, side diff.Side, inPR bool, why, problem string) {
+	path = repoPath(rawPath, c.worktree)
+	switch {
+	case path == "":
+		return "", "", false, "", "path is empty"
+	case !filepath.IsLocal(path):
+		return "", "", false, "", fmt.Sprintf("path %q must be relative to the repository root", rawPath)
+	}
+	side = diff.Side(strings.ToUpper(strings.TrimSpace(rawSide)))
+	if side == "" {
+		side = defSide
+	}
+	if side != diff.Left && side != diff.Right {
+		return "", "", false, "", fmt.Sprintf("side %q must be RIGHT or LEFT", rawSide)
+	}
+	if line < 0 {
+		return "", "", false, "", fmt.Sprintf("line %d isn't a line number", line)
+	}
+	f := c.byPath[path]
+	if f == nil {
+		return path, side, false, "the PR doesn't change this file", ""
+	}
+	path = f.Path
+	if line == 0 {
+		return path, side, true, "no line given", ""
+	}
+	if diff.Validate(c.files, diff.Anchor{Path: path, Side: side, Line: line}, "") != nil {
+		return path, side, true, fmt.Sprintf("%s line %d isn't in the diff", side, line), ""
+	}
+	if name != "" {
+		id := lastIdent(name)
+		if id == "" {
+			return path, side, true, "the name has no identifier to look for on the line", ""
+		}
+		if text, _ := f.LineText(side, line); !hasWord(text, id) {
+			return path, side, true, fmt.Sprintf("%s line %d doesn't contain %q", side, line, id), ""
+		}
+	}
+	return path, side, true, "", ""
+}
+
+// buildDesign checks the agent's overview against the PR's files. Mistakes
+// the agent must fix (invalid kinds, files the PR doesn't change) are
+// returned together as one error, so it can correct them in one go. Items
+// and steps whose line can't be anchored are kept but marked unanchored;
+// the second result says which and why, for the agent.
+func buildDesign(files []diff.File, args bridge.DesignArgs, worktree string) (DesignBody, []string, error) {
+	var problems, unanchored []string
+	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+	c := newDesignCheck(files, worktree)
+
+	body := DesignBody{Summary: clip(args.Summary, 4000), Items: []DesignItem{}, Flow: []DesignStep{}, Concerns: []string{}}
 	if body.Summary == "" {
 		bad("summary is empty: describe the shape of the change in two to four sentences")
 	}
@@ -289,65 +288,37 @@ func buildDesign(files []diff.File, args bridge.DesignArgs, worktree string) (de
 		args.Items = args.Items[:maxDesignItems]
 	}
 	for i, it := range args.Items {
-		name := clip(it.Name, 200)
+		it.Name, it.Signature, it.Note = clip(it.Name, 200), clip(it.Signature, 600), clip(it.Note, 1000)
+		it.Kind, it.Change = strings.TrimSpace(it.Kind), strings.TrimSpace(it.Change)
 		label := fmt.Sprintf("item %d", i+1)
-		if name != "" {
-			label += " (" + name + ")"
+		if it.Name != "" {
+			label += " (" + it.Name + ")"
 		}
-		kind, ok := designKinds[strings.ToLower(strings.TrimSpace(it.Kind))]
-		if !ok {
-			bad("%s: kind %q must be type, function, interface, flow, config or other", label, it.Kind)
+		if !slices.Contains(bridge.DesignKinds, it.Kind) {
+			bad("%s: kind %q isn't valid; use one of %s", label, it.Kind, strings.Join(bridge.DesignKinds, ", "))
 		}
-		change, ok := designChanges[strings.ToLower(strings.TrimSpace(it.Change))]
-		if !ok {
-			bad("%s: change %q must be added, changed or removed", label, it.Change)
+		if !slices.Contains(bridge.DesignChanges, it.Change) {
+			bad("%s: change %q isn't valid; use one of %s", label, it.Change, strings.Join(bridge.DesignChanges, ", "))
 		}
-		if name == "" {
+		if it.Name == "" {
 			bad("%s: name is empty", label)
 		}
-		path, ok := byPath[repoPath(it.Path, worktree)]
-		if !ok {
-			if strings.TrimSpace(it.Path) == "" {
-				bad("%s: path is empty", label)
-			} else {
-				bad("%s: %s isn't one of the PR's files; items must be declarations in files the PR changes (put other code in flow)", label, it.Path)
-			}
+		def := diff.Right
+		if it.Change == "removed" {
+			def = diff.Left
 		}
-		side := diff.Side(strings.ToUpper(strings.TrimSpace(it.Side)))
+		path, side, inPR, why, problem := c.anchor(it.Path, it.Side, it.Line, def, it.Name)
 		switch {
-		case side == "" && change == "removed":
-			side = diff.Left
-		case side == "":
-			side = diff.Right
-		case side != diff.Left && side != diff.Right:
-			bad("%s: side %q must be RIGHT or LEFT", label, it.Side)
+		case problem != "":
+			bad("%s: %s", label, problem)
+		case !inPR:
+			bad("%s: %s isn't one of the PR's files; items must be declarations in files the PR changes (put other code in flow)", label, it.Path)
 		}
-		if it.Line < 0 {
-			bad("%s: line %d isn't a line number", label, it.Line)
+		it.Path, it.Side = path, string(side)
+		if why != "" && inPR {
+			unanchored = append(unanchored, fmt.Sprintf("%s at %s:%d: %s", label, path, it.Line, why))
 		}
-		item := DesignItem{Kind: kind, Name: name, Change: change, Signature: clip(it.Signature, 600), Note: clip(it.Note, 1000)}
-		switch {
-		case it.Line <= 0:
-			item.Anchor = store.Anchor{Path: path, FileLevel: true}
-			item.Unanchored = true
-		default:
-			item.Anchor = store.Anchor{Path: path, Side: string(side), Line: it.Line}
-			item.Unanchored = ok && diff.Validate(files, toDiffAnchor(item.Anchor), "") != nil
-			if ok && !item.Unanchored {
-				if n := snap(fileOf[path], side, it.Line, name); n != it.Line {
-					item.Anchor.Line = n
-					notes.moved = append(notes.moved, fmt.Sprintf("%s (%s:%d → %d)", name, path, it.Line, n))
-				}
-			}
-		}
-		if ok && item.Unanchored {
-			where := path
-			if it.Line > 0 {
-				where = fmt.Sprintf("%s:%d %s", path, it.Line, side)
-			}
-			notes.loose = append(notes.loose, fmt.Sprintf("%s (%s)", name, where))
-		}
-		body.Items = append(body.Items, item)
+		body.Items = append(body.Items, DesignItem{DesignItem: it, Unanchored: why != ""})
 	}
 
 	if len(args.Flow) > maxDesignSteps {
@@ -355,34 +326,28 @@ func buildDesign(files []diff.File, args bridge.DesignArgs, worktree string) (de
 		args.Flow = args.Flow[:maxDesignSteps]
 	}
 	for i, st := range args.Flow {
-		step := DesignStep{Label: clip(st.Label, 300)}
-		if step.Label == "" {
-			bad("flow step %d: label is empty", i+1)
+		st.Label = clip(st.Label, 300)
+		label := fmt.Sprintf("flow step %d", i+1)
+		if st.Label == "" {
+			bad("%s: label is empty", label)
 		}
-		if st.Line < 0 {
-			bad("flow step %d: line %d isn't a line number", i+1, st.Line)
-		}
-		if raw := strings.TrimSpace(st.Path); raw != "" {
-			p := repoPath(raw, worktree)
-			if !filepath.IsLocal(p) {
-				bad("flow step %d: path %q must be relative to the repository root", i+1, st.Path)
+		step := DesignStep{DesignStep: st}
+		if strings.TrimSpace(st.Path) != "" || st.Line != 0 {
+			path, side, _, why, problem := c.anchor(st.Path, st.Side, st.Line, diff.Right, "")
+			if problem != "" {
+				bad("%s: %s", label, problem)
 			}
-			if mapped, ok := byPath[p]; ok {
-				p = mapped
+			step.Path, step.Side, step.Unanchored = path, string(side), why != ""
+			if why != "" {
+				unanchored = append(unanchored, fmt.Sprintf("%s at %s:%d: %s", label, path, st.Line, why))
 			}
-			an := store.Anchor{Path: p, Side: string(diff.Right), Line: max(st.Line, 0)}
-			if an.Line == 0 {
-				an.Side, an.FileLevel = "", true
-			}
-			step.Anchor = &an
-			step.Unanchored = an.FileLevel || diff.Validate(files, toDiffAnchor(an), "") != nil
 		}
 		body.Flow = append(body.Flow, step)
 	}
 
-	for _, c := range args.Concerns {
-		if c = clip(c, 1000); c != "" {
-			body.Concerns = append(body.Concerns, c)
+	for _, s := range args.Concerns {
+		if s = clip(s, 1000); s != "" {
+			body.Concerns = append(body.Concerns, s)
 		}
 	}
 	if len(body.Concerns) > maxDesignConcerns {
@@ -395,9 +360,9 @@ func buildDesign(files []diff.File, args bridge.DesignArgs, worktree string) (de
 			more = fmt.Sprintf("\n- … and %d more", len(problems)-maxDesignProblems)
 			problems = problems[:maxDesignProblems]
 		}
-		return designBody{}, designNotes{}, fmt.Errorf("the design overview wasn't recorded. Fix these and call report_design again:\n- %s%s", strings.Join(problems, "\n- "), more)
+		return DesignBody{}, nil, fmt.Errorf("the design overview wasn't recorded. Fix these and call report_design again:\n- %s%s", strings.Join(problems, "\n- "), more)
 	}
-	return body, notes, nil
+	return body, unanchored, nil
 }
 
 // repoPath turns what the agent sent into a repository-relative path: no

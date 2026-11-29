@@ -174,6 +174,22 @@ func TestReportDesign(t *testing.T) {
 	if ireq["side"] || ireq["note"] || ireq["signature"] {
 		t.Errorf("optional item fields are required: %v", items["required"])
 	}
+	props := items["properties"].(map[string]any)
+	for field, want := range map[string]string{"kind": "type function interface flow config other", "change": "added changed removed"} {
+		var got []string
+		for _, v := range props[field].(map[string]any)["enum"].([]any) {
+			got = append(got, v.(string))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s enum = %v, want %s", field, got, want)
+		}
+	}
+	// Values outside the enums never reach LGTMe.
+	h.gotSession = ""
+	bad := map[string]any{"summary": "x", "items": []any{map[string]any{"kind": "method", "name": "F", "change": "new", "path": "a.go", "line": 1}}}
+	if text, isErr := call(t, cs, "report_design", bad); !isErr || h.gotSession != "" || !strings.Contains(text, "[type function interface flow config other]") {
+		t.Fatalf("invalid kind: %q err=%v reached=%v", text, isErr, h.gotSession != "")
+	}
 
 	args := map[string]any{
 		"summary":  "Adds a retrying client.",

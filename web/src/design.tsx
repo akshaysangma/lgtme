@@ -6,7 +6,7 @@ import { Icon, Spinner } from "./bits";
 import { inline } from "./markdown";
 import { designCollapsed, setDesignCollapsed } from "./prefs";
 import { anchorLabel, design, designThread, fileIndex, key, messagesOf, pr, threads } from "./store";
-import type { Anchor, DesignItem, DesignKind, DesignReport, DesignStep, ID } from "./types";
+import type { Anchor, DesignItem, DesignKind, DesignPlace, DesignReport, DesignStep, ID } from "./types";
 import { jumpTo, prefillPRQuestion, requestDesign, showThread } from "./ui";
 
 const GROUPS: [DesignKind, string][] = [
@@ -20,8 +20,8 @@ const GROUPS: [DesignKind, string][] = [
 
 const short = (sha: string) => sha.slice(0, 7);
 
-/** Where an item or step links to: its line, or its file when the line isn't in the diff. */
-const target = (a: Anchor, unanchored?: boolean): Anchor => (unanchored ? { path: a.path, fileLevel: true } : a);
+/** Where an item or step links to: its line when anchored, else its file. */
+const target = (p: DesignPlace): Anchor => (p.unanchored || !p.line ? { path: p.path || "", fileLevel: true } : { path: p.path || "", side: p.side, line: p.line });
 
 /** The latest design request: running, finished without a new overview, or nothing to say. */
 function request(r: DesignReport | null) {
@@ -171,10 +171,10 @@ function Group({ title, items }: { title: string; items: DesignItem[] }) {
           <li key={i} class="di" data-design-item={it.name}>
             <div class="di-h">
               <span class={`chg chg-${it.change}`}>{it.change}</span>
-              <button class="di-name" data-act="design-item" onClick={() => jumpTo(target(it.anchor, it.unanchored))} title="Show in the diff">
+              <button class="di-name" data-act="design-item" onClick={() => jumpTo(target(it))} title="Show in the diff">
                 {it.name}
               </button>
-              <Where a={it.anchor} unanchored={it.unanchored} />
+              <Where p={it} />
             </div>
             {it.signature && <code class="di-sig">{it.signature}</code>}
             {it.note && <div class="di-note">{inline(it.note)}</div>}
@@ -192,7 +192,7 @@ function Flow({ steps }: { steps: DesignStep[] }) {
       <ol class="dflow">
         {steps.map((s, i) => (
           <li key={i} data-step={i}>
-            <span class="df-t">{inline(s.label)}</span> {s.anchor && <Where a={s.anchor} unanchored={s.unanchored} />}
+            <span class="df-t">{inline(s.label)}</span> {s.path && <Where p={s} />}
           </li>
         ))}
       </ol>
@@ -200,26 +200,23 @@ function Flow({ steps }: { steps: DesignStep[] }) {
   );
 }
 
-/** A place in the code: a link into the diff when the file is in the PR, else plain text. */
-function Where({ a, unanchored }: { a: Anchor; unanchored?: boolean }) {
-  const inPR = fileIndex.value.has(a.path);
-  const label = inPR ? anchorLabel(a) : `${a.path}${a.line ? `:${a.line}` : ""}`;
-  if (!inPR) {
+/** A place in the code: a link into the diff when the file is in the PR (to
+ * the line if anchored, else to the file), plain text otherwise. */
+function Where({ p }: { p: DesignPlace }) {
+  const path = p.path || "";
+  if (!fileIndex.value.has(path)) {
     return (
       <span class="loc" title="Not in this PR's diff">
-        {label}
+        {path}
+        {p.line ? `:${p.line}` : ""}
       </span>
     );
   }
+  const loose = p.unanchored && !!p.line;
   return (
-    <button
-      class="loc link"
-      data-act="design-loc"
-      onClick={() => jumpTo(target(a, unanchored))}
-      title={unanchored && !a.fileLevel ? "That line isn't in the diff; shows the file" : "Show in the diff"}
-    >
-      {label}
-      {unanchored && !a.fileLevel && <span class="muted"> · outside the diff</span>}
+    <button class="loc link" data-act="design-loc" onClick={() => jumpTo(target(p))} title={loose ? "That line isn't in the diff or doesn't match; shows the file" : "Show in the diff"}>
+      {anchorLabel({ path, side: p.side, line: p.line || undefined })}
+      {loose && <span class="muted"> · unanchored</span>}
     </button>
   );
 }

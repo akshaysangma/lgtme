@@ -157,16 +157,20 @@ type DesignItem struct {
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
 	Change     string `json:"change"`
+	Path       string `json:"path"`
+	Line       int    `json:"line"`
+	Side       string `json:"side,omitempty"`
 	Signature  string `json:"signature,omitempty"`
 	Note       string `json:"note,omitempty"`
-	Anchor     Anchor `json:"anchor"`
 	Unanchored bool   `json:"unanchored,omitempty"`
 }
 
 type DesignStep struct {
-	Label      string  `json:"label"`
-	Anchor     *Anchor `json:"anchor,omitempty"`
-	Unanchored bool    `json:"unanchored,omitempty"`
+	Label      string `json:"label"`
+	Path       string `json:"path,omitempty"`
+	Line       int    `json:"line,omitempty"`
+	Side       string `json:"side,omitempty"`
+	Unanchored bool   `json:"unanchored,omitempty"`
 }
 
 type DesignReport struct {

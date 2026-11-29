@@ -53,13 +53,13 @@ func TestDesignView(t *testing.T) {
 	}
 	h.shot("jumped")
 
-	// An item whose line is outside the diff links to its file.
-	if s := h.text(`.design-panel .di[data-design-item="(*Client).GetJSON"] .loc`); !strings.Contains(s, "outside the diff") {
+	// An unanchored item links to its file.
+	if s := h.text(`.design-panel .di[data-design-item="(*Client).GetJSON"] .loc`); !strings.Contains(s, "unanchored") {
 		t.Errorf("unanchored item location %q", s)
 	}
 	// A removed declaration jumps to the old line.
 	h.unflash()
-	h.click(`.design-panel .di[data-design-item="http.DefaultClient.Do in sync"] button[data-act="design-item"]`)
+	h.click(`.design-panel .di[data-design-item="http.DefaultClient.Do"] button[data-act="design-item"]`)
 	h.waitJS("jumped to the removed line", `(() => {
 		const tr = document.querySelector('#diff tr.flash');
 		return tr && tr.closest('.file-card').dataset.path === "cmd/sync/main.go" && tr.textContent.includes("http.DefaultClient.Do(req)");
