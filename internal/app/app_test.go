@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -859,6 +860,40 @@ func TestFileTextAndImages(t *testing.T) {
 	os.WriteFile(filepath.Join(wt, "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644)
 	if b, typ, err := e.app.FileImage(e.ref, "pic.png"); err != nil || typ != "image/png" || len(b) != 8 {
 		t.Errorf("png = %d bytes, %q, %v", len(b), typ, err)
+	}
+}
+
+func TestHighlight(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+
+	h, err := e.app.Highlight(ctx, e.ref, "a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removed line 3 on the old side; the context lines and the added line on the new side.
+	if len(h.Old) != 1 || h.Old[3] == nil || h.Skip != "" {
+		t.Errorf("old = %v, skip %q", h.Old, h.Skip)
+	}
+	if h.New[1] == nil || h.New[3] == nil || h.New[2] != nil {
+		t.Errorf("new = %v", h.New)
+	}
+	// "func A() int { return 2 }": func is a keyword, A a function, int a type, 2 a number.
+	if got, want := fmt.Sprint(h.New[3]), "[1 4 0 1 6 1 0 3 5 3 0 3 1 6 0 1 4 1]"; got != want {
+		t.Errorf("runs of line 3 = %s, want %s", got, want)
+	}
+	if again, _ := e.app.Highlight(ctx, e.ref, "a.go"); again != h {
+		t.Error("the second request wasn't served from the cache")
+	}
+	var ae *Error
+	if _, err := e.app.Highlight(ctx, e.ref, "nope.go"); !errors.As(err, &ae) || ae.Status != 404 {
+		t.Errorf("a file outside the diff: %v", err)
+	}
+	if _, err := e.app.Highlight(ctx, e.ref, "../a.go"); !errors.As(err, &ae) || ae.Code != "bad_path" {
+		t.Errorf("a path outside the repository: %v", err)
 	}
 }
 

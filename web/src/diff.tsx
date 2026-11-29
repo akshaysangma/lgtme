@@ -9,6 +9,7 @@ import { useComputed } from "@preact/signals";
 import { Component, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, SevChip, SourceChip, Sr } from "./bits";
+import { coloursOf, coloursOn, wantColours } from "./colours";
 import { Composer } from "./composer";
 import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
 import { HiddenBanner } from "./hidden";
@@ -19,7 +20,7 @@ import { isViewed, setViewed } from "./prefs";
 import { anchorsOf, deleteDraft, drafts, files, type Bucket, type Chunk, type FileModel, type Pair, type PairChunk, type PathAnchors, type Row } from "./store";
 import { SuggestionDiff } from "./suggestion";
 import { ThreadView } from "./thread";
-import type { Severity } from "./types";
+import type { Highlight, Line, Severity } from "./types";
 import {
   addComment,
   askNew,
@@ -58,18 +59,42 @@ const F_SEL = 1,
 /** Files where every line is added (or removed) show one line-number column. */
 type Only = FileModel["only"];
 
+// Classes of the colour roles (internal/highlight); 0 is plain text.
+const ROLE = ["", "tk", "ts", "tc", "tn", "tt", "tf", "ta"];
+
+/** A line's colour runs: removed lines from the old side, the rest from the new. */
+const runsOf = (hl: Highlight | null, l: Line) => (hl ? (l.k === "del" ? hl.old?.[l.o!] : hl.new?.[l.n!]) : undefined);
+
+/** A line's text as spans of its colour runs; plain when there are none or they don't fit the line. */
+function codeText(t: string, runs: number[] | undefined): ComponentChildren {
+  if (!t) return " ";
+  if (!runs) return t;
+  const out: ComponentChildren[] = [];
+  let at = 0;
+  for (let j = 0; j + 1 < runs.length; j += 2) {
+    const end = at + runs[j + 1];
+    if (end > t.length) return t; // colours of another version of the line
+    const c = ROLE[runs[j]];
+    out.push(c ? <span class={c}>{t.slice(at, end)}</span> : t.slice(at, end));
+    at = end;
+  }
+  if (at < t.length) out.push(t.slice(at));
+  return out;
+}
+
 interface LineProps {
   row: Row;
   fi: number;
   flags: number;
   only: Only;
+  runs: number[] | undefined;
 }
 
 class DiffLine extends Component<LineProps> {
   shouldComponentUpdate(n: LineProps) {
-    return n.flags !== this.props.flags || n.row !== this.props.row || n.fi !== this.props.fi;
+    return n.flags !== this.props.flags || n.row !== this.props.row || n.fi !== this.props.fi || n.runs !== this.props.runs;
   }
-  render({ row, fi, flags, only }: LineProps) {
+  render({ row, fi, flags, only, runs }: LineProps) {
     const l = row.line;
     let cls: string = l.k;
     if (flags & F_SEL) cls += " sel";
@@ -84,7 +109,7 @@ class DiffLine extends Component<LineProps> {
         {only !== "del" && <td class="ln">{l.n || ""}</td>}
         <td class="mk" />
         <td class="code">
-          {l.t || " "}
+          {codeText(l.t, runs)}
           {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
         </td>
       </tr>
@@ -311,6 +336,11 @@ function DiffFile({ fm }: { fm: FileModel }) {
   const split = splitView.value && !fm.only;
   const rendered = renderedFiles.value.has(f.path) && isMarkdown(f.path) && !f.binary;
   const est = useMemo(() => estimate(fm, split), [fm, split]);
+  const hl = coloursOn.value ? coloursOf(f.path).value : null;
+  const card = useRef<HTMLDivElement>(null);
+  // Colours load in the background once the file is laid out; plain text until then.
+  const plainOnly = collapsed || f.binary || f.tooLarge || fm.rows.length === 0;
+  useEffect(() => (plainOnly || !card.current ? undefined : wantColours(card.current, f.path, fi)), [plainOnly, f.path, fi, fm]);
 
   const fileLevel = anchors?.at.get("FILE");
   const orphans: Bucket[] = [];
@@ -321,7 +351,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
   if (mySel || myComposer) cls += " has-sel";
   if (collapsed) cls += " collapsed";
   return (
-    <div class={cls} id={`file-${fi}`} data-fi={fi} data-path={f.path} style={{ containIntrinsicSize: `auto ${collapsed ? 40 : est}px` }}>
+    <div class={cls} ref={card} id={`file-${fi}`} data-fi={fi} data-path={f.path} style={{ containIntrinsicSize: `auto ${collapsed ? 40 : est}px` }}>
       <FileHeader fm={fm} collapsed={collapsed} />
       {!collapsed && (
         <>
@@ -364,6 +394,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
                   comp={myComposer && compP >= c.start && compP <= c.end ? myComposer : null}
                   at={anchors?.at}
                   ranges={ranges}
+                  hl={hl}
                 />
               );
             })}
@@ -384,6 +415,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
                   comp={myComposer && myComposer.hi >= c.start && myComposer.hi <= c.end ? myComposer : null}
                   at={anchors?.at}
                   ranges={ranges}
+                  hl={hl}
                 />
               );
             })}
@@ -416,14 +448,15 @@ interface ChunkProps {
   comp: ComposerState | null;
   at: Map<string, Bucket> | undefined;
   ranges: [number, number][];
+  hl: Highlight | null;
 }
 
 class ChunkTable extends Component<ChunkProps> {
   shouldComponentUpdate(n: ChunkProps) {
     const p = this.props;
-    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl;
   }
-  render({ fm, c, selLo, selHi, cur, comp, at, ranges }: ChunkProps) {
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl }: ChunkProps) {
     const fi = fm.idx;
     const only = fm.only;
     const span = cols(only);
@@ -453,7 +486,7 @@ class ChunkTable extends Component<ChunkProps> {
       if (i === cur) flags |= F_CURSOR;
       if (b1?.drafts.length || b2?.drafts.length) flags |= F_DRAFT;
       for (const [lo, hi] of ranges) if (i >= lo && i <= hi) flags |= F_RANGE;
-      body.push(<DiffLine key={`l${i}`} row={row} fi={fi} flags={flags} only={only} />);
+      body.push(<DiffLine key={`l${i}`} row={row} fi={fi} flags={flags} only={only} runs={runsOf(hl, l)} />);
       for (const b of [b1, b2]) {
         if (!b) continue;
         for (const id of b.drafts)
@@ -523,15 +556,16 @@ interface SplitLineProps {
   fi: number;
   lf: number;
   rf: number;
+  hl: Highlight | null;
 }
 
 /** One row of the split view: the old line (left) beside the new line (right). */
 class SplitLine extends Component<SplitLineProps> {
   shouldComponentUpdate(n: SplitLineProps) {
     const p = this.props;
-    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm;
+    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm || n.hl !== p.hl;
   }
-  render({ fm, p, fi, lf, rf }: SplitLineProps) {
+  render({ fm, p, fi, lf, rf, hl }: SplitLineProps) {
     const half = (i: number, left: boolean, flags: number) => {
       const side = left ? "l" : "r";
       if (i < 0) return [<td key={`${side}n`} class={`ln empty ${side}`} />, <td key={`${side}m`} class={`mk empty ${side}`} />, <td key={`${side}c`} class={`code empty ${side}`} />];
@@ -544,7 +578,7 @@ class SplitLine extends Component<SplitLineProps> {
         </td>,
         <td key={`${side}m`} class={`mk ${kind} ${side}${f}`} />,
         <td key={`${side}c`} class={`code ${kind} ${side}${f}`} data-i={i}>
-          {l.t || " "}
+          {codeText(l.t, runsOf(hl, l))}
           {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
         </td>,
       ];
@@ -567,14 +601,15 @@ interface SplitChunkProps {
   comp: ComposerState | null;
   at: Map<string, Bucket> | undefined;
   ranges: [number, number][];
+  hl: Highlight | null;
 }
 
 class SplitChunkTable extends Component<SplitChunkProps> {
   shouldComponentUpdate(n: SplitChunkProps) {
     const p = this.props;
-    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl;
   }
-  render({ fm, c, selLo, selHi, cur, comp, at, ranges }: SplitChunkProps) {
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl }: SplitChunkProps) {
     const fi = fm.idx;
     const span = 6;
     const body: JSX.Element[] = [];
@@ -594,7 +629,7 @@ class SplitChunkTable extends Component<SplitChunkProps> {
       // What is anchored here: the left line's old number, the right line's new number.
       const bl = at && L ? at.get(`LEFT:${L.o}`) : undefined;
       const br = at && R ? at.get(`RIGHT:${R.n}`) : undefined;
-      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
+      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} hl={hl} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
       for (const b of p.l === p.r ? [br, bl] : [bl, br]) {
         if (!b) continue;
         for (const id of b.drafts)

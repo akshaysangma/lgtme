@@ -1,4 +1,4 @@
-import type { AgentState, Anchor, Draft, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
+import type { AgentState, Anchor, Draft, Highlight, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
 
 const TOKEN_KEY = "lgtme.token";
 
@@ -92,6 +92,8 @@ export const api = {
   open: (input: string) => call<PRRef & { title: string }>("POST", "/api/open", { input }),
   /** A PR file's text as it is in the PR ("new") or before it ("old"). */
   fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),
+  /** Code colours of a file's diff lines. */
+  highlight: (r: PRRef, path: string) => call<Highlight>("GET", `${prPath(r)}/highlight?path=${encodeURIComponent(path)}`),
   /** An image from the PR checkout, as a blob: URL (img tags can't send the token). */
   image: async (r: PRRef, path: string): Promise<string> => {
     const t = token();

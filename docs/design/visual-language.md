@@ -24,6 +24,7 @@ only the role tokens, never raw colours, so a theme is just a different set of v
 | Accent | `--accent` (text and icons), `--accent-solid` (filled buttons), `--accent-on`, `--accent-tint`, `--accent-tint-2`, `--accent-border` | LGTMe indigo. Text accent and fill differ so both pass contrast. |
 | Semantic | `--success`, `--warning`, `--danger`, `--info`, each with `-tint` | Severity chips: blocker = danger, major = warning, minor = info, nit = neutral. |
 | Diff | `--add-bg`, `--add-gutter`, `--add-mark`, `--del-bg`, `--del-gutter`, `--del-mark`, `--hunk-bg` | See colour vision below. |
+| Code | `--code-keyword`, `--code-string`, `--code-comment`, `--code-constant`, `--code-type`, `--code-function`, `--code-tag` | Syntax colours: muted orange, sky, grey (italic), gold, cyan, blue and tan. Never green, red, indigo or violet, so they don't read as the diff tints or the AI. |
 | Selection | `--sel-bg`, `--sel-gutter`, `--sel-edge`, `--flash` | Indigo, layered *over* the add/delete tint so both remain visible. |
 | Focus | `--focus-ring` | 2 px gap in the page colour, then 2 px accent, on `:focus-visible` only. |
 | Shape | `--r-1` 4, `--r-2` 6, `--r-3` 10, `--r-pill` | Small radii for controls, 10 px for cards and threads. |
@@ -39,6 +40,8 @@ Measured contrast (WCAG 2.x, against the page and card backgrounds):
 - Accent text ≥ 6.4:1; white on the accent fill 5.7:1 (dark) and 6.3:1 (light).
 - Semantic colours ≥ 4.9:1 on cards in both themes; warning text on its tint ≥ 5.4:1.
 - Line numbers on add/delete gutters use `--text-muted` (≥ 5.4:1 on the tint).
+- Code colours ≥ 6.8:1 (dark) and ≥ 5.7:1 (light) on plain, added and deleted lines;
+  `web/colours_test.go` checks ≥ 4.5:1 and the hue rule for every one.
 
 ## Colour vision
 Red/green deficiency is common among developers, so the diff never relies on hue alone:

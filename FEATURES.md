@@ -34,7 +34,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 |---|---|
 | PR header: title, base ← head, author, description, CI summary, reviewers | MVP |
 | File tree with change counts, draft count per file, "viewed" checkbox | MVP |
-| Unified diff with syntax highlighting, expandable context | MVP |
+| Unified diff with expandable context (syntax highlighting: **Code colours** under Reading views) | MVP |
 | Side-by-side diff | v1 |
 | **Select a line or range**: click the line number, shift-click or drag; works on added, removed and context lines | MVP |
 | Toolbar on the selection: **Ask Claude**, **Comment**, quick-question buttons | MVP |
@@ -47,6 +47,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Feature | Priority |
 |---|---|
 | **Split view:** old and new side by side (Split button or `s`, remembered); select on either side to ask or comment on removed or added lines | Done |
+| **Code colours:** syntax highlighting in the diff, on by default (the Colours button turns it off, remembered); whole files are tokenized on the server (Chroma) so multi-line comments and strings come out right; plain text shows first and colours arrive in the background, files on screen first; a muted palette of seven roles that avoids the diff's green and red and the AI's indigo; generated, minified and very large files and very long lines stay plain | Done |
 | **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted (headings, lists, task lists, tables, quotes, images from the PR), changed blocks marked, removed text where it was; select a block to ask or comment on its lines | Done |
 | **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads, drafts and requests in them show in a banner above the diff; agent instructions and skills, files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (`*.config.js`, `conftest.py`, `Makefile`…), CI, CODEOWNERS, licences, manifests, deploy files, API contracts and translations are never hidden; a "runs code" permission card and the submit dialog name the hidden files you haven't opened | Done |
 | Rendered Markdown side by side with its source; rendered old version | Later |

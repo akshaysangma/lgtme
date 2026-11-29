@@ -62,6 +62,17 @@
   --sel-edge: #8f93ff;
   --flash: rgba(130, 134, 255, 0.45);
 
+  /* code colours: muted, and never green, red, indigo or violet, so they don't
+     read as the diff's tints or the AI accent (each ≥ 4.5:1 on plain, added and
+     deleted lines; web/colours_test.go) */
+  --code-keyword: #e3a46f;
+  --code-string: #9fcbe9;
+  --code-comment: #a2abb7;
+  --code-constant: #e0c27a;
+  --code-type: #72c7d0;
+  --code-function: #8cb5f2;
+  --code-tag: #d6b892;
+
   /* focus */
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 
@@ -144,6 +155,14 @@
     --sel-gutter: rgba(75, 78, 212, 0.32);
     --sel-edge: #4b4ed4;
     --flash: rgba(75, 78, 212, 0.3);
+
+    --code-keyword: #8a3f08;
+    --code-string: #14537b;
+    --code-comment: #505762;
+    --code-constant: #624b00;
+    --code-type: #085860;
+    --code-function: #2a4891;
+    --code-tag: #6f4424;
 
     --shadow-1: 0 1px 2px rgba(20, 24, 32, 0.08);
     --shadow-2: 0 8px 24px rgba(20, 24, 32, 0.14);
@@ -597,6 +616,14 @@ table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 
 .diff tr.flash > td { animation: flash 1.4s ease-out; }
 @keyframes flash { 0% { background-color: var(--flash); } }
 .nonl { color: var(--danger); }
+/* code colours (roles from internal/highlight) */
+.diff .tk { color: var(--code-keyword); }
+.diff .ts { color: var(--code-string); }
+.diff .tc { color: var(--code-comment); font-style: italic; }
+.diff .tn { color: var(--code-constant); }
+.diff .tt { color: var(--code-type); }
+.diff .tf { color: var(--code-function); }
+.diff .ta { color: var(--code-tag); }
 
 /* split view: old (left) beside new (right); the same tints and selection layering per half */
 .diff.split td.add { background: var(--add-bg); }
@@ -981,6 +1008,10 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 }
 @media (max-width: 1000px) {
   .wordmark { display: none; }
+}
+/* the Colours button keeps to its icon where the header is tight */
+@media (max-width: 1360px) {
+  [data-act="colours"] .lbl { display: none; }
 }
 
 /* rendered Markdown: the document as it reads, changed blocks marked in the gutter */
