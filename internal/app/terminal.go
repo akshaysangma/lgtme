@@ -29,10 +29,10 @@ func (a *App) ContinueInTerminal(ctx context.Context, ref github.PRRef) (AgentIn
 	ps.mu.Unlock()
 	if sess != nil {
 		_ = sess.Close()
-	}
-	ps.sessMu.Unlock()
-	if sess != nil {
+		// Before unlocking, as work() does: a question opening a session
+		// right after must not have its "starting" overwritten.
 		a.setAgentState(ps, "idle", "")
 	}
+	ps.sessMu.Unlock()
 	return a.agentInfo(ps), nil
 }
