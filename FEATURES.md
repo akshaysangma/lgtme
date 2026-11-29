@@ -78,7 +78,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Write your own draft on any selection | MVP |
 | Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |
 | Drafts shown in the diff as pending comments | MVP |
-| Suggested changes (GitHub ```` ```suggestion ```` blocks) | MVP |
+| Suggested changes (GitHub ```` ```suggestion ```` blocks) | Done |
 | Drafts kept across restarts and across new pushes to the PR (marked **outdated** if the code changed) | MVP |
 
 ## 6. Submitting the review
@@ -104,7 +104,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Automation starts in **observe mode** until accuracy is proven | Phase 3 |
 | Review depth (Quick/Standard/Deep) and a daily budget for background pre-review | Phase 3 |
 | **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | Phase 2 |
-| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | Phase 2 |
+| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click. Shown as a small diff on the finding and the draft, editable before posting; posted as a suggestion only where GitHub can apply it (lines in the PR's new version), otherwise as plain text in the comment | Done |
 | **Author mode:** on your own PR, **Discuss with AI** on each posted review comment (read-only, like a reviewer's thread); then **Make a plan** across the discussed comments; the agent applies it in the PR worktree only after you approve the plan; you review the diff and confirm the push. The plan can also be copied to apply elsewhere | Phase 2 |
 | Drafts on code that changed are marked **outdated, never lost** | MVP |
 | Clear message when Claude fails (including the usage limit) | MVP |

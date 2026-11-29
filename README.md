@@ -92,7 +92,9 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Works on the real checkout.** Each PR gets its own worktree at the exact head
   commit, so the agent can read callers, tests and history, not just the diff.
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
-  until you submit one review, under your name.
+  until you submit one review, under your name. When the agent is sure of a
+  small fix, it comes as a suggested change you can edit, which the author
+  applies on GitHub in one click.
 - **Asks before it acts.** Reading the PR is silent. Running anything (tests, a
   build, a web fetch) asks first, with the full command shown when the agent
   sends it, and "Allow once", "Allow for this PR" or "Deny". What you allow runs
