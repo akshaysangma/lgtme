@@ -147,6 +147,15 @@ var migrations = []string{
 		thread_id INTEGER REFERENCES threads(id) ON DELETE SET NULL,
 		json TEXT NOT NULL, created_at INTEGER NOT NULL);
 	CREATE INDEX design_reports_pr ON design_reports(pr_key, head_sha);`,
+	// 6: PRs opened in LGTMe, for the home page. PRs with threads or drafts
+	// from before are listed too (their titles fill in when next opened).
+	`CREATE TABLE recent_prs (
+		pr_key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
+		url TEXT NOT NULL DEFAULT '', is_draft INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '',
+		opened_at INTEGER NOT NULL);
+	INSERT OR IGNORE INTO recent_prs(pr_key, opened_at)
+		SELECT pr_key, MAX(at) FROM (SELECT pr_key, created_at AS at FROM threads UNION ALL SELECT pr_key, created_at FROM drafts)
+		GROUP BY pr_key;`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -669,6 +678,53 @@ func (s *Store) MarkPosted(ctx context.Context, draftIDs []int64) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// ---- recently opened PRs
+
+// RecentPR is a PR opened in LGTMe, with what LGTMe holds for it.
+type RecentPR struct {
+	PRKey    string
+	Title    string
+	Author   string
+	URL      string
+	IsDraft  bool
+	State    string // OPEN, CLOSED or MERGED; "" if not known yet
+	OpenedAt time.Time
+	Drafts   int // unsubmitted drafts
+	Threads  int // AI threads
+}
+
+// TouchRecentPR records that a PR was opened now, with its latest details.
+func (s *Store) TouchRecentPR(ctx context.Context, r RecentPR) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO recent_prs(pr_key, title, author, url, is_draft, state, opened_at) VALUES(?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(pr_key) DO UPDATE SET title = excluded.title, author = excluded.author, url = excluded.url,
+			is_draft = excluded.is_draft, state = excluded.state, opened_at = excluded.opened_at`,
+		r.PRKey, r.Title, r.Author, r.URL, r.IsDraft, r.State, now())
+	return err
+}
+
+// RecentPRs returns the most recently opened PRs, newest first.
+func (s *Store) RecentPRs(ctx context.Context, limit int) ([]RecentPR, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.pr_key, r.title, r.author, r.url, r.is_draft, r.state, r.opened_at,
+			(SELECT COUNT(*) FROM drafts d WHERE d.pr_key = r.pr_key AND d.posted_at IS NULL),
+			(SELECT COUNT(*) FROM threads t WHERE t.pr_key = r.pr_key)
+		FROM recent_prs r ORDER BY r.opened_at DESC, r.pr_key LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RecentPR{}
+	for rows.Next() {
+		var r RecentPR
+		var opened int64
+		if err := rows.Scan(&r.PRKey, &r.Title, &r.Author, &r.URL, &r.IsDraft, &r.State, &opened, &r.Drafts, &r.Threads); err != nil {
+			return nil, err
+		}
+		r.OpenedAt = time.UnixMilli(opened)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // ---- design reports

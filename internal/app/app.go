@@ -63,6 +63,11 @@ type App struct {
 
 	launchMu   sync.Mutex
 	launchDirs map[string]string // PR key → folder `lgtme open` ran in
+	launchDir  string            // for other PRs: where `lgtme open` last ran without one
+
+	homeMu    sync.Mutex
+	home      *HomeLists // GitHub's lists for the home page, last fetched
+	homeFetch sync.Mutex // held while fetching them
 
 	wg sync.WaitGroup // workers and workspace preparation
 }
@@ -76,11 +81,23 @@ func (a *App) SetLaunchDir(prKey, dir string) {
 	a.launchMu.Unlock()
 }
 
+// SetDefaultLaunchDir records the folder `lgtme open` was run from without a
+// PR (to open the home page). PRs opened from the home page use it the same
+// way: as the agent's folder when it's a trusted clone of the PR's repository.
+func (a *App) SetDefaultLaunchDir(dir string) {
+	a.launchMu.Lock()
+	a.launchDir = dir
+	a.launchMu.Unlock()
+}
+
 func (a *App) launchDirFor(ps *prState) string {
 	a.launchMu.Lock()
 	defer a.launchMu.Unlock()
 	if d, ok := a.launchDirs[ps.key]; ok {
 		return d
+	}
+	if a.launchDir != "" {
+		return a.launchDir
 	}
 	return a.cfg.LaunchDir
 }
@@ -520,6 +537,7 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	files := ps.files
 	list := append([]*Permission(nil), ps.permList...)
 	ps.mu.Unlock()
+	a.touchRecent(ctx, ps.key, m)
 	perms := make([]Permission, len(list))
 	a.permMu.Lock()
 	for i, p := range list {

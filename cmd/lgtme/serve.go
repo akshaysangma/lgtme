@@ -177,7 +177,7 @@ func runServe(ctx context.Context, args []string) int {
 	}
 	defer os.Remove(l.ServerInfo())
 	log.Info("listening", "url", fmt.Sprintf("http://127.0.0.1:%d", srv.Port()), "version", buildinfo.Version)
-	fmt.Fprintf(os.Stderr, "LGTMe is running at http://127.0.0.1:%d (open a PR with: lgtme open owner/repo#N)\n", srv.Port())
+	fmt.Fprintf(os.Stderr, "LGTMe is running at http://127.0.0.1:%d (open it with: lgtme open)\n", srv.Port())
 	sctx, stop := signalContext(ctx)
 	defer stop()
 	if err := srv.Serve(sctx, ln); err != nil {
@@ -208,7 +208,7 @@ func lockServer(l paths.Layout) (func(), error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("LGTMe is already running; use `lgtme open owner/repo#N` to open a PR in it")
+		return nil, errors.New("LGTMe is already running; use `lgtme open` (or `lgtme open owner/repo#N`) to open it")
 	}
 	return func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
@@ -228,16 +228,28 @@ func envInt(name string, def int) int {
 func runOpen(ctx context.Context, args []string) int {
 	fl := flag.NewFlagSet("open", flag.ContinueOnError)
 	noBrowser := fl.Bool("no-browser", os.Getenv("LGTME_NO_BROWSER") == "1", "print the URL instead of opening a browser")
+	fl.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: lgtme open [owner/repo#N | https://github.com/owner/repo/pull/N]")
+		fmt.Fprintln(os.Stderr, "Without a PR, opens LGTMe's home page: PRs waiting for your review, yours, and recent ones.")
+		fl.PrintDefaults()
+	}
 	if err := fl.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
-	if fl.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: lgtme open owner/repo#N | https://github.com/owner/repo/pull/N")
+	if fl.NArg() > 1 {
+		fl.Usage()
 		return 2
 	}
-	ref, err := github.ParsePRRef(fl.Arg(0))
-	if err != nil {
-		return fail(err)
+	var ref *github.PRRef
+	if fl.NArg() == 1 {
+		r, err := github.ParsePRRef(fl.Arg(0))
+		if err != nil {
+			return fail(err)
+		}
+		ref = &r
 	}
 	l, err := paths.Default()
 	if err != nil {
@@ -251,11 +263,15 @@ func runOpen(ctx context.Context, args []string) int {
 		return fail(err)
 	}
 	cwd, _ := os.Getwd()
-	key, err := browserKey(ctx, l, info.Port, cwd, ref.String())
+	pr, what := "", "LGTMe"
+	if ref != nil {
+		pr, what = ref.String(), ref.String()
+	}
+	key, err := browserKey(ctx, l, info.Port, cwd, pr)
 	if err != nil {
 		return fail(err)
 	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/#k=%s&pr=%s/%s/%d", info.Port, key, strings.ToLower(ref.Owner), strings.ToLower(ref.Repo), ref.Number)
+	url := openURL(info.Port, key, ref)
 	if *noBrowser {
 		fmt.Println(url)
 		return 0
@@ -264,8 +280,17 @@ func runOpen(ctx context.Context, args []string) int {
 		fmt.Fprintf(os.Stderr, "Couldn't open a browser (%v). Open this link:\n%s\n", err, url)
 		return 0
 	}
-	fmt.Fprintf(os.Stderr, "Opened %s in your browser.\n", ref)
+	fmt.Fprintf(os.Stderr, "Opened %s in your browser.\n", what)
 	return 0
+}
+
+// openURL is the one-time link `lgtme open` opens: the home page, or a PR.
+func openURL(port int, key string, ref *github.PRRef) string {
+	url := fmt.Sprintf("http://127.0.0.1:%d/#k=%s", port, key)
+	if ref != nil {
+		url += fmt.Sprintf("&pr=%s/%s/%d", strings.ToLower(ref.Owner), strings.ToLower(ref.Repo), ref.Number)
+	}
+	return url
 }
 
 func healthy(ctx context.Context, port int) bool {

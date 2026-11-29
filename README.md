@@ -84,7 +84,7 @@ for now install with `gh` (logged in with access to the repo):
 ```sh
 gh api -H 'Accept: application/vnd.github.raw' 'repos/akshaysangma/lgtme/contents/scripts/install.sh?ref=develop' | sh -s -- --channel rc
 lgtme doctor                       # checks git, your GitHub login and your agents
-lgtme open owner/repo#123          # opens the PR in your browser
+lgtme open                         # opens LGTMe's home page in your browser
 ```
 
 Once v0.1.0 is out and the repository is public, this one-liner will do:
@@ -93,13 +93,18 @@ Once v0.1.0 is out and the repository is public, this one-liner will do:
 curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
 ```
 
+The home page lists the PRs waiting for your review, your own, and the ones you
+opened in LGTMe before; paste any PR link (or `owner/repo#123`) to open it. Press
+`/` to paste, `j`/`k` to move, Enter to open. The logo on a PR page brings you back.
+
 Run `lgtme open` from inside your clone of the repo and the agent works there,
 with your repo's `CLAUDE.md` and skills (as long as they match the default
 branch). From anywhere else, it gets a clean folder of its own.
 
 | Command | What it does |
 | --- | --- |
-| `lgtme open owner/repo#N` | Opens a PR for review (starts LGTMe if it isn't running). A PR URL works too |
+| `lgtme open` | Opens the home page (starts LGTMe if it isn't running) |
+| `lgtme open owner/repo#N` | Opens a PR for review directly. A PR URL works too |
 | `lgtme serve` | Runs LGTMe in the foreground (`-port`, `-v`) |
 | `lgtme doctor` | Checks git, your GitHub login and which agents are installed |
 | `lgtme update` | Updates LGTMe in place (see [Updating](#updating)) |
@@ -143,8 +148,8 @@ own pull requests. Things will change, and I'd love to hear what gets in your wa
 OpenCode works as an agent now, Gemini CLI is wired up but not yet tried against
 the real CLI, and OpenAI Codex is coming.
 
-Before v0.1.0: a simple home page so you don't need the terminal for every PR,
-a model picker, and fixes for what I've tripped over reviewing LGTMe with itself.
+Before v0.1.0: a model picker, and fixes for what I've tripped over reviewing
+LGTMe with itself.
 
 After that, still with you doing the reviewing:
 - checking a PR's claims against its code: what the description says, "fixed in

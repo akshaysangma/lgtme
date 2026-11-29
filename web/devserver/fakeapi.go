@@ -263,6 +263,7 @@ type Server struct {
 	hold        bool
 	foreign     []ForeignComment
 	design      map[string]*DesignReport // by PR
+	home        homeState
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).
@@ -313,6 +314,7 @@ func New(dist fs.FS, opt Options) *Server {
 		s.seed("acme/payments/482")
 		s.seed("acme/payments/479")
 	}
+	s.initHome()
 	time.AfterFunc(opt.WorkspaceDelay, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -636,6 +638,9 @@ func (s *Server) routes() {
 	api("DELETE /api/drafts/{id}", s.deleteDraft)
 	api("POST /api/prs/{o}/{r}/{n}/submit", s.submit)
 	api("GET /api/prs/{o}/{r}/{n}/file", s.fileText)
+	api("GET /api/home/prs", s.homePRs)
+	api("GET /api/home/recent", s.recent)
+	api("POST /api/open", s.openPR)
 	m.HandleFunc("GET /api/prs/{o}/{r}/{n}/image", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
@@ -709,6 +714,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 		return nil, e
 	}
 	s.views++
+	s.home.opened[k] = time.Now()
 	if s.failViews > 0 {
 		s.failViews--
 		return nil, &apiErr{status: http.StatusBadGateway, code: "github", msg: fmt.Sprintf("Couldn't load %s from GitHub: dial tcp: i/o timeout", k)}

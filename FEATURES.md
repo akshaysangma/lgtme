@@ -18,6 +18,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 ## 2. PR dashboard
 | Feature | Priority |
 |---|---|
+| **Home page** (`lgtme open` without a PR, or the logo on a PR page): paste a PR link or `owner/repo#N` to open it; **Review requested from you** (yours or a team's), **Your pull requests**, **Recent in LGTMe** with your unsent drafts and AI threads; draft, team and merged hints; GitHub results cached for a minute and refreshed quietly, with a clear message when offline, rate-limited or the token is refused; keyboard: `/` paste, `j`/`k` move, Enter open, `r` refresh | Done |
 | Three lists: **Needs your review**, **Your PRs**, **Reviewed by you** | MVP |
 | CI status per PR (passing, failing, running, none) with a hover list of each check and a link to its logs | MVP |
 | Approval status: review decision plus each reviewer's latest state (approved, changes requested, commented, pending) | MVP |

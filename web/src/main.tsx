@@ -1,9 +1,10 @@
 // Entry point: exchanges the one-time key from the URL for a session token,
-// then routes to the PR page (/#/pr/{owner}/{repo}/{number}).
+// then routes to the home page (/#/) or a PR page (/#/pr/{owner}/{repo}/{number}).
 import { signal } from "@preact/signals";
 import { render } from "preact";
 import { api, getToken, setOnUnauthorized, setToken, type PRRef } from "./api";
 import { ErrorBoundary, Gate, NoToken, openCommand, PRPage } from "./app";
+import { Home } from "./home";
 import { Spinner } from "./bits";
 
 const authed = signal(!!getToken());
@@ -76,10 +77,9 @@ function Root() {
   const r = route.value;
   if (!r)
     return (
-      <Gate title="Which pull request?">
-        <p>Open a pull request from the terminal:</p>
-        <pre class="cmd">{openCommand(null)}</pre>
-      </Gate>
+      <ErrorBoundary key="home" what="the home page">
+        <Home />
+      </ErrorBoundary>
     );
   const k = `${r.owner}/${r.repo}/${r.number}`;
   return (

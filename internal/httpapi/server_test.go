@@ -110,3 +110,48 @@ func TestKeyExchange(t *testing.T) {
 		t.Fatalf("big body: %d", w.Code)
 	}
 }
+
+// session returns a valid token, as the browser gets it.
+func session(t *testing.T, s *Server, h http.Handler) map[string]string {
+	t.Helper()
+	w := do(h, s, http.MethodPost, "/api/session", `{"key":"`+s.IssueKey()+`"}`, nil)
+	var out struct{ Token string }
+	if err := json.NewDecoder(w.Body).Decode(&out); err != nil || out.Token == "" {
+		t.Fatalf("session: %d %s", w.Code, w.Body)
+	}
+	return map[string]string{tokenHeader: out.Token}
+}
+
+func TestHomeNeedsToken(t *testing.T) {
+	s, h := newServer(t)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/home/prs", ""},
+		{http.MethodGet, "/api/home/prs?refresh=1", ""},
+		{http.MethodGet, "/api/home/recent", ""},
+		{http.MethodPost, "/api/open", `{"input":"o/r#1"}`},
+	} {
+		if w := do(h, s, c.method, c.path, c.body, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without a token: %d", c.method, c.path, w.Code)
+		}
+		if w := do(h, s, c.method, c.path, c.body, map[string]string{tokenHeader: "guess"}); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s with a wrong token: %d", c.method, c.path, w.Code)
+		}
+	}
+}
+
+func TestOpenRejectsBadInput(t *testing.T) {
+	s, h := newServer(t)
+	tok := session(t, s, h)
+	for _, in := range []string{"", "acme/payments", "https://github.com/acme/payments/issues/4", "https://evil.example/a/b/pull/1"} {
+		body, _ := json.Marshal(map[string]string{"input": in})
+		w := do(h, s, http.MethodPost, "/api/open", string(body), tok)
+		var e struct{ Code, Error string }
+		json.NewDecoder(w.Body).Decode(&e)
+		if w.Code != http.StatusBadRequest || e.Code != "bad_pr" || !strings.Contains(e.Error, "isn't a pull request") {
+			t.Errorf("open %q: %d %+v", in, w.Code, e)
+		}
+	}
+	if w := do(h, s, http.MethodPost, "/api/open", `{"input":"o/r#1","x":1}`, tok); w.Code != http.StatusBadRequest {
+		t.Errorf("unknown field: %d", w.Code)
+	}
+}

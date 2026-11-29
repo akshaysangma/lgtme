@@ -34,7 +34,7 @@ import { SubmitDialog } from "./submit";
 import { FileTree, FilterControl } from "./tree";
 import { dismissToast, drawerOpen, helpOpen, nextWaiting, permissionTarget, proposalTarget, reloadLatest, resetUI, splitChosen, splitView, submitOpen, toasts, toggleSplit, wideEnough } from "./ui";
 
-export const openCommand = (r: PRRef | null) => `lgtme open ${r ? `${r.owner}/${r.repo}#${r.number}` : "owner/repo#123"}`;
+export const openCommand = (r: PRRef | null) => (r ? `lgtme open ${r.owner}/${r.repo}#${r.number}` : "lgtme open");
 
 export function Gate({ title, children }: { title: string; children: ComponentChildren }) {
   return (
@@ -51,7 +51,7 @@ export function Gate({ title, children }: { title: string; children: ComponentCh
 export function NoToken({ route }: { route: PRRef | null }) {
   return (
     <Gate title="Open this page from the terminal">
-      <p>For your safety, LGTMe only accepts browsers it opened itself. Run this in a terminal and it will open the pull request here:</p>
+      <p>For your safety, LGTMe only accepts browsers it opened itself. Run this in a terminal and it will open {route ? "the pull request" : "LGTMe"} here:</p>
       <pre class="cmd">{openCommand(route)}</pre>
       <p class="muted">The link it opens works once. If this tab was restored or copied, run the command again.</p>
     </Gate>
@@ -59,7 +59,7 @@ export function NoToken({ route }: { route: PRRef | null }) {
 }
 
 /** Shows a readable page instead of a blank one if rendering fails. */
-export class ErrorBoundary extends Component<{ children: ComponentChildren }, { error: string | null }> {
+export class ErrorBoundary extends Component<{ children: ComponentChildren; what?: string }, { error: string | null }> {
   state = { error: null as string | null };
   static getDerivedStateFromError(err: unknown) {
     return { error: err instanceof Error ? err.message : String(err) };
@@ -67,7 +67,7 @@ export class ErrorBoundary extends Component<{ children: ComponentChildren }, { 
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <Gate title="Something went wrong showing this pull request">
+      <Gate title={`Something went wrong showing ${this.props.what ?? "this pull request"}`}>
         <p>Your drafts and threads are saved by LGTMe. Reload the page to continue.</p>
         <pre class="cmd">{this.state.error}</pre>
         <button class="btn primary" onClick={() => location.reload()}>
@@ -102,6 +102,9 @@ export function PRPage({ route }: { route: PRRef }) {
           <p class="muted">
             Check the PR exists and that your GitHub login can see it, then run <code>{openCommand(route)}</code> again.
           </p>
+          <a class="btn" href="#/" data-act="home">
+            Back to home
+          </a>
         </Gate>
       );
     return (
@@ -135,7 +138,9 @@ function Header() {
   const w = workspace.value;
   return (
     <header class="topbar">
-      <Logo />
+      <a class="home-link" href="#/" title="Home: your PRs and recent ones" data-act="home">
+        <Logo />
+      </a>
       <h1 class="pr-title" title={info.title}>
         <span class="tt">{info.title}</span> <span class="num">#{info.number}</span>
       </h1>

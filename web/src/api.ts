@@ -1,4 +1,4 @@
-import type { Anchor, Draft, ID, Message, Permission, PRView, Proposal, Severity, StreamEvent, SubmitResult, Thread } from "./types";
+import type { Anchor, Draft, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
 
 const TOKEN_KEY = "lgtme.token";
 
@@ -85,6 +85,11 @@ const prPath = (r: PRRef) => `/api/prs/${enc(r.owner)}/${enc(r.repo)}/${r.number
 export const api = {
   session: (key: string) => call<{ token: string }>("POST", "/api/session", { key }),
   pr: (r: PRRef) => call<PRView>("GET", prPath(r)),
+  /** The home page's GitHub lists; refresh asks GitHub instead of returning earlier results. */
+  home: (refresh = false) => call<HomeLists>("GET", `/api/home/prs${refresh ? "?refresh=1" : ""}`),
+  recent: () => call<RecentPR[] | null>("GET", "/api/home/recent"),
+  /** Resolves a pasted owner/repo#N or PR link and loads the PR. */
+  open: (input: string) => call<PRRef & { title: string }>("POST", "/api/open", { input }),
   /** A PR file's text as it is in the PR ("new") or before it ("old"). */
   fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),
   /** An image from the PR checkout, as a blob: URL (img tags can't send the token). */

@@ -150,6 +150,9 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/proposals/{id}/{action}", s.handleProposal)
 	api("PATCH /api/drafts/{id}", s.handleUpdateDraft)
 	api("DELETE /api/drafts/{id}", s.handleDeleteDraft)
+	api("GET /api/home/prs", s.handleHomePRs)
+	api("GET /api/home/recent", s.handleRecent)
+	api("POST /api/open", s.handleOpen)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -191,7 +194,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 func (s *Server) requireToken(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.validToken(r.Header.Get(tokenHeader)) {
-			writeError(w, &app.Error{Status: http.StatusUnauthorized, Code: "unauthorized", Msg: "Open LGTMe with `lgtme open <PR>` to get a fresh session"})
+			writeError(w, &app.Error{Status: http.StatusUnauthorized, Code: "unauthorized", Msg: "Run `lgtme open` in a terminal to get a fresh session"})
 			return
 		}
 		h(w, r)
@@ -283,7 +286,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, ok := s.exchange(req.Key)
 	if !ok {
-		writeError(w, &app.Error{Status: http.StatusUnauthorized, Code: "bad_key", Msg: "This link has expired; run `lgtme open <PR>` again"})
+		writeError(w, &app.Error{Status: http.StatusUnauthorized, Code: "bad_key", Msg: "This link has expired; run `lgtme open` again"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
@@ -291,7 +294,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 // handleCLIKey gives `lgtme open` a one-time browser key and records the
 // folder it was run from (used as the agent's working folder when it's a
-// clone of the PR's repository).
+// clone of the PR's repository). Without a PR (the home page), the folder
+// applies to the PRs opened from there.
 func (s *Server) handleCLIKey(w http.ResponseWriter, r *http.Request) {
 	if s.CLIToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-LGTMe-CLI-Token")), []byte(s.CLIToken)) != 1 {
 		writeError(w, &app.Error{Status: http.StatusUnauthorized, Code: "unauthorized", Msg: "unauthorized"})
@@ -299,7 +303,7 @@ func (s *Server) handleCLIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		LaunchDir string `json:"launchDir"`
-		PR        string `json:"pr"` // owner/repo#N
+		PR        string `json:"pr"` // owner/repo#N, or "" for the home page
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
@@ -307,6 +311,8 @@ func (s *Server) handleCLIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if ref, err := github.ParsePRRef(req.PR); err == nil && req.LaunchDir != "" {
 		s.App.SetLaunchDir(canonical(ref).Key(), req.LaunchDir)
+	} else if req.PR == "" && req.LaunchDir != "" {
+		s.App.SetDefaultLaunchDir(req.LaunchDir)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"key": s.IssueKey()})
 }

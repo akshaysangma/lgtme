@@ -10,9 +10,9 @@ Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
 
 ## Process and files
 
-- `lgtme serve` runs the server; `lgtme open <owner/repo#N | URL>` starts it if needed and
-  opens the browser. State lives under `~/.lgtme/` (no spaces in paths):
-  `state/lgtme.db` (SQLite), `state/server.json` (port, pid; 0600), `state/cli.token` (0600),
+- `lgtme serve` runs the server; `lgtme open [owner/repo#N | URL]` starts it if needed and
+  opens the browser: on the PR, or on the home page without one. State lives under
+  `~/.lgtme/` (no spaces in paths): `state/lgtme.db` (SQLite), `state/server.json` (port, pid; 0600), `state/cli.token` (0600),
   `state/bridge.token` (0600), `state/bridge.sock` (unix socket, 0600), `repos/<o>/<r>.git`,
   `wt/<o>/<r>/<n>`, `home/<o>/<r>`, `logs/`.
 - Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT`
@@ -256,9 +256,12 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 
 | Method & path | Body → response |
 |---|---|
-| `POST /api/cli/key` | header `X-LGTMe-CLI-Token` (from `state/cli.token`); `{launchDir, pr}` → `{key}` (one-time, 2 min). Used by `lgtme open`; records the folder it ran in for that PR |
+| `POST /api/cli/key` | header `X-LGTMe-CLI-Token` (from `state/cli.token`); `{launchDir, pr}` → `{key}` (one-time, 2 min). Used by `lgtme open`; records the folder it ran in for that PR, or (`pr: ""`, the home page) for the PRs opened from the home page |
 | `POST /api/session` | `{key}` (from the URL fragment `#k=…`) → `{token}` |
-| `GET /api/prs/{o}/{r}/{n}` | → `PRView`; `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
+| `GET /api/home/prs` | → `HomeLists`: GitHub's lists for the home page. Earlier results are returned at once (`stale: true` after 60 s); `?refresh=1` asks GitHub (one search at a time; a refresh within 5 s of the last reuses it). If that fails, the earlier results come back with `error: {code, message}`; with none, the error itself: `rate_limited` (429), `offline`, `github_auth`, `github` (502) |
+| `GET /api/home/recent` | → `RecentPR[]`: the 30 PRs opened most recently in LGTMe (from the store), with unsent draft and thread counts |
+| `POST /api/open` | `{input}` (pasted `owner/repo#N`, `owner/repo/pull/N` or a github.com PR link, tabs and fragments allowed) → `{owner, repo, number, title}` (owner and repo lower-cased). Loads the PR as opening its page does, so a typo (`400 bad_pr`) or a missing PR (`404 not_found`) is reported before leaving the home page |
+| `GET /api/prs/{o}/{r}/{n}` | → `PRView` (and records the visit for the home page's Recent list); `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
 | `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
 | `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
@@ -301,6 +304,18 @@ DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated:
 // Items and flow steps follow one rule: anchored → links to its line; unanchored and in a file the
 // PR changes → links to the file; in a file the PR doesn't change (flow only) → plain text.
 ```
+```ts
+HomeLists = { viewer, fetchedAt, stale?, error?: {code, message},
+              requested: PRSummary[],   // review-requested:@me ∪ user-review-requested:@me, newest activity first
+              mine: PRSummary[] }       // author:@me; every search is "is:open is:pr archived:false sort:updated-desc …", 50 each
+PRSummary = {owner, repo, number, title, url, author, isDraft, updatedAt, viaTeam?}  // viaTeam: requested through a team only
+RecentPR  = {owner, repo, number, title, url, author, isDraft, state: "OPEN"|"CLOSED"|"MERGED"|"", openedAt,
+             drafts, threads}           // title "" for PRs from before the home page, until opened again
+```
+The home lists are one GraphQL request with three `search` aliases and only summary fields (no
+checks or reviewers), using the token LGTMe already has. Visits are stored in `recent_prs` (store
+migration 6, which also lists the PRs that already had threads or drafts).
+
 Ids are numbers except permission ids (strings). Event types (`data` is the full object unless
 noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, text}` to append),
 `permission.upserted`, `proposal.upserted`, `draft.upserted`, `draft.deleted` (`{id}`),
@@ -333,13 +348,20 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   registry tarballs, licences kept), bundled by `tools/webbuild` (esbuild Go API) into `web/dist/`
   (committed). `web/embed.go`: `package web; //go:embed dist; var Dist embed.FS` and
   `//go:generate go run ../tools/webbuild`.
-- Single page: `/#/pr/{o}/{r}/{n}`. Visual spec: `mockup/` (inline threads round): header, file tree,
+- Single page with two routes: the home page `/#/` and the PR page `/#/pr/{o}/{r}/{n}` (the
+  logo in its header links home). Home: a paste box (Enter opens through `POST /api/open`),
+  "Review requested from you", "Your pull requests" and "Recent in LGTMe"; each row shows the repo,
+  number, title, author, time and hints (draft PR, team request, merged or closed, your unsent
+  drafts, AI threads). Keys: `/` paste box, `j`/`k` or arrows move between rows, Enter opens, `r`
+  refreshes; coming back from a PR focuses its row. The lists are kept in memory between visits and
+  refreshed quietly (when stale, on `r`, and when the tab comes back after a minute).
+- PR page (visual spec: `mockup/`, inline threads round): header, file tree,
   unified diff, gutter click/shift-click/drag selection within one hunk, selection bar (Ask AI, quick
   questions, Comment), inline AI threads under the selection (question, streaming text, tool steps,
   permission card with Allow / Deny, proposals with Add to drafts / Edit first / Dismiss / Undo),
   drafts drawer, submit dialog (verdict required; own PR → Comment only; unedited warning), toasts.
 - Neutral labels ("Ask AI", "AI finding"); agent name shown as plain text (PLAN §0.2).
-- Auth: read `#k=` from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
+- Auth: read `#k=` (and the optional `pr=`) from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
   fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
   `EventSource`), reconnecting with backoff.
 - Hiding files to cut clutter (`filters.ts`, `hiding.ts`, `hidden.tsx`, the tree's filter control):

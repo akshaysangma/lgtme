@@ -25,7 +25,7 @@ Usage:
   lgtme <command> [flags]
 
 Commands:
-  open       Open a pull request for review (starts LGTMe if needed)
+  open       Open LGTMe's home page, or a pull request (starts LGTMe if needed)
   serve      Run the LGTMe server in the foreground
   version    Print version information
   update     Update lgtme to the latest release
