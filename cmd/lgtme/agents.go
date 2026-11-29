@@ -23,6 +23,10 @@ type agentCLI struct {
 	// fallback is where the official installer puts the binary when it
 	// isn't on PATH (relative to the home folder), if anywhere.
 	fallback string
+	// loginStatus, if set, are arguments that make the CLI exit 0 only when
+	// it is logged in; login is the command that logs in.
+	loginStatus []string
+	login       string
 	// harness builds the adapter; nil means LGTMe can't drive it yet.
 	harness func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness
 }
@@ -40,7 +44,11 @@ var agentCLIs = []agentCLI{
 		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
 			return &agent.Gemini{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
 		}},
-	{id: "codex", name: "Codex", binEnv: "LGTME_CODEX_BIN", bin: "codex"},
+	{id: "codex", name: "Codex", binEnv: "LGTME_CODEX_BIN", bin: "codex",
+		loginStatus: []string{"login", "status"}, login: "codex login",
+		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
+			return &agent.Codex{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
+		}},
 }
 
 // lookupAgent finds the agent selected by LGTME_AGENT (default claude).
@@ -114,4 +122,15 @@ func (a agentCLI) version(ctx context.Context, path string) string {
 		v = v[:i]
 	}
 	return v
+}
+
+// loggedIn reports whether the CLI says it is logged in; true when it has no
+// way to say.
+func (a agentCLI) loggedIn(ctx context.Context, path string) bool {
+	if len(a.loginStatus) == 0 {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, path, a.loginStatus...).Run() == nil // #nosec G204 -- an agent CLI found on PATH or named by the user, fixed arguments
 }

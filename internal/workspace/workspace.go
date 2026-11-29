@@ -280,6 +280,7 @@ func (w *Workspace) ResolveHome(ctx context.Context, owner, repo, defaultBranch,
 var agentConfig = []string{
 	":(glob)**/CLAUDE.md", ":(glob)**/AGENTS.md", ":(glob)**/GEMINI.md",
 	":(glob)**/.claude/**", ".mcp.json", "opencode.json", "opencode.jsonc", ".opencode", ".gemini",
+	".codex", ".agents",
 }
 
 // isTrustedClone reports whether dir is a clone of owner/repo whose agent

@@ -29,6 +29,16 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   Bedrock or Google Vertex). OpenCode allows everything by default, so LGTMe
   gives its sessions rules under which every action except reading the PR and
   using LGTMe's own tools goes through the same approvals.
+  Codex runs with its read-only sandbox (it can read the PR but write nothing)
+  and its `untrusted` approval policy, so every command outside Codex's own
+  list of safe read-only commands, every file change, network request and
+  extra permission it asks for goes through the same approvals. LGTMe answers
+  each request once and never grants it "for the session"; only the
+  permissions you allow are granted. If your own Codex config never asks or
+  gives full access, LGTMe keeps that, as it does for Claude Code's mode. For
+  Codex, the kept credentials are its OpenAI, Azure OpenAI and AWS ones, and
+  a clone with changed `.codex/` or `.agents/` config isn't used as the
+  agent's folder.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
   twice.
