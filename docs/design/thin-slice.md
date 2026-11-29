@@ -167,42 +167,59 @@ WebFetch/WebSearch/other MCP tools → ask. Paths are checked lexically; that is
 workspace checks PRs out with `core.symlinks=false` (links become files holding the target), and
 every git LGTMe or the agent runs gets `safe.bareRepository=explicit` (`internal/gitenv`).
 
-## HTTP API (helper A consumes, I implement)
+## HTTP API (as built)
 
-All under `http://127.0.0.1:<port>`. Every `/api/*` request except `POST /api/session` needs
-header `X-LGTMe-Token`. Errors: status 4xx/5xx with `{"error": "...", "code": "..."}`.
+All under `http://127.0.0.1:<port>` (Host must be `127.0.0.1:<port>` or `localhost:<port>`;
+cross-site and cross-origin requests are refused). Every `/api/*` request except
+`POST /api/session`, `POST /api/cli/key` and `GET /api/health` needs header `X-LGTMe-Token`.
+Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx with
+`{"error": "...", "code": "...", "details"?: {...}}`. Owner and repo are lower-cased.
 
 | Method & path | Body → response |
 |---|---|
-| `POST /api/session` | `{key}` (one-time key from the URL fragment `#k=…`) → `{token}` |
-| `GET /api/prs/{o}/{r}/{n}` | → `PRView` (below) |
-| `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s |
-| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question}` → `Thread` (question queued) |
-| `POST /api/threads/{id}/ask` | `{question}` → `Message` (queued) |
-| `POST /api/threads/{id}/stop` | → `{}` |
-| `POST /api/permissions/{id}` | `{decision: "allow"\|"deny"}` → `Permission` |
-| `POST /api/proposals/{id}/accept` | `{body?}` → `Draft` |
+| `POST /api/cli/key` | header `X-LGTMe-CLI-Token` (from `state/cli.token`); `{launchDir, pr}` → `{key}` (one-time, 2 min). Used by `lgtme open`; records the folder it ran in for that PR |
+| `POST /api/session` | `{key}` (from the URL fragment `#k=…`) → `{token}` |
+| `GET /api/prs/{o}/{r}/{n}` | → `PRView`; `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
+| `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
+| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
+| `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
+| `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
+| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`) |
+| `POST /api/proposals/{id}/accept` | `{body?}` → `Draft`; `409 state` if already handled |
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
-| `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity}` → `Draft` |
+| `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
 | `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?}` → `Draft` · `{}` |
-| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds}` → `{url, inline, bodyNotes}`; errors `code`: `head_moved`, `own_pr`, `github` |
+| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
 
 ```ts
-PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headSha, isOwn, body},
+PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headSha, isOwn, body, viewer},
            files: diff.File[], threads: Thread[], proposals: Proposal[], drafts: Draft[],
-           agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?, cwd?, worktree?},
-           workspace: {state: "preparing"|"ready"|"error", message?} }
+           permissions: Permission[],            // pending, and the most recent answered ones
+           agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?,
+                   permissionMode?},             // the user's own agent mode once a session is open:
+                                                 // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
+           workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
+           seq }                                 // last event included; apply only events with a higher seq
+diff.File = {path, prevPath?, status, additions, deletions, binary?, tooLarge?, parseError?, hunks}
 Thread   = {id, kind: "pr"|"lines", anchor: Anchor|null, messages: Message[]}
 Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streaming"|"done"|"error"|"stopped",
             tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?}
-Permission = {id, threadId, messageId, tool, summary, reason, state: "pending"|"allowed"|"denied"}
-Proposal = {id, threadId, anchor, severity, body, evidence, state: "proposed"|"accepted"|"dismissed", draftId?}
+Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
+              state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
+Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
+            state: "proposed"|"accepted"|"dismissed"|"posted", draftId?}
 Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
 ```
-Event types (`data` is the full object unless noted): `thread.upserted`, `message.upserted`,
-`message.delta` (`{messageId, text}` to append), `permission.upserted`, `proposal.upserted`,
-`draft.upserted`, `draft.deleted` (`{id}`), `agent.state`, `workspace.state`, `ping`.
-On (re)connect the client re-fetches `PRView`, then applies events.
+Ids are numbers except permission ids (strings). Event types (`data` is the full object unless
+noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, text}` to append),
+`permission.upserted`, `proposal.upserted`, `draft.upserted`, `draft.deleted` (`{id}`),
+`agent.state`, `workspace.state`, `pr.updated` (`{headSha, previousHeadSha}`: a refresh saw new
+commits), `ping`. HTTP replies can be older than events already received; clients should prefer the
+stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
+
+Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
+silently; writes outside them are denied; anything else asks (unless the user's own agent mode
+doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces asking.
 
 ## Frontend (helper A)
 - Source `web/src/*.tsx`, Preact + `@preact/signals` vendored under `web/vendor/` (from the npm
