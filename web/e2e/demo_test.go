@@ -9,7 +9,7 @@
 //
 // TestDemoSplit and TestDemoRendered only ask (nothing is posted); they expect
 // a PR that modifies internal/fetch/fetch.go and docs/FETCH.md (see
-// docs/demo/README.md). So do TestDemoHome, TestDemoConcurrent,
+// docs/demo/README.md). So do TestDemoHome, TestDemoConcurrent, TestDemoTerminal,
 // TestDemoDesign and TestDemoModel, which expect the sandbox PRs named there.
 // TestDemoHidden needs no LGTMe: it records against the fake API.
 //
@@ -280,21 +280,25 @@ func TestDemoReview(t *testing.T) {
 	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "review"))
 	file := envOr("LGTME_LIVE_FILE", "internal/fetch/retry.go")
 	question := envOr("LGTME_LIVE_QUESTION", "Is this abstraction pulling its weight, or is it complexity we'll have to maintain for nothing?")
+	var from, to int
+	if _, err := fmt.Sscanf(envOr("LGTME_LIVE_LINES", "14-23"), "%d-%d", &from, &to); err != nil {
+		t.Fatalf("LGTME_LIVE_LINES: %v", err)
+	}
 	r.start()
 	r.pause(1800 * time.Millisecond)
 
-	// Open the file from the tree, then select lines 14–23 in the gutter.
+	// Open the file from the tree, then select the lines in the gutter.
 	r.click(fmt.Sprintf(`.tree-file[title=%q]`, file))
 	r.pause(900 * time.Millisecond)
 	h.eval(fmt.Sprintf(`(() => { const card = [...document.querySelectorAll('.file-card')].find(c => c.dataset.path === %q);
-		const tr = [...card.querySelectorAll('tr[data-i]')].find(tr => [...tr.querySelectorAll('td.ln')].pop()?.textContent === "12");
-		tr.scrollIntoView({block: "start"}); return ""; })()`, file), new(string))
+		const tr = [...card.querySelectorAll('tr[data-i]')].find(tr => [...tr.querySelectorAll('td.ln')].pop()?.textContent === %q);
+		tr.scrollIntoView({block: "start"}); return ""; })()`, file, fmt.Sprint(max(from-2, 1))), new(string))
 	r.pause(700 * time.Millisecond)
-	x, y := r.rowCell(file, 14)
+	x, y := r.rowCell(file, from)
 	r.moveTo(x, y, false)
 	r.pause(300 * time.Millisecond)
 	r.press()
-	_, y2 := r.rowCell(file, 23)
+	_, y2 := r.rowCell(file, to)
 	r.moveTo(x, y2, true)
 	r.release()
 	h.waitJS("selection bar", `document.querySelector('.sel-bar')`)
@@ -318,6 +322,14 @@ func TestDemoReview(t *testing.T) {
 	fx, fy := r.center(`.ai-thread:not(.pr-level) .finding.st-proposed`, "center")
 	r.moveTo(fx, fy, false)
 	r.pause(2500 * time.Millisecond)
+	// A suggested change, if the agent made one: point at it for a moment.
+	if h.count(`.ai-thread:not(.pr-level) .finding.st-proposed [data-suggestion]`) > 0 {
+		sx, sy := r.center(`.ai-thread:not(.pr-level) .finding.st-proposed [data-suggestion]`, "center")
+		r.moveTo(sx, sy, false)
+		r.pause(2500 * time.Millisecond)
+	} else {
+		t.Log("the finding has no suggested change")
+	}
 	r.click(`.ai-thread:not(.pr-level) .finding.st-proposed button[data-act="accept"]`)
 	h.waitJS("accepted", `document.querySelector('.ai-thread:not(.pr-level) .finding.st-accepted')`)
 	r.pause(1500 * time.Millisecond)
@@ -807,6 +819,54 @@ func TestDemoDesign(t *testing.T) {
 	h.eval(`document.getElementById('diff').scrollTo({top: 0, behavior: "instant"}), ""`, new(string))
 	h.run(chromedp.Sleep(500 * time.Millisecond))
 	demoShot(t, h, "dark-design")
+	h.noConsoleErrors()
+}
+
+// TestDemoTerminal records Continue in terminal: the agent panel (agent,
+// folder, model, session), copy the command that resumes the conversation,
+// and the thread notes it. Use a PR with a finished PR-level conversation
+// (e.g. after TestDemoConcurrent). Nothing is asked or posted.
+func TestDemoTerminal(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "terminal"))
+	h.eval(stubClipboard, new(string)) // headless Chrome has no clipboard
+	r.start()
+	r.pause(1500 * time.Millisecond)
+	r.expandPR()
+	if h.count(".ai-thread.pr-level .msg-a.st-done") == 0 {
+		t.Fatal("no finished PR-level conversation to continue")
+	}
+	x, y := r.center(".ai-thread.pr-level .msg-a.st-done", "center")
+	r.moveTo(x, y, false)
+	r.pause(1500 * time.Millisecond)
+
+	// The agent pill opens the panel.
+	r.click("#agent-pill")
+	h.waitJS("agent details", `document.querySelector('#agent-menu[role="dialog"]')`)
+	h.waitJS("command", `document.getElementById('resume-command')`)
+	r.pause(1200 * time.Millisecond)
+	for _, f := range []string{"agent", "folder", "model", "session"} {
+		if h.count(`#agent-menu [data-field="`+f+`"]`) > 0 {
+			x, y := r.center(`#agent-menu [data-field="`+f+`"]`, "nearest")
+			r.moveTo(x, y, false)
+			r.pause(700 * time.Millisecond)
+		}
+	}
+	x, y = r.center("#resume-command", "nearest")
+	r.moveTo(x, y, false)
+	r.pause(2200 * time.Millisecond)
+	r.click(`#agent-menu [data-act="copy-resume"]`)
+	h.waitJS("copied", `window.__copied`)
+	r.pause(1800 * time.Millisecond)
+
+	// Close the panel: the thread says when the conversation moved.
+	r.click(".diff-pane")
+	h.waitJS("closed", `!document.getElementById('agent-menu')`)
+	h.waitJS("thread note", `document.querySelector('.ai-thread [data-note="terminal"]')`)
+	x, y = r.center(`.ai-thread [data-note="terminal"]`, "center")
+	r.moveTo(x+60, y, false)
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+	t.Logf("command: %s", h.str(`window.__copied`))
 	h.noConsoleErrors()
 }
 
