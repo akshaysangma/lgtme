@@ -150,3 +150,22 @@ func short(sha string) string {
 	}
 	return sha
 }
+
+// DesignQuestion is how a design request shows in its thread.
+const DesignQuestion = "Explain the design of this PR."
+
+// DesignRequest asks the agent for the PR's design overview through
+// mcp__lgtme__report_design. It's a message, not part of Instructions, so
+// sessions that started before the tool existed get it too.
+func DesignRequest() string {
+	return `The user wants to see the design of this PR before reading its lines: the shape of the change, not a review of it.
+
+1. Read the code first. Use mcp__lgtme__pr_diff for the changes, and mcp__lgtme__pr_file, Read or Grep for the surrounding code and callers. Don't guess from names.
+2. Then call mcp__lgtme__report_design once, with:
+   - summary: two to four sentences on what the change adds or alters structurally and how the parts fit together.
+   - items: the new, changed and removed types (with their important fields), interfaces, functions and methods (with their signatures), and config or schema changes. One item per declaration that matters to the design; skip trivial helpers and tests unless they add test infrastructure. For each: kind (type, function, interface, flow, config or other), name, change (added, changed or removed), path, and line: the line of the declaration in the PR's diff, as a new line number with side RIGHT, or for removed code the old line number with side LEFT. Take line numbers from mcp__lgtme__pr_file or Read, which number every line; don't count lines in the diff. Add signature (the declaration on one line) and a short note: what it is for and, if changed, what changed.
+   - flow: the call path the change touches, in order: each step's label (who calls what, e.g. "sync's main builds a RetryingClient") and the path and new line number where it happens. Steps may be in unchanged files if the flow passes through them.
+   - concerns: design-level observations only, if any stand out: coupling, logic in the wrong layer, an abstraction with a single use, duplicated responsibilities, an interface that leaks details. Phrase each neutrally, as something for the reviewer to look at, and cite path:line. Leave it out if nothing stands out. No bugs or style nits here.
+3. Be factual: describe what the code does, cite lines, and don't praise or judge. If the tool reports a problem with an item, fix it and call the tool again.
+4. After the tool call, reply in one or two sentences; the user reads the overview in LGTMe's Design panel and can ask you follow-up questions here. Don't propose review comments in this turn.`
+}

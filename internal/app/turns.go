@@ -84,6 +84,13 @@ func (a *App) Ask(ctx context.Context, threadID int64, question string) (*store.
 }
 
 func (a *App) ask(ctx context.Context, ps *prState, t *store.Thread, question string) (*store.Message, error) {
+	return a.askWith(ctx, ps, t, question, "")
+}
+
+// askWith queues a question. agentPrompt, if set, is what the agent is sent
+// instead of the question built from the thread (question is still what the
+// thread shows).
+func (a *App) askWith(ctx context.Context, ps *prState, t *store.Thread, question, agentPrompt string) (*store.Message, error) {
 	question, err := checkQuestion(question)
 	if err != nil {
 		return nil, err
@@ -118,6 +125,9 @@ func (a *App) ask(ctx context.Context, ps *prState, t *store.Thread, question st
 	if len(t.Messages) > 0 {
 		// The agent has seen this thread's selection already.
 		p = prompt.FollowUp(threadLabel(t), question)
+	}
+	if agentPrompt != "" {
+		p = agentPrompt
 	}
 	j := &job{threadID: t.ID, prompt: p, msg: am}
 	ps.mu.Lock()

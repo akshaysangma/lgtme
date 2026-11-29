@@ -52,6 +52,33 @@ type PRFileArgs struct {
 	EndLine   int    `json:"end_line,omitempty" jsonschema:"optional last line"`
 }
 
+// DesignItem is one declaration in a PR's design overview.
+type DesignItem struct {
+	Kind      string `json:"kind" jsonschema:"type, function, interface, flow, config or other"`
+	Name      string `json:"name" jsonschema:"the identifier as written in the code, e.g. RetryingClient or (*RetryingClient).Do"`
+	Change    string `json:"change" jsonschema:"added, changed or removed"`
+	Path      string `json:"path" jsonschema:"file path in the PR, relative to the repository root"`
+	Line      int    `json:"line" jsonschema:"line of the declaration: the new line number (side RIGHT), or the old line number with side LEFT for removed code"`
+	Side      string `json:"side,omitempty" jsonschema:"RIGHT (default) for new or unchanged lines, LEFT for removed lines"`
+	Signature string `json:"signature,omitempty" jsonschema:"optional: the declaration on one line, e.g. a function signature or a struct's fields"`
+	Note      string `json:"note,omitempty" jsonschema:"one or two sentences: what it is for and, if changed, what changed"`
+}
+
+// DesignStep is one step of the call flow a PR touches.
+type DesignStep struct {
+	Label string `json:"label" jsonschema:"what happens at this step, e.g. sync's main builds a RetryingClient"`
+	Path  string `json:"path,omitempty" jsonschema:"optional file path where it happens, relative to the repository root"`
+	Line  int    `json:"line,omitempty" jsonschema:"optional new-side line number where it happens"`
+}
+
+// DesignArgs is the agent's design overview of the PR.
+type DesignArgs struct {
+	Summary  string       `json:"summary" jsonschema:"two to four sentences on the shape of the change: what it adds or alters and how the parts fit together"`
+	Items    []DesignItem `json:"items" jsonschema:"the new, changed and removed types, interfaces, functions, config and other notable declarations"`
+	Flow     []DesignStep `json:"flow,omitempty" jsonschema:"optional: the call flow the change touches, in order"`
+	Concerns []string     `json:"concerns,omitempty" jsonschema:"optional: design-level observations (coupling, logic in the wrong layer, needless abstraction), phrased neutrally, each citing path:line"`
+}
+
 // Handler is implemented by lgtme serve. Every method returns the text shown
 // to the agent; errors are reported to the agent as tool errors.
 type Handler interface {
@@ -59,6 +86,7 @@ type Handler interface {
 	Propose(ctx context.Context, session string, a ProposeArgs) (string, error)
 	PRDiff(ctx context.Context, session string, a PRDiffArgs) (string, error)
 	PRFile(ctx context.Context, session string, a PRFileArgs) (string, error)
+	ReportDesign(ctx context.Context, session string, a DesignArgs) (string, error)
 }
 
 type request struct {
@@ -107,6 +135,7 @@ func Serve(ctx context.Context, socketPath, token string, h Handler) error {
 	route("propose_comment", decode(h.Propose))
 	route("pr_diff", decode(h.PRDiff))
 	route("pr_file", decode(h.PRFile))
+	route("report_design", decode(h.ReportDesign))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -233,6 +262,16 @@ func newMCPServer(c *client) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "pr_file", Description: "Read a file as it is in the PR's head commit, with line numbers. Read-only."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a PRFileArgs) (*mcp.CallToolResult, any, error) {
 			text, err := c.call(ctx, "pr_file", a)
+			if err != nil {
+				return errResult(err), nil, nil
+			}
+			return textResult(text), nil, nil
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "report_design", Description: "Report the design of the PR under review, so the user sees its shape before reading the lines: " +
+		"a short summary, the new, changed and removed types, interfaces and function signatures (each anchored to its declaration in the PR's diff), " +
+		"the call flow the change touches, and any design-level concerns. Read the code first; be factual. Call it once per request; a new call replaces the earlier overview."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a DesignArgs) (*mcp.CallToolResult, any, error) {
+			text, err := c.call(ctx, "report_design", a)
 			if err != nil {
 				return errResult(err), nil, nil
 			}

@@ -42,3 +42,12 @@ func TestPRContextTruncates(t *testing.T) {
 		t.Errorf("context:\n%s", m)
 	}
 }
+
+func TestDesignRequest(t *testing.T) {
+	p := DesignRequest()
+	for _, want := range []string{"mcp__lgtme__report_design", "Read the code first", "side LEFT", "concerns", "Be factual", "cite"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("design request missing %q", want)
+		}
+	}
+}
