@@ -2,8 +2,8 @@
 
 Priority: **MVP** = release 1 (v0.1.0), the first usable version · **v1** = right after it · **Phase 2** = smarter review, still led by you · **Phase 3** = learning your review style, background pre-review and automation (all opt-in) · **Later** = nice to have.
 
-**Phasing (Nov 29, user decision):** release 1 ships the core loop (install, open a PR, ask your own agent, propose, post one review), the reading views, the four agents and a simple home page. Re-review (GitHub threads, reply/resolve), suggested changes and author mode (discuss posted comments, then approve a plan to apply) move to phase 2 together with claim checking. Learning, background pre-review and automation move to phase 3. Status of each release-1 item: PLAN.md, "Release plan".
-Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.md` (section 0 overrides later sections).
+**Phasing (Nov 29, user decision):** release 1 ships the core loop (install, open a PR, ask your own agent, propose, post one review), the reading views, the four agents and a simple home page. Re-review (GitHub threads, reply/resolve), suggested changes and author mode (discuss posted comments, then approve a plan to apply) move to phase 2 together with claim checking. Learning, background pre-review and automation move to phase 3. Status of each release-1 item: `docs/plan.md`, "Release plan".
+Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 
 ## 1. Accounts and setup
 | Feature | Priority |
@@ -18,7 +18,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 ## 2. PR dashboard
 | Feature | Priority |
 |---|---|
-| **Home page** (`lgtme open` without a PR, or the logo on a PR page): paste a PR link or `owner/repo#N` to open it; **Review requested from you** (yours or a team's), **Your pull requests**, **Recent in LGTMe** with your unsent drafts and AI threads; draft, team and merged hints; GitHub results cached for a minute and refreshed quietly, with a clear message when offline, rate-limited or the token is refused; keyboard: `/` paste, `j`/`k` move, Enter open, `r` refresh | Done |
+| **Home page** (`lgtme open` without a PR, or the logo on a PR page): paste a PR link or `owner/repo#N` to open it; **Review requested from you** (yours or a team's), **Your pull requests**, **Recent in LGTMe** with your unsent drafts and AI threads; draft, team and merged hints; GitHub results cached for a minute and refreshed quietly, with a clear message when offline, rate-limited or the token is refused; an **Agent** card with the agent, the permission mode it reported and the default model to change; keyboard: `/` paste, `j`/`k` move, Enter open, `r` refresh | Done |
 | Three lists: **Needs your review**, **Your PRs**, **Reviewed by you** | MVP |
 | CI status per PR (passing, failing, running, none) with a hover list of each check and a link to its logs | MVP |
 | Approval status: review decision plus each reviewer's latest state (approved, changes requested, commented, pending) | MVP |
@@ -47,17 +47,17 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Feature | Priority |
 |---|---|
 | **Split view:** old and new side by side (Split button or `s`, remembered); select on either side to ask or comment on removed or added lines | Done |
-| **Code colours:** syntax highlighting in the diff, on by default (the Colours button turns it off, remembered); whole files are tokenized on the server (Chroma) so multi-line comments and strings come out right; plain text shows first and colours arrive in the background, files on screen first; a muted palette of seven roles that avoids the diff's green and red and the AI's indigo; generated, minified and very large files and very long lines stay plain | Done |
+| **Code colours:** syntax highlighting in the diff, always on; whole files are tokenized on the server (Chroma) so multi-line comments and strings come out right; plain text shows first and colours arrive in the background, files on screen first; a muted palette of seven roles that avoids the diff's green and red and the AI's indigo; generated, minified and very large files and very long lines stay plain | Done |
 | **Changed part within a line:** a removed line and the added line that replaces it (paired in order within a hunk, when the runs of lines are about as long) mark the words that differ with a stronger tint and an underline, over the code colours, in the unified and split views; no marks when more than half of a line changed | Done |
 | **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted (headings, lists, task lists, tables, quotes, images from the PR), changed blocks marked, removed text where it was; select a block to ask or comment on its lines | Done |
-| **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads, drafts and requests in them show in a banner above the diff; agent instructions and skills, files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (`*.config.js`, `conftest.py`, `Makefile`…), CI, CODEOWNERS, licences, manifests, deploy files, API contracts and translations are never hidden; a "runs code" permission card and the submit dialog name the hidden files you haven't opened | Done |
+| **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads, drafts and requests in them show in a banner above the diff; agent instructions and skills, files that run commands on their own (VS Code tasks, dev containers, git hooks), config and build files that are code (`*.config.js`, `conftest.py`, `Makefile`…), CI, CODEOWNERS, licences, manifests, deploy files, API contracts and translations are never hidden; the submit dialog names the hidden files you haven't opened | Done |
 | Rendered Markdown side by side with its source; rendered old version | Later |
 
 ## 4. Asking Claude (the core)
 | Feature | Priority |
 |---|---|
 | **One persistent Claude Code session per PR**: reopening the PR resumes the same conversation | MVP |
-| Runs your real local agent CLI (Claude Code; OpenCode and Gemini CLI via ACP; Codex via its own `codex app-server` protocol; chosen with `LGTME_AGENT`; built, Gemini CLI and Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
+| Runs your real local agent CLI (Claude Code; OpenCode via ACP; Codex via its own `codex app-server` protocol; chosen with `LGTME_AGENT`; built, Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
 | Each question carries the selection: file, side, line range, the code, and the PR context | MVP |
 | Quick questions: *Is this necessary?*, *Overengineered?*, *Error cases covered?*, *Tests cover this?*, *Security risk?*, *Simpler alternative?* (editable list) | MVP |
 | Questions about the whole PR or a whole file, with no selection | MVP |
@@ -65,12 +65,12 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Stop button (interrupts Claude cleanly) | MVP |
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
-| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). Read-only inspection, including simple brace lists like `a/{b,c}.go`, runs without asking. "Always allow" rules are stored by LGTMe | MVP |
-| Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode, Gemini CLI and Codex report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
+| Permissions: the agent runs with your own CLI permission settings and full environment, like a session in your terminal; whenever it would ask you, the request shows in the thread with the full command or input, to allow once or deny. LGTMe adds no rules of its own | MVP |
+| Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode and Codex report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
 | Effort picker per PR | v1 |
 | On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |
 | "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
-| **Continue in terminal**: the agent pill opens the agent details (agent, permission mode, folder, session, model) with a command to copy that resumes the PR's conversation in your terminal from the agent's folder, with the PR checkout reachable (built: Claude Code and OpenCode; Codex and Gemini CLI after #50) | Phase 2 |
+| **Continue in terminal**: the agent pill opens the agent details (agent, permission mode, folder, session, model) with a command to copy that resumes the PR's conversation in your terminal from the agent's folder, with the PR checkout reachable (built: Claude Code and OpenCode; Codex after #50) | Phase 2 |
 | Channels mode (interactive Claude session) as an alternative to streaming mode | Later |
 
 ## 5. Findings and drafts
@@ -124,7 +124,7 @@ Fail](https://youtu.be/Ib5GBkD555M) lands where LGTMe starts: humans must keep
 reading the code, and review is the bottleneck. LGTMe works on the cost of
 review. Your own agent helps you understand the exact lines you're reading, and
 nothing gets posted unless you agree. LGTMe is not another review bot.
-(See also PLAN.md, "Why LGTMe exists".)
+(See also `docs/plan.md`, "Why LGTMe exists".)
 
 | Feature | Priority |
 |---|---|

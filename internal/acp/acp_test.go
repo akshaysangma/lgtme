@@ -33,7 +33,7 @@ func start(t *testing.T, perm func(PermissionRequest) PermissionOutcome) *Client
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !init.Supports("resume") || !init.AgentCapabilities.LoadSession || init.Supports("fork") {
+	if !init.Supports("resume") || init.Supports("fork") {
 		t.Fatalf("capabilities = %+v", init.AgentCapabilities)
 	}
 	return c
@@ -121,7 +121,7 @@ func TestCancel(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	c := start(t, nil)
-	_, err := c.ResumeSession(context.Background(), SessionParams{SessionID: "nope", Cwd: t.TempDir()}, false)
+	_, err := c.ResumeSession(context.Background(), SessionParams{SessionID: "nope", Cwd: t.TempDir()})
 	var re *RPCError
 	if !errors.As(err, &re) || re.Code != CodeInvalidParams {
 		t.Fatalf("resume unknown: %v", err)
@@ -171,14 +171,6 @@ func TestModelState(t *testing.T) {
 	m, ok := si.Model()
 	if !ok || m.ConfigID != "model" || m.Current != "a/x" || len(m.Available) != 3 || m.Available[1] != (SelectOption{Value: "a/y", Name: "Y", Description: "fast"}) {
 		t.Fatalf("config options: %+v, %v", m, ok)
-	}
-	// Gemini CLI's shape: the unstable models object.
-	si = SessionInfo{}
-	if err := json.Unmarshal([]byte(`{"models":{"currentModelId":"auto","availableModels":[{"modelId":"auto","name":"Auto"},{"modelId":"pro","name":"Pro"}]}}`), &si); err != nil {
-		t.Fatal(err)
-	}
-	if m, ok := si.Model(); !ok || m.ConfigID != "" || m.Current != "auto" || len(m.Available) != 2 || m.Available[1].Value != "pro" {
-		t.Fatalf("models object: %+v, %v", m, ok)
 	}
 	if _, ok := (SessionInfo{}).Model(); ok {
 		t.Fatal("no models reported, but Model says ok")

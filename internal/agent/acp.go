@@ -23,21 +23,10 @@ type acpAgent struct {
 	// toolPrefix is how the agent names LGTMe's MCP tools to the model
 	// (OpenCode: "lgtme_pr_diff"); the instructions are written with
 	// Claude Code's names (mcp__lgtme__pr_diff).
-	toolPrefix  string
-	renameTools bool // rename even when toolPrefix is ""
-	// mode is the permission mode reported to the UI ("default" asks).
-	mode string
-	// sessionMode, if set, is the session mode (OpenCode: the agent) the
-	// session must run in, chosen through the "mode" config option: the
-	// permission rules LGTMe relies on are only guaranteed for it.
-	sessionMode string
+	toolPrefix string
 	// cancelGrace is how long a cancelled turn may take to end before the
 	// process is killed.
 	cancelGrace time.Duration
-	// modelFlag: args already carry spec.Model (Gemini CLI's --model), so the
-	// model isn't set over ACP when the session opens, and a session that
-	// can't switch live is restarted with the new flag instead.
-	modelFlag bool
 }
 
 const (
@@ -79,7 +68,7 @@ func openACP(ctx context.Context, cfg acpAgent, spec Spec) (Session, error) {
 		return nil, err
 	}
 	s.instructions = spec.Instructions
-	if cfg.toolPrefix != "" || cfg.renameTools {
+	if cfg.toolPrefix != "" {
 		s.instructions = strings.ReplaceAll(s.instructions, "mcp__lgtme__", cfg.toolPrefix)
 	}
 	return s, nil
@@ -104,7 +93,6 @@ func (s *acpSession) open(ctx context.Context) error {
 	sctx, cancel2 := context.WithTimeout(ctx, acpSessionTimeout)
 	defer cancel2()
 	var info acp.SessionInfo
-	s.canResume = init.Supports("resume") || init.AgentCapabilities.LoadSession
 	if s.spec.ResumeID == "" {
 		info, err = s.c.NewSession(sctx, p)
 		if err != nil {
@@ -112,17 +100,11 @@ func (s *acpSession) open(ctx context.Context) error {
 		}
 		s.id = info.SessionID
 	} else {
-		p.SessionID = s.spec.ResumeID
-		switch {
-		case init.Supports("resume"):
-			info, err = s.c.ResumeSession(sctx, p, false)
-		case init.AgentCapabilities.LoadSession:
-			// session/load replays the history first; nobody is subscribed
-			// yet, so the replay is dropped.
-			info, err = s.c.ResumeSession(sctx, p, true)
-		default:
+		if !init.Supports("resume") {
 			return ErrSessionLost
 		}
+		p.SessionID = s.spec.ResumeID
+		info, err = s.c.ResumeSession(sctx, p)
 		var re *acp.RPCError
 		if errors.As(err, &re) && re.Code == acp.CodeInvalidParams {
 			// Unknown session, or one that belongs to another folder.
@@ -134,49 +116,20 @@ func (s *acpSession) open(ctx context.Context) error {
 		}
 		s.id = s.spec.ResumeID
 	}
-	if err := s.ensureMode(sctx, info.ConfigOptions); err != nil {
-		return err
+	if o, ok := modeOption(info.ConfigOptions); ok {
+		s.mode = o.Current()
 	}
 	if m, ok := info.Model(); ok {
 		s.models, s.haveModels = m, true
-		// A new session starts on the agent's own default, unless a --model
-		// flag chose another.
-		if s.spec.ResumeID == "" && (s.spec.Model == "" || !s.cfg.modelFlag) {
+		// A new session starts on the agent's own default.
+		if s.spec.ResumeID == "" {
 			s.defaultModel = m.Current
 		}
 	}
-	if s.spec.Model != "" && !s.cfg.modelFlag && (!s.haveModels || s.models.Current != s.spec.Model) {
+	if s.spec.Model != "" && (!s.haveModels || s.models.Current != s.spec.Model) {
 		if err := s.setModel(sctx, s.spec.Model); err != nil {
 			return s.modelErr(s.spec.Model, err)
 		}
-	}
-	return nil
-}
-
-// ensureMode makes the session run in cfg.sessionMode. A new session
-// should already (OpenCode's default_agent); a resumed one keeps the mode it
-// was created with, so it's switched. If the agent reports no mode option,
-// there's nothing to check.
-func (s *acpSession) ensureMode(ctx context.Context, opts []acp.ConfigOption) error {
-	want := s.cfg.sessionMode
-	if want == "" {
-		return nil
-	}
-	o, ok := modeOption(opts)
-	if !ok {
-		s.log.Warn("the agent reports no session mode; can't check it runs LGTMe's", "want", want)
-		return nil
-	}
-	if o.Current() == want {
-		return nil
-	}
-	s.log.Info("switching the session to LGTMe's mode", "session", s.id, "from", o.Current(), "to", want)
-	got, err := s.c.SetConfigOption(ctx, s.id, o.ID, want)
-	if err != nil {
-		return fmt.Errorf("%s couldn't switch to LGTMe's %q agent, whose permission rules make it ask before acting: %w", s.cfg.name, want, err)
-	}
-	if o, ok := modeOption(got); ok && o.Current() != want {
-		return fmt.Errorf("%s runs the %q agent instead of LGTMe's %q, whose permission rules make it ask before acting", s.cfg.name, o.Current(), want)
 	}
 	return nil
 }
@@ -210,34 +163,16 @@ func methodNotFound(err error) bool {
 	return errors.As(err, &re) && re.Code == acp.CodeMethodNotFound
 }
 
-// setModel switches the session's model over ACP: session/set_config_option
-// when the agent reports a model config option (or nothing), else the
-// unstable session/set_model.
+// setModel switches the session's model with session/set_config_option, on
+// the model config option the agent reported (else "model").
 func (s *acpSession) setModel(ctx context.Context, model string) error {
 	s.mu.Lock()
-	ms, have := s.models, s.haveModels
+	id := s.models.ConfigID
 	s.mu.Unlock()
-	if !have || ms.ConfigID != "" {
-		id := ms.ConfigID
-		if id == "" {
-			id = "model"
-		}
-		opts, err := s.c.SetConfigOption(ctx, s.id, id, model)
-		if err == nil {
-			s.mu.Lock()
-			if m, ok := acp.ModelOption(opts); ok {
-				s.models, s.haveModels = m, true
-			} else {
-				s.models.Current = model
-			}
-			s.mu.Unlock()
-			return nil
-		}
-		if !methodNotFound(err) {
-			return err
-		}
+	if id == "" {
+		id = "model"
 	}
-	err := s.c.SetModel(ctx, s.id, model)
+	opts, err := s.c.SetConfigOption(ctx, s.id, id, model)
 	if methodNotFound(err) {
 		s.mu.Lock()
 		s.noLive = true
@@ -248,14 +183,18 @@ func (s *acpSession) setModel(ctx context.Context, model string) error {
 		return err
 	}
 	s.mu.Lock()
-	s.models.Current = model
+	if m, ok := acp.ModelOption(opts); ok {
+		s.models, s.haveModels = m, true
+	} else {
+		s.models.Current = model
+	}
 	s.mu.Unlock()
 	return nil
 }
 
 // SetModel switches the model for the next questions. "" is the agent's own
-// default, when the agent reported it; otherwise (and when the agent can't
-// switch a running session but takes --model) the session must be reopened.
+// default, when the agent reported it; otherwise the session must be
+// reopened.
 func (s *acpSession) SetModel(ctx context.Context, model string) error {
 	if !s.turnMu.TryLock() {
 		return ErrBusy
@@ -271,11 +210,7 @@ func (s *acpSession) SetModel(ctx context.Context, model string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, acpInitTimeout)
 	defer cancel()
-	err := s.setModel(ctx, model)
-	if errors.Is(err, errNoLiveSwitch) && s.cfg.modelFlag {
-		return ErrModelRestart
-	}
-	if err != nil {
+	if err := s.setModel(ctx, model); err != nil {
 		return s.modelErr(model, err)
 	}
 	return nil
@@ -307,16 +242,11 @@ func (s *acpSession) Models() Models {
 	switch {
 	case s.haveModels && !s.noLive:
 		out.Switch = SwitchLive
-	case s.cfg.modelFlag && s.canResume:
-		out.Switch = SwitchResume
-	case s.cfg.modelFlag:
-		out.Switch = SwitchNew
 	case s.noLive:
 		out.Switch = SwitchNone
 	}
-	// A select config option takes only its listed values; the unstable
-	// models object (Gemini CLI) takes any name the agent knows.
-	out.Custom = out.Switch != SwitchNone && (!s.haveModels || s.models.ConfigID == "")
+	// A select config option takes only its listed values.
+	out.Custom = out.Switch != SwitchNone && !s.haveModels
 	return out
 }
 
@@ -343,7 +273,6 @@ type acpSession struct {
 
 	turnMu       sync.Mutex
 	instructions string // sent with the first question, then cleared
-	canResume    bool   // the agent can resume or load sessions
 
 	mu        sync.Mutex
 	turnCtx   context.Context // the running turn's context, for permission prompts
@@ -351,16 +280,19 @@ type acpSession struct {
 	cost      float64         // the session's total cost so far, as last reported
 	costKnown bool            // cost is a valid baseline (false for a resumed session until reported)
 
+	mode         string         // the session mode (OpenCode: the agent) it opened in
 	models       acp.ModelState // as the agent last reported them
 	haveModels   bool
 	defaultModel string // the agent's own default ("" unknown)
-	noLive       bool   // the agent has no session/set_config_option or session/set_model
+	noLive       bool   // the agent has no session/set_config_option
 }
 
 func (s *acpSession) ID() string { return s.id }
 
-// PermissionMode is the permission mode the session runs in.
-func (s *acpSession) PermissionMode() string { return s.cfg.mode }
+// PermissionMode is the session mode the agent reported when the session
+// opened (OpenCode: the agent it runs, whose permission rules apply), "" if
+// it reports none.
+func (s *acpSession) PermissionMode() string { return s.mode }
 
 func (s *acpSession) Close() error {
 	s.closeCancel()
@@ -370,9 +302,9 @@ func (s *acpSession) Close() error {
 	return s.c.Close()
 }
 
-// permission answers session/request_permission through LGTMe's approval
-// (policy, then the user). LGTMe never picks "always": the agent would save
-// the rule in the user's project; "Allow for this PR" is LGTMe's own.
+// permission answers session/request_permission with the user's answer on
+// the card. LGTMe never picks "always": the agent would save the rule in the
+// user's project.
 func (s *acpSession) permission(req acp.PermissionRequest) acp.PermissionOutcome {
 	s.mu.Lock()
 	ctx := s.turnCtx
@@ -380,7 +312,7 @@ func (s *acpSession) permission(req acp.PermissionRequest) acp.PermissionOutcome
 	if ctx == nil {
 		ctx = s.closeCtx // e.g. a sub-agent still working after the turn ended
 	}
-	tool, input := policyCall(req.ToolCall, s.spec.Cwd)
+	tool, input := claudeCall(req.ToolCall, s.spec.Cwd)
 	allow, msg := false, "LGTMe can't ask for approval in this session."
 	if s.spec.Approve != nil {
 		allow, msg = s.spec.Approve(ctx, tool, input)

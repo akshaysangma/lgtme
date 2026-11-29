@@ -156,6 +156,10 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/home/prs", s.handleHomePRs)
 	api("GET /api/home/recent", s.handleRecent)
 	api("POST /api/open", s.handleOpen)
+	api("GET /api/agent", s.handleAgent)
+	api("PUT /api/agent/model", s.handleDefaultModel)
+	api("PUT /api/agent/agent", s.handleChooseAgent)
+	api("PUT /api/agent/mode", s.handleChooseMode)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -533,11 +537,11 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if req.Decision != "allow" && req.Decision != "always" && req.Decision != "deny" {
-		writeError(w, &app.Error{Status: http.StatusBadRequest, Code: "decision", Msg: "decision must be allow, always or deny"})
+	if req.Decision != "allow" && req.Decision != "deny" {
+		writeError(w, &app.Error{Status: http.StatusBadRequest, Code: "decision", Msg: "decision must be allow or deny"})
 		return
 	}
-	p, err := s.App.AnswerPermission(r.Context(), r.PathValue("id"), req.Decision)
+	p, err := s.App.AnswerPermission(r.PathValue("id"), req.Decision)
 	if err != nil {
 		writeError(w, err)
 		return

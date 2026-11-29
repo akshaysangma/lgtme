@@ -46,8 +46,8 @@ func newCodexEnv(t *testing.T) *env {
 	return &env{app: a, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head, ghHead: &ghHead}
 }
 
-// Codex's approval requests reach the same approval as every other agent:
-// the policy, then a Permission card the user answers.
+// Codex's approval requests become Permission cards like every other
+// agent's, and the mode shows what Codex reports.
 func TestCodexPermissionRoundTrip(t *testing.T) {
 	e := newCodexEnv(t)
 	ctx := context.Background()
@@ -70,10 +70,10 @@ func TestCodexPermissionRoundTrip(t *testing.T) {
 			}
 			return p != nil
 		})
-		if p.Tool != "Bash" || !strings.Contains(p.Summary, "go test") || !p.RunsCode || !p.CanRemember || p.ThreadID != th.ID {
+		if p.Tool != "Bash" || !strings.Contains(p.Summary, "go test") || p.ThreadID != th.ID {
 			t.Fatalf("permission = %+v", p)
 		}
-		if _, err := e.app.AnswerPermission(ctx, p.ID, c.decision); err != nil {
+		if _, err := e.app.AnswerPermission(p.ID, c.decision); err != nil {
 			t.Fatal(err)
 		}
 		var msg store.Message
@@ -89,8 +89,13 @@ func TestCodexPermissionRoundTrip(t *testing.T) {
 			t.Fatalf("%s: answer %q", c.decision, msg.Text)
 		}
 	}
-	if v := e.view(t); v.Agent.PermissionMode != "default" {
+	if v := e.view(t); v.Agent.PermissionMode != "approval on-request, sandbox read-only" {
 		t.Errorf("permission mode = %q", v.Agent.PermissionMode)
+	}
+	// The home page shows the mode the agent last reported, also after a
+	// restart.
+	if m, err := e.app.cfg.Store.Setting(ctx, modeKey("codex")); err != nil || m != "approval on-request, sandbox read-only" || e.app.Agent().PermissionMode != m {
+		t.Errorf("saved mode = %q, %v; home shows %q", m, err, e.app.Agent().PermissionMode)
 	}
 }
 

@@ -619,115 +619,54 @@ func TestDeadSessionIsResumed(t *testing.T) {
 	}
 }
 
-func TestAllowForThisPR(t *testing.T) {
+// Whatever Claude Code asks about becomes a card, including what LGTMe used
+// to decide alone (a read in the PR worktree, a write outside its folders);
+// the agent gets the user's answer.
+func TestApproveAsksTheUser(t *testing.T) {
 	e := newEnv(t, "someone")
 	ctx := context.Background()
 	h := e.app.Bridge()
 	e.view(t)
 	ps, _ := e.app.byKey(e.ref.Key())
 	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
-	cmd := map[string]any{"command": "go test ./...", "description": "run tests"}
+	wt := ps.workspaceInfo().Worktree
 	manualPerms.Store(true)
 	defer manualPerms.Store(false)
-	done := make(chan string, 1)
-	go func() {
-		dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: cmd})
-		done <- dec
-	}()
-	var id string
-	waitFor(t, "prompt", func() bool {
-		e.app.permMu.Lock()
-		defer e.app.permMu.Unlock()
-		for k := range e.app.perms {
-			id = k
-		}
-		return id != ""
-	})
-	if p, err := e.app.AnswerPermission(ctx, id, "always"); err != nil || p.State != "allowed" || !p.Remembered {
-		t.Fatalf("answer = %+v, %v", p, err)
-	}
-	if dec := <-done; !strings.Contains(dec, `"allow"`) {
-		t.Fatalf("decision = %s", dec)
-	}
-	// The same command (with a different description) no longer asks.
-	cmd2 := map[string]any{"command": "go test ./...", "description": "again"}
-	if dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: cmd2}); !strings.Contains(dec, `"allow"`) {
-		t.Fatalf("remembered decision = %s", dec)
-	}
-	// File writes are never remembered.
-	if _, ok := rememberKey("Write", map[string]any{"file_path": "x"}); ok {
-		t.Fatal("writes must not be rememberable")
-	}
-}
-
-// The agent can ask for the same command again while the first request is
-// still on screen (parallel tool calls, or a retry). "Allow for this PR" on
-// one card must answer the other too, not leave it asking.
-func TestAllowForThisPRAnswersPendingDuplicates(t *testing.T) {
-	e := newEnv(t, "someone")
-	ctx := context.Background()
-	h := e.app.Bridge()
-	e.view(t)
-	ps, _ := e.app.byKey(e.ref.Key())
-	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
-	manualPerms.Store(true)
-	defer manualPerms.Store(false)
-	cmd := "wc -l internal/agent/{acp,acptools}.go | sort"
-	done := make(chan string, 3)
-	ask := func(c string) {
-		dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: map[string]any{"command": c, "description": "count"}})
-		done <- dec
-	}
-	go ask(cmd)
-	go ask(cmd + "\n") // the same command, as far as the user is concerned
-	go ask("go test ./...")
-	pending := func() []string {
-		e.app.permMu.Lock()
-		defer e.app.permMu.Unlock()
-		var ids []string
-		for k, p := range e.app.perms {
-			if p.Summary != "Run: go test ./..." {
-				ids = append(ids, k)
+	for _, c := range []struct {
+		tool     string
+		input    map[string]any
+		decision string
+		summary  string
+	}{
+		{"Read", map[string]any{"file_path": filepath.Join(wt, "a.go")}, "deny", "Read " + filepath.Base(wt) + "/a.go"},
+		{"Write", map[string]any{"file_path": "/etc/hosts", "content": "x"}, "allow", "Write /etc/hosts"},
+		{"Bash", map[string]any{"command": "go test ./..."}, "allow", "Run: go test ./..."},
+	} {
+		done := make(chan string, 1)
+		go func() {
+			dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: c.tool, Input: c.input})
+			done <- dec
+		}()
+		var p *Permission
+		waitFor(t, "card for "+c.tool, func() bool {
+			e.app.permMu.Lock()
+			defer e.app.permMu.Unlock()
+			for _, q := range e.app.perms {
+				p = q
 			}
+			return p != nil
+		})
+		if p.Summary != c.summary || p.State != "pending" {
+			t.Fatalf("%s: card = %+v", c.tool, p)
 		}
-		return ids
-	}
-	waitFor(t, "two prompts", func() bool { return len(pending()) == 2 && len(e.app.perms) == 3 })
-	if p, err := e.app.AnswerPermission(ctx, pending()[0], "always"); err != nil || !p.Remembered {
-		t.Fatalf("answer = %+v, %v", p, err)
-	}
-	for range 2 {
-		select {
-		case dec := <-done:
-			if !strings.Contains(dec, `"allow"`) {
-				t.Fatalf("decision = %s", dec)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the duplicate request is still waiting for the user")
+		got, err := e.app.AnswerPermission(p.ID, c.decision)
+		if err != nil || got.State != map[string]string{"allow": "allowed", "deny": "denied"}[c.decision] {
+			t.Fatalf("%s: answer = %+v, %v", c.tool, got, err)
+		}
+		if dec := <-done; !strings.Contains(dec, `"behavior":"`+c.decision+`"`) {
+			t.Fatalf("%s: the agent got %s, want %s", c.tool, dec, c.decision)
 		}
 	}
-	waitFor(t, "cards updated", func() bool {
-		n := 0
-		for _, p := range e.view(t).Permissions {
-			if p.State == "allowed" && p.Remembered {
-				n++
-			}
-		}
-		return n == 2
-	})
-	// The unrelated request is still asking.
-	e.app.permMu.Lock()
-	left := len(e.app.perms)
-	e.app.permMu.Unlock()
-	if left != 1 {
-		t.Fatalf("%d requests pending, want 1", left)
-	}
-	// And the rule was saved for later sessions.
-	if ok, err := e.app.cfg.Store.ActionAllowed(ctx, e.ref.Key(), "Bash\x00"+cmd); err != nil || !ok {
-		t.Fatalf("rule not saved: %v, %v", ok, err)
-	}
-	manualPerms.Store(false)
-	<-done
 }
 
 // A line number that's a little off is corrected from the quoted text; the

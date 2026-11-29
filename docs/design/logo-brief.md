@@ -3,7 +3,7 @@
 ## What the mark should say
 
 LGTMe keeps the human as the reviewer and makes reading a PR faster with your own
-agent (PLAN.md, "Why LGTMe exists"). The mark should suggest **reading/reviewing
+agent (`docs/plan.md`, "Why LGTMe exists"). The mark should suggest **reading/reviewing
 code with a partner**, not "AI magic" and not "automatic approval".
 
 ## Principles (research summary)
@@ -27,7 +27,7 @@ Don't:
 - Rely on gradients, thin lines, small text or fine detail.
 - Use trends that date quickly.
 - Resemble other brands' marks, especially GitHub (Octocat, the PR icon), Claude,
-  OpenAI or Gemini (PLAN.md §0.2: no third-party branding).
+  OpenAI or Gemini (`docs/plan.md` §0.2: no third-party branding).
 - Read as "approved automatically": the check, if used, should mean "reviewed by you".
 
 ## Sizes to check

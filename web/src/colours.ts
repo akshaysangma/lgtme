@@ -8,29 +8,6 @@ import { api, ApiError } from "./api";
 import { pr, prRef, workspace } from "./store";
 import type { Highlight } from "./types";
 
-// ---------------------------------------------------------------- the setting
-
-const KEY = "lgtme.codeColours";
-const readOn = () => {
-  try {
-    return localStorage.getItem(KEY) !== "off";
-  } catch {
-    return true;
-  }
-};
-/** Code colours are on (the default), remembered across PRs. */
-export const coloursOn = signal(readOn());
-
-export function toggleColours() {
-  coloursOn.value = !coloursOn.value;
-  try {
-    localStorage.setItem(KEY, coloursOn.value ? "on" : "off");
-  } catch {
-    // private mode: the choice lasts for this page
-  }
-  if (coloursOn.value) schedule();
-}
-
 // ---------------------------------------------------------------- loading
 
 const loaded = new Map<string, Signal<Highlight | null>>();
@@ -109,7 +86,7 @@ function pump() {
   timer = 0;
   const ref = prRef.value;
   const head = pr.value?.headSha;
-  if (!coloursOn.value || !ref || !head || workspace.value.state !== "ready") return;
+  if (!ref || !head || workspace.value.state !== "ready") return;
   while (active < PARALLEL) {
     const w = next();
     if (!w) return;

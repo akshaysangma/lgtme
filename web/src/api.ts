@@ -1,4 +1,4 @@
-import type { AgentState, Anchor, Draft, Highlight, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
+import type { AgentOverview, AgentState, Anchor, Draft, Highlight, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
 
 const TOKEN_KEY = "lgtme.token";
 
@@ -89,6 +89,13 @@ export const api = {
   home: (refresh = false) => call<HomeLists>("GET", `/api/home/prs${refresh ? "?refresh=1" : ""}`),
   recent: () => call<RecentPR[] | null>("GET", "/api/home/recent"),
   /** Resolves a pasted owner/repo#N or PR link and loads the PR. */
+  agent: () => call<AgentOverview>("GET", "/api/agent"),
+  /** Saves the agent's default model ("" = the agent's own), like "Use as default" on a PR. */
+  setDefaultModel: (model: string) => call<AgentOverview>("PUT", "/api/agent/model", { model }),
+  /** Makes another installed agent the one new questions use. */
+  chooseAgent: (agent: string) => call<AgentOverview>("PUT", "/api/agent/agent", { agent }),
+  /** Saves the agent's permission mode ("" = its CLI's own settings). */
+  chooseMode: (mode: string) => call<AgentOverview>("PUT", "/api/agent/mode", { mode }),
   open: (input: string) => call<PRRef & { title: string }>("POST", "/api/open", { input }),
   /** A PR file's text as it is in the PR ("new") or before it ("old"). */
   fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),
@@ -118,8 +125,7 @@ export const api = {
   continueInTerminal: (r: PRRef) => call<AgentState>("POST", `${prPath(r)}/terminal`),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
-  // "always" allows the same action for the rest of the PR (only when canRemember).
-  decide: (id: ID, decision: "allow" | "always" | "deny") => call<Permission>("POST", `/api/permissions/${enc(String(id))}`, { decision }),
+  decide: (id: ID, decision: "allow" | "deny") => call<Permission>("POST", `/api/permissions/${enc(String(id))}`, { decision }),
   /** Accepts a proposal; body and suggestion, when given, are the user's edits ("" suggestion removes it). */
   accept: (id: ID, edits: { body?: string; suggestion?: string } = {}) => call<Draft>("POST", `/api/proposals/${enc(String(id))}/accept`, edits),
   dismiss: (id: ID) => call<Proposal>("POST", `/api/proposals/${enc(String(id))}/dismiss`),

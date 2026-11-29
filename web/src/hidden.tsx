@@ -99,32 +99,6 @@ noticeNew(permissions, "pending", (k, p) => ({
   target: permissionTarget(k),
 }));
 
-/** Shows hidden files and scrolls to the first one. */
-function showFiles(paths: string[]) {
-  reveal(...paths);
-  const fm = paths.length ? fileIndex.value.get(paths[0]) : undefined;
-  if (fm) setTimeout(() => scrollToFile(fm.idx), 0);
-}
-
-/** On a permission card that runs PR code: the hidden tests and generated code
- * you haven't opened, which that run will use. */
-export function HiddenRunNote() {
-  const { runs } = unopened.value;
-  if (!runs.paths.length) return null;
-  const what = [runs.tests && plural(runs.tests, "hidden test file"), runs.generated && plural(runs.generated, "hidden generated code file")].filter(Boolean).join(" and ");
-  return (
-    <div class="hidden-run" data-note="hidden-run">
-      <Icon name="eye" />
-      <span>
-        {what} {runs.paths.length === 1 ? "isn't" : "aren't"} opened yet and will run.
-      </span>
-      <button class="link" data-act="show-hidden-run" onClick={() => showFiles(runs.paths)}>
-        Show
-      </button>
-    </div>
-  );
-}
-
 /** In the submit dialog: hidden files you never opened. */
 export function UnopenedNote() {
   const u = unopened.value;

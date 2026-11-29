@@ -38,9 +38,6 @@ const SOURCE_EXT = new Set(
 );
 const ext = (name: string) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "");
 
-/** Whether a path is source code (built or run), by its extension. */
-export const isCodeFile = (path: string) => SOURCE_EXT.has(ext(path.slice(path.lastIndexOf("/") + 1).toLowerCase()));
-
 // ---------------------------------------------------------------- never hidden
 
 const AGENT_NAMES = new Set(["claude.md", "claude.local.md", "agents.md", "gemini.md", "skill.md", ".cursorrules", ".windsurfrules", "copilot-instructions.md"]);

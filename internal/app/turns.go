@@ -381,14 +381,14 @@ func (a *App) run(ps *prState, j *job) {
 	case modelErr != nil:
 		a.setModelErr(ps, modelErr.Msg)
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), "model", modelErr.Msg), nil)
+		a.finish(ps, m, "error", friendlyAgentError(a.harness().Name(), "model", modelErr.Msg), nil)
 	case err != nil && ctx.Err() == nil:
 		kind := "other"
 		if errors.Is(err, agent.ErrAgentNotFound) {
 			kind = "not_found"
 		}
 		a.setAgentState(ps, "error", err.Error())
-		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), kind, err.Error()), nil)
+		a.finish(ps, m, "error", friendlyAgentError(a.harness().Name(), kind, err.Error()), nil)
 	case res.ErrorKind == "cancelled" || ctx.Err() != nil:
 		a.setAgentState(ps, "idle", "")
 		a.finish(ps, m, "stopped", "Stopped", &res)
@@ -397,7 +397,7 @@ func (a *App) run(ps *prState, j *job) {
 			a.setModelErr(ps, res.Error)
 		}
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), res.ErrorKind, res.Error), &res)
+		a.finish(ps, m, "error", friendlyAgentError(a.harness().Name(), res.ErrorKind, res.Error), &res)
 	default:
 		a.setModelErr(ps, "")
 		a.setAgentState(ps, "idle", "")
@@ -438,6 +438,7 @@ func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Mes
 // jobs run in the PR's queue like any other, so a finding or permission
 // request from it lands in its thread.
 func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
+	h := a.useHarness()
 	if err := a.ensurePRModel(ctx, ps); err != nil {
 		return agent.Result{}, err
 	}
@@ -446,7 +447,7 @@ func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Messa
 	home, co, meta, files := ps.home, ps.checkout, ps.meta, ps.files
 	ps.mu.Unlock()
 	a.setAgentState(ps, "starting", "")
-	sess, err := a.cfg.Harness.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, ""))
+	sess, err := h.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, "", a.modeChoice(h)))
 	if err != nil {
 		return agent.Result{}, err
 	}
@@ -458,6 +459,7 @@ func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Messa
 	a.setAgentState(ps, "busy", "")
 	p := prContext(meta, co.MergeBase, files, "").Message() + "\n\n" + j.prompt
 	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
+	a.noteMode(sess)
 	if res.Model == "" {
 		res.Model = want
 	}
@@ -476,6 +478,7 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		p = contextMsg + "\n\n" + p
 	}
 	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
+	a.noteMode(sess)
 	if res.Model == "" {
 		// The agent didn't say: record the model LGTMe asked for.
 		ps.mu.Lock()
@@ -490,7 +493,7 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		ps.sessHead = toldHead
 		home := ps.home
 		ps.mu.Unlock()
-		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
+		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.harness().ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
 	}
 	return res, err
 }
@@ -549,14 +552,27 @@ func (a *App) streamer(ps *prState, j *job, m *store.Message) func(agent.Event) 
 func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, string, error) {
 	ps.sessMu.Lock()
 	defer ps.sessMu.Unlock()
+	h := a.useHarness()
 	if err := a.ensurePRModel(ctx, ps); err != nil {
 		return nil, "", "", err
 	}
 	want := a.wantedModel(ps)
+	mode := a.modeChoice(h)
+	agentKey := h.ID() + "\x00" + mode
 	ps.mu.Lock()
-	sess, home, co, meta, files, sessHead, sessModel := ps.sess, ps.home, ps.checkout, ps.meta, ps.files, ps.sessHead, ps.sessModel
+	sess, home, co, meta, files, sessHead, sessModel, sessAgent := ps.sess, ps.home, ps.checkout, ps.meta, ps.files, ps.sessHead, ps.sessModel, ps.sessAgent
 	ps.mu.Unlock()
 
+	if sess != nil && sessAgent != agentKey {
+		// Another agent or permission mode was chosen: reopen, resuming that
+		// agent's conversation for the PR if it has one.
+		a.log.Info("reopening the agent session for another agent or mode", "pr", ps.key, "agent", h.ID(), "mode", mode)
+		ps.mu.Lock()
+		ps.sess = nil
+		ps.mu.Unlock()
+		_ = sess.Close()
+		sess = nil
+	}
 	if sess != nil && sessModel != want {
 		// The model changed since the session opened: switch the running
 		// session, or reopen it (resuming the conversation) with the new one.
@@ -584,13 +600,13 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 	}
 	if sess == nil {
 		a.setAgentState(ps, "starting", "")
-		stored, err := a.cfg.Store.AgentSession(ctx, ps.key, a.cfg.Harness.ID())
+		stored, err := a.cfg.Store.AgentSession(ctx, ps.key, h.ID())
 		resumeID := ""
 		sessHead = ""
 		if err == nil && stored.Cwd == home.Dir && stored.SessionID != "" {
 			resumeID, sessHead = stored.SessionID, stored.HeadSHA
 		}
-		sess, err = a.cfg.Harness.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, resumeID))
+		sess, err = h.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, resumeID, mode))
 		var me *agent.ModelError
 		if errors.As(err, &me) {
 			return nil, "", "", err
@@ -601,12 +617,13 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		}
 		// Save the id now, so the conversation survives a stop or restart
 		// before the first answer completes.
-		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: sessHead})
+		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: h.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: sessHead})
 		ps.mu.Lock()
-		ps.sess, ps.sessHead, ps.sessModel = sess, sessHead, want
-		ps.lastSess, ps.lastLoaded = &store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir}, true
+		ps.sess, ps.sessHead, ps.sessModel, ps.sessAgent = sess, sessHead, want, agentKey
+		ps.lastSess, ps.lastLoaded = &store.AgentSession{PRKey: ps.key, Harness: h.ID(), SessionID: sess.ID(), Cwd: home.Dir}, true
 		ps.mu.Unlock()
 		a.noteModels(sess)
+		a.noteMode(sess)
 	}
 	if sessHead == meta.HeadSHA {
 		return sess, "", "", nil
@@ -616,15 +633,16 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 
 // sessionSpec describes a PR's agent session: the agent's folder, the PR
 // worktree, LGTMe's instructions, bridge and approvals.
-func (a *App) sessionSpec(ps *prState, home, worktree, model, resumeID string) agent.Spec {
+func (a *App) sessionSpec(ps *prState, home, worktree, model, resumeID, mode string) agent.Spec {
 	return agent.Spec{
-		Key:          ps.key,
-		ResumeID:     resumeID,
-		Cwd:          home,
-		Worktree:     worktree,
-		Instructions: prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, worktree),
-		Model:        model,
-		Bridge:       a.cfg.BridgeCommand(ps.key),
+		Key:            ps.key,
+		ResumeID:       resumeID,
+		Cwd:            home,
+		Worktree:       worktree,
+		Instructions:   prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, worktree),
+		Model:          model,
+		PermissionMode: mode,
+		Bridge:         a.cfg.BridgeCommand(ps.key),
 		Approve: func(ctx context.Context, tool string, input map[string]any) (bool, string) {
 			return a.approve(ctx, ps.key, tool, input)
 		},
@@ -649,7 +667,7 @@ func (a *App) forgetSession(ps *prState) {
 	ps.sessHead = ""
 	ps.lastSess, ps.lastLoaded = nil, true
 	ps.mu.Unlock()
-	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, a.cfg.Harness.ID())
+	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, a.harness().ID())
 }
 
 // Stop interrupts a thread's running question and drops its queued ones.
@@ -694,7 +712,7 @@ func friendlyTool(name string) string {
 func friendlyAgentError(agentName, kind, detail string) string {
 	switch kind {
 	case "auth":
-		login := map[string]string{"Claude Code": "claude auth login", "OpenCode": "opencode auth login", "Gemini CLI": "gemini", "Codex": "codex login"}[agentName]
+		login := map[string]string{"Claude Code": "claude auth login", "OpenCode": "opencode auth login", "Codex": "codex login"}[agentName]
 		if login == "" {
 			return agentName + " isn't logged in. Run its login command in a terminal, then ask again."
 		}

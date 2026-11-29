@@ -16,8 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/akshaysangma/lgtme/internal/policy"
 )
 
 func TestLiveCodex(t *testing.T) {
@@ -38,11 +36,10 @@ func TestLiveCodex(t *testing.T) {
 	spec := Spec{
 		Cwd: home, Worktree: wt, Model: os.Getenv("LGTME_AGENT_MODEL"),
 		Instructions: "You are helping test a tool. Answer in as few words as possible.",
-		// LGTMe's policy decides; anything it would ask about is declined.
+		// Answered as a user allowing everything Codex asks about.
 		Approve: func(_ context.Context, tool string, input map[string]any) (bool, string) {
-			v := policy.Evaluate(policy.Request{Tool: tool, Input: input, Worktree: wt, Home: home})
-			t.Logf("approval: %s %v → %s (%s)", tool, input, v.Decision, v.Reason)
-			return v.Decision == policy.Allow, v.Reason
+			t.Logf("approval: %s %v", tool, input)
+			return true, ""
 		},
 	}
 	c := &Codex{Binary: bin}

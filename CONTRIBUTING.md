@@ -98,8 +98,9 @@ the background update notice stop offering it:
 
 ```sh
 scripts/yank.sh v0.3.0 "corrupts the cache on upgrade"
-scripts/unyank.sh v0.3.0     # undo
 ```
+
+`scripts/unyank.sh v0.3.0` undoes it.
 
 `yank.sh` prepends a visible `⚠ Yanked: <reason>` line and the marker
 `<!-- lgtme:yanked -->` to the release notes (with `gh release edit`). The
@@ -114,15 +115,15 @@ Both scripts use `gh` in the current checkout's repository (set
 
 ## Local development
 
-```sh
-make            # list the targets
-make check      # gofmt check, go mod tidy check, go vet, tests (what CI's quick checks do)
-make lint       # go vet + staticcheck, gosec, govulncheck (same pinned versions as CI)
-make race       # tests with the race detector (needs cgo)
-make live       # live tests against real services (needs gh and agent logins)
-make snapshot   # local GoReleaser build in dist/, signed with a throwaway key
-make hooks      # install the git hooks
-```
+| Command | What it does |
+| --- | --- |
+| `make` | Lists the targets |
+| `make check` | gofmt check, go mod tidy check, go vet, tests (what CI's quick checks do) |
+| `make lint` | go vet + staticcheck, gosec, govulncheck (same pinned versions as CI) |
+| `make race` | Tests with the race detector (needs cgo) |
+| `make live` | Live tests against real services (needs gh and agent logins) |
+| `make snapshot` | Local GoReleaser build in `dist/`, signed with a throwaway key |
+| `make hooks` | Installs the git hooks |
 
 ### Git hooks
 

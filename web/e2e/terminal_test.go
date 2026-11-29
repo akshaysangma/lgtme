@@ -91,7 +91,7 @@ func TestContinueInTerminal(t *testing.T) {
 	if s := h.field("session"); s != devserver.SessionID {
 		t.Fatalf("session = %q", s)
 	}
-	if n := h.text("#agent-menu .ad-term"); !strings.Contains(n, "In the terminal, your agent's own rules apply.") || !strings.Contains(n, "Changes in LGTMe's checkout can be lost when the PR updates; make real fixes in your own clone.") {
+	if n := h.text("#agent-menu .ad-term"); !strings.Contains(n, "Changes in LGTMe's checkout can be lost when the PR updates; make real fixes in your own clone.") {
 		t.Fatalf("notes = %q", n)
 	}
 	if d := h.str(`document.querySelector('` + btn + `').getAttribute('aria-disabled')`); d != "false" {

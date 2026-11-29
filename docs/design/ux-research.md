@@ -62,8 +62,8 @@ Ideas are adopted; no text or assets are copied (PLAN §0.2).
 - Unified diff; delegated selection handler; selection bar with **Ask AI**, three quick
   questions, Comment; `Esc` clears.
 - Inline thread under the selection: question, live text (appended per animation frame), tool
-  steps (folded after completion), permission card (**Allow once / Deny**, with the policy's
-  one-line summary and reason), proposals (**Add to drafts / Edit first / Dismiss**, with Undo),
+  steps (folded after completion), permission card (**Allow once / Deny**, with a
+  one-line summary and the full command or input), proposals (**Add to drafts / Edit first / Dismiss**, with Undo),
   a reply box, a stop button while busy, and a "No findings isn't a guarantee" note when an answer
   has no proposals.
 - Drafts drawer (`d`): edit body and severity, delete, jump to code.

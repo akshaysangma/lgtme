@@ -54,6 +54,11 @@ func (f *fakeHandler) ReportDesign(ctx context.Context, s string, a DesignArgs) 
 
 func setup(t *testing.T, h Handler, clientToken string) *mcp.ClientSession {
 	t.Helper()
+	return setupWith(t, h, clientToken, true)
+}
+
+func setupWith(t *testing.T, h Handler, clientToken string, approve bool) *mcp.ClientSession {
+	t.Helper()
 	// Unix socket paths must be short, so avoid t.TempDir's long names.
 	dir, err := os.MkdirTemp("", "lgb")
 	if err != nil {
@@ -74,7 +79,7 @@ func setup(t *testing.T, h Handler, clientToken string) *mcp.ClientSession {
 		t.Fatalf("socket: %v %v", fi, err)
 	}
 	st, ct := mcp.NewInMemoryTransports()
-	go newMCPServer(newClient(sock, clientToken, "o/r/1")).Run(ctx, st)
+	go newMCPServer(newClient(sock, clientToken, "o/r/1"), approve).Run(ctx, st)
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +124,24 @@ func TestApproveFailsClosed(t *testing.T) {
 	var v map[string]any
 	if err := json.Unmarshal([]byte(text), &v); err != nil || v["behavior"] != "deny" {
 		t.Fatalf("approve on error = %q, want deny", text)
+	}
+}
+
+// Only Claude Code's bridge has the approve tool; other agents would list it
+// to their model.
+func TestApproveToolOnlyWhenAsked(t *testing.T) {
+	for _, approve := range []bool{true, false} {
+		tools, err := setupWith(t, &fakeHandler{}, "secret", approve).ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := false
+		for _, tool := range tools.Tools {
+			listed = listed || tool.Name == "approve"
+		}
+		if listed != approve {
+			t.Errorf("approve=%v: approve listed = %v", approve, listed)
+		}
 	}
 }
 

@@ -13,13 +13,23 @@ for each of the four).
 
 The installer puts `lgtme` in `~/.local/bin`, never uses `sudo`, and tells you the
 line to add if that folder isn't on your `PATH`. It takes a few options, the same
-whichever way you fetch it:
+whichever way you fetch it (`curl … | sh -s -- <options>`):
 
-```sh
-... | sh -s -- --channel rc          # release candidates
-... | sh -s -- --version v0.1.0-rc.7 # one exact version
-... | sh -s -- --dir ~/bin           # somewhere else
-```
+| Option | Installs |
+| --- | --- |
+| `--channel rc` | release candidates |
+| `--version v0.1.0-rc.7` | one exact version |
+| `--dir ~/bin` | somewhere else |
+
+Run in a terminal, it then asks which of your installed agents LGTMe uses and
+its permission mode (see [docs/agents.md](agents.md)). From a script it asks
+nothing; these options answer instead:
+
+| Option | Sets |
+| --- | --- |
+| `--agent claude` | the agent: `claude`, `opencode` or `codex` |
+| `--mode auto` | its permission mode, or `settings` for the CLI's own (needs `--agent`) |
+| `--yes` | don't ask |
 
 Or with Go: `go install github.com/akshaysangma/lgtme/cmd/lgtme@latest`.
 
@@ -35,20 +45,21 @@ nothing is installed.
 ```sh
 tar -xzf lgtme_*_*.tar.gz lgtme
 mv lgtme ~/.local/bin/
-xattr -d com.apple.quarantine ~/.local/bin/lgtme   # macOS, first manual download only
 ```
 
-The binaries aren't notarized yet, so macOS blocks a file your browser
-downloaded until you remove the quarantine flag. Updates don't need this.
+On macOS, the first time, also run
+`xattr -d com.apple.quarantine ~/.local/bin/lgtme`: the binaries aren't
+notarized yet, so macOS blocks a file your browser downloaded until you remove
+the quarantine flag. Updates don't need this.
 
 ## Updating
 
-```sh
-lgtme update                  # asks, then installs the latest release on your channel
-lgtme update --check          # just tell me
-lgtme update --channel rc     # follow release candidates
-lgtme update --rollback       # put the previous version back
-```
+| Command | What it does |
+| --- | --- |
+| `lgtme update` | Asks, then installs the latest release on your channel |
+| `lgtme update --check` | Just tells you |
+| `lgtme update --channel rc` | Follows release candidates |
+| `lgtme update --rollback` | Puts the previous version back |
 
 Every release is signed. An update checks the signature, then the checksum, then
 runs the new binary once, and only then swaps it in, so a failed update changes

@@ -28,26 +28,22 @@ type agentCLI struct {
 	loginStatus []string
 	login       string
 	// harness builds the adapter; nil means LGTMe can't drive it yet.
-	harness func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness
+	harness func(bin string, log *slog.Logger) agent.Harness
 }
 
 var agentCLIs = []agentCLI{
 	{id: "claude", aliases: []string{"claude-code"}, name: "Claude Code", binEnv: "LGTME_AGENT_BIN", bin: "claude",
-		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
-			return &agent.Claude{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
+		harness: func(bin string, log *slog.Logger) agent.Harness {
+			return &agent.Claude{Binary: bin, Log: log}
 		}},
 	{id: "opencode", name: "OpenCode", binEnv: "LGTME_OPENCODE_BIN", bin: "opencode", fallback: ".opencode/bin/opencode",
-		harness: func(bin string, log *slog.Logger, _ bool) agent.Harness {
+		harness: func(bin string, log *slog.Logger) agent.Harness {
 			return &agent.OpenCode{Binary: bin, Log: log}
-		}},
-	{id: "gemini", name: "Gemini CLI", binEnv: "LGTME_GEMINI_BIN", bin: "gemini",
-		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
-			return &agent.Gemini{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
 		}},
 	{id: "codex", name: "Codex", binEnv: "LGTME_CODEX_BIN", bin: "codex",
 		loginStatus: []string{"login", "status"}, login: "codex login",
-		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
-			return &agent.Codex{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
+		harness: func(bin string, log *slog.Logger) agent.Harness {
+			return &agent.Codex{Binary: bin, Log: log}
 		}},
 }
 
@@ -72,7 +68,10 @@ func lookupAgent(id string) (agentCLI, error) {
 			}
 		}
 	}
-	return agentCLI{}, fmt.Errorf("LGTME_AGENT=%s isn't supported; use one of: %s", id, strings.Join(ids, ", "))
+	if id == "gemini" {
+		return agentCLI{}, fmt.Errorf("LGTMe no longer supports Gemini CLI, which is being replaced by Antigravity CLI; use one of: %s", strings.Join(ids, ", "))
+	}
+	return agentCLI{}, fmt.Errorf("%q isn't an agent LGTMe supports; use one of: %s", id, strings.Join(ids, ", "))
 }
 
 // path resolves the binary: the override variable, then PATH, then the
@@ -96,17 +95,33 @@ func (a agentCLI) path() string {
 	return ""
 }
 
-// newHarness builds the selected agent's adapter.
-func newHarness(log *slog.Logger) (agent.Harness, error) {
-	a, err := lookupAgent(os.Getenv("LGTME_AGENT"))
-	if err != nil {
-		return nil, err
-	}
+// build makes the agent's adapter.
+func (a agentCLI) build(log *slog.Logger) agent.Harness {
 	bin := os.Getenv(a.binEnv)
 	if bin == "" {
 		bin = a.path() // "" lets the adapter report it as not installed
 	}
-	return a.harness(bin, log, os.Getenv("LGTME_ALWAYS_ASK") == "1"), nil
+	return a.harness(bin, log)
+}
+
+// newHarnesses builds the agent LGTME_AGENT names (else Claude Code) and
+// every installed agent that can be chosen instead; fixed: LGTME_AGENT is set.
+func newHarnesses(log *slog.Logger) (def agent.Harness, all []agent.Harness, fixed bool, err error) {
+	env := os.Getenv("LGTME_AGENT")
+	a, err := lookupAgent(env)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("LGTME_AGENT=%s: %w", env, err)
+	}
+	def = a.build(log)
+	for _, c := range agentCLIs {
+		switch {
+		case c.id == a.id:
+			all = append(all, def)
+		case c.harness != nil && c.path() != "":
+			all = append(all, c.build(log))
+		}
+	}
+	return def, all, strings.TrimSpace(env) != "", nil
 }
 
 // version runs `<bin> --version` briefly.

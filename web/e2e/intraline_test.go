@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/chromedp/chromedp"
-
 	"github.com/akshaysangma/lgtme/web/devserver"
 )
 
@@ -74,14 +72,6 @@ func TestChangedParts(t *testing.T) {
 	h.waitJS("unified", `!document.querySelector('table.diff.split')`)
 	h.elementShot("unified-light", goCard)
 	h.elementShot("unified-light-ts", tsCard)
-
-	// With code colours off the marks stay.
-	h.click(`[data-act="colours"]`)
-	h.waitJS("plain", `!document.querySelector('#diff td.code span.tk')`)
-	if got := h.text(goCard + ` tr.add .ch`); got == "" {
-		t.Error("no marks with code colours off")
-	}
-	h.run(chromedp.Evaluate(`localStorage.removeItem("lgtme.codeColours"), ""`, new(string)))
 	h.noConsoleErrors()
 }
 

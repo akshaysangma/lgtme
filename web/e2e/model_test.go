@@ -218,13 +218,13 @@ func TestModelPickerOpenCode(t *testing.T) {
 	h.noConsoleErrors()
 }
 
-// An agent that can't keep the conversation across a switch says so.
-func TestModelPickerWarnsWhenSwitchStartsOver(t *testing.T) {
-	h := quick(t, "model-new", devserver.Options{NoSeed: true, ModelSwitch: "new"}, "dark", "acme/payments/482")
+// An agent that doesn't let LGTMe pick its model says so.
+func TestModelPickerWarnsWhenAgentWontSwitch(t *testing.T) {
+	h := quick(t, "model-none", devserver.Options{NoSeed: true, ModelSwitch: "none"}, "dark", "acme/payments/482")
 	h.waitJS("model chip", `document.querySelector('#model-chip')`)
 	h.click("#model-chip")
 	h.waitJS("warning", `document.querySelector('#model-menu .mm-note.warn')`)
-	if w := h.text("#model-menu .mm-note.warn"); !strings.Contains(w, "starts a new conversation") {
+	if w := h.text("#model-menu .mm-note.warn"); !strings.Contains(w, "doesn't let LGTMe choose its model") {
 		t.Fatalf("warning = %q", w)
 	}
 	h.shot("warn")

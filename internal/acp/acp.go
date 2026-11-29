@@ -1,12 +1,12 @@
 // Package acp is a small client for the Agent Client Protocol
 // (https://agentclientprotocol.com): JSON-RPC 2.0 over an agent process's
 // stdin and stdout, one JSON message per line. LGTMe is the client; the agent
-// (`opencode acp`, `gemini --acp`, …) is the server.
+// (`opencode acp`, …) is the server.
 //
-// The client covers what LGTMe needs: initialize, session/new, session/load
-// and session/resume, session/prompt with streamed session/update
+// The client covers what LGTMe needs: initialize, session/new and
+// session/resume, session/prompt with streamed session/update
 // notifications, session/cancel, session/request_permission, and switching
-// models (session/set_config_option, or the unstable session/set_model). Other
+// models (session/set_config_option). Other
 // requests from the agent (file system, terminals) are refused: LGTMe doesn't
 // advertise them.
 package acp
@@ -378,7 +378,6 @@ func (c *Client) Notify(method string, params any) error {
 type InitializeResult struct {
 	ProtocolVersion   int `json:"protocolVersion"`
 	AgentCapabilities struct {
-		LoadSession         bool                       `json:"loadSession"`
 		SessionCapabilities map[string]json.RawMessage `json:"sessionCapabilities"`
 	} `json:"agentCapabilities"`
 	AgentInfo struct {
@@ -427,8 +426,8 @@ type MCPServer struct {
 	Env     []EnvVar `json:"env"`
 }
 
-// SessionParams are the parameters of session/new, session/load and
-// session/resume (SessionID is empty for session/new).
+// SessionParams are the parameters of session/new and session/resume
+// (SessionID is empty for session/new).
 type SessionParams struct {
 	SessionID             string      `json:"sessionId,omitempty"`
 	Cwd                   string      `json:"cwd"`
@@ -451,19 +450,14 @@ func (c *Client) NewSession(ctx context.Context, p SessionParams) (SessionInfo, 
 	return r, nil
 }
 
-// ResumeSession reopens a session: session/resume (no history replay) or,
-// with load, session/load (the agent replays the history as updates, which
-// are dropped unless someone subscribed). The result's SessionID is p's.
-func (c *Client) ResumeSession(ctx context.Context, p SessionParams, load bool) (SessionInfo, error) {
+// ResumeSession reopens a session with session/resume. The result's
+// SessionID is p's.
+func (c *Client) ResumeSession(ctx context.Context, p SessionParams) (SessionInfo, error) {
 	if p.MCPServers == nil {
 		p.MCPServers = []MCPServer{}
 	}
-	method := "session/resume"
-	if load {
-		method = "session/load"
-	}
 	var r SessionInfo
-	if err := c.Call(ctx, method, p, &r); err != nil {
+	if err := c.Call(ctx, "session/resume", p, &r); err != nil {
 		return SessionInfo{}, err
 	}
 	r.SessionID = p.SessionID
@@ -478,12 +472,6 @@ func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value
 	}
 	err := c.Call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": configID, "value": value}, &r)
 	return r.ConfigOptions, err
-}
-
-// SetModel switches a session's model with the unstable session/set_model
-// (Gemini CLI; agents that offer configOptions use SetConfigOption).
-func (c *Client) SetModel(ctx context.Context, sessionID, modelID string) error {
-	return c.Call(ctx, "session/set_model", map[string]any{"sessionId": sessionID, "modelId": modelID}, nil)
 }
 
 // ContentBlock is a piece of a prompt.

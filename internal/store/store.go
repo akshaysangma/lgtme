@@ -297,19 +297,6 @@ func (s *Store) AgentSession(ctx context.Context, prKey, harness string) (*Agent
 	return &a, err
 }
 
-// AllowAction remembers that the user allowed an action for a whole PR.
-func (s *Store) AllowAction(ctx context.Context, prKey, action string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO allowed_actions(pr_key, action, created_at) VALUES(?, ?, ?)`, prKey, action, now())
-	return err
-}
-
-// ActionAllowed reports whether the user allowed an action for the PR.
-func (s *Store) ActionAllowed(ctx context.Context, prKey, action string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM allowed_actions WHERE pr_key = ? AND action = ?`, prKey, action).Scan(&n)
-	return n > 0, err
-}
-
 // DeleteAgentSession forgets a PR's stored session, so the next open starts fresh.
 func (s *Store) DeleteAgentSession(ctx context.Context, prKey, harness string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM agent_sessions WHERE pr_key = ? AND harness = ?`, prKey, harness)

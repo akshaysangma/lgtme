@@ -6,23 +6,18 @@ import (
 	"strings"
 
 	"github.com/akshaysangma/lgtme/internal/acp"
-	"github.com/akshaysangma/lgtme/internal/policy"
 )
 
-// policyCall translates an ACP tool call into LGTMe's policy vocabulary
-// (Claude Code's tool names and input shapes), so policy.Evaluate and "Allow
-// for this PR" work the same for every agent. home is the agent's working
-// folder: a shell command that runs elsewhere is shown (and checked) as
-// `cd <dir> && <command>`. When a call touches several files, all of them
-// go into the input as "file_paths": the policy checks each, and the
-// permission card lists them.
+// claudeCall translates an ACP tool call into Claude Code's tool names and
+// input shapes, which the UI shows for every agent. home is the agent's
+// working folder: a shell command that runs elsewhere is shown as
+// `cd <dir> && <command>`. When a call touches several files, all of them go
+// into the input as "file_paths", and the permission card lists them.
 //
-// OpenCode sends its tool's id (Name) and input (RawInput). Gemini CLI sends
-// neither, only a Kind, a Title (the command, for shell calls), Locations and
-// diffs; MCP calls carry _meta["gemini-cli"].mcp. When a call can't be
-// understood well enough to check it, it's returned as an unknown tool, which
-// the policy always asks about.
-func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
+// OpenCode sends its tool's id (Name) and input (RawInput). A call that
+// can't be translated is returned as is, with everything the agent said
+// about it.
+func claudeCall(tc acp.ToolCall, home string) (string, map[string]any) {
 	in := tc.RawInput
 	str := func(keys ...string) string {
 		for _, k := range keys {
@@ -54,9 +49,6 @@ func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 		}
 		return loc
 	}
-	if server, tool, ok := geminiMCP(tc.Meta); ok {
-		return "mcp__" + server + "__" + tool, orEmpty(in)
-	}
 	bash := func(cmd string) (string, map[string]any) {
 		if cmd == "" {
 			return unknownCall(tc)
@@ -68,7 +60,6 @@ func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 	}
 	reads := func(tool string, input map[string]any, p string) (string, map[string]any) {
 		if p == "" && tool != "Glob" && tool != "Grep" {
-			// Without a path the policy would assume the working folder.
 			return unknownCall(tc)
 		}
 		if p != "" {
@@ -99,7 +90,7 @@ func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 	case "write", "write_file":
 		return "Write", map[string]any{"file_path": path("path", "filePath", "file_path"), "content": str("content")}
 	case "patch", "apply_patch":
-		// A patch can touch several files: all are checked, and the whole
+		// A patch can touch several files: all are listed, and the whole
 		// patch is shown.
 		return "Write", withAll(map[string]any{"file_path": loc, "content": str("patchText", "patch")}, locs)
 	case "webfetch", "web_fetch":
@@ -116,70 +107,11 @@ func policyCall(tc acp.ToolCall, home string) (string, map[string]any) {
 		return tc.Name, orEmpty(in)
 	}
 
-	// No tool id (Gemini CLI): go by the kind.
-	switch tc.Kind {
-	case "execute":
-		return bash(tc.Title)
-	case "read":
-		return reads("Read", withAll(map[string]any{}, locs), loc)
-	case "search":
-		return reads("Grep", map[string]any{"pattern": tc.Title}, loc)
-	case "edit", "delete", "move":
-		// Every diff and location counts.
-		paths := append([]string(nil), locs...)
-		seen := map[string]bool{}
-		for _, p := range paths {
-			seen[p] = true
-		}
-		var diffs []acp.ToolCallContent
-		for _, c := range tc.Content {
-			if c.Type != "diff" {
-				continue
-			}
-			if c.Path == "" {
-				c.Path = loc
-			}
-			diffs = append(diffs, c)
-			if c.Path != "" && !seen[c.Path] {
-				seen[c.Path] = true
-				paths = append(paths, c.Path)
-			}
-		}
-		if len(paths) > 1 {
-			var edits []any
-			for _, c := range diffs {
-				e := map[string]any{"file_path": c.Path, "new_string": c.NewText}
-				if c.OldText != nil {
-					e["old_string"] = *c.OldText
-				}
-				edits = append(edits, e)
-			}
-			in := map[string]any{"file_path": paths[0], "file_paths": paths}
-			if len(edits) > 0 {
-				in["edits"] = edits
-			}
-			return "Edit", in
-		}
-		p := ""
-		if len(paths) == 1 {
-			p = paths[0]
-		}
-		if len(diffs) > 0 {
-			c := diffs[0]
-			if c.OldText == nil {
-				return "Write", map[string]any{"file_path": p, "content": c.NewText}
-			}
-			return "Edit", map[string]any{"file_path": p, "old_string": *c.OldText, "new_string": c.NewText}
-		}
-		return "Edit", map[string]any{"file_path": p}
-	case "fetch":
-		return "WebFetch", map[string]any{"url": tc.Title}
-	}
 	return unknownCall(tc)
 }
 
-// unknownCall describes a call LGTMe can't check: the policy asks the user,
-// who sees everything the agent said about it.
+// unknownCall describes a call LGTMe can't translate: the user sees
+// everything the agent said about it.
 func unknownCall(tc acp.ToolCall) (string, map[string]any) {
 	name := tc.Name
 	if name == "" {
@@ -191,9 +123,6 @@ func unknownCall(tc acp.ToolCall) (string, map[string]any) {
 	in := map[string]any{"title": tc.Title, "kind": tc.Kind}
 	if len(tc.RawInput) > 0 {
 		in["input"] = tc.RawInput
-	} else {
-		// The rest is only how the agent describes the call.
-		in[policy.InputUnseen] = true
 	}
 	var paths []string
 	for _, l := range tc.Locations {
@@ -214,24 +143,6 @@ func unknownCall(tc acp.ToolCall) (string, map[string]any) {
 	return name, in
 }
 
-// geminiMCP reads Gemini CLI's _meta["gemini-cli"].mcp {server_name, tool_name}.
-func geminiMCP(meta map[string]json.RawMessage) (server, tool string, ok bool) {
-	raw, found := meta["gemini-cli"]
-	if !found {
-		return "", "", false
-	}
-	var m struct {
-		MCP *struct {
-			Server string `json:"server_name"`
-			Tool   string `json:"tool_name"`
-		} `json:"mcp"`
-	}
-	if json.Unmarshal(raw, &m) != nil || m.MCP == nil || m.MCP.Server == "" || m.MCP.Tool == "" {
-		return "", "", false
-	}
-	return m.MCP.Server, m.MCP.Tool, true
-}
-
 func orEmpty(m map[string]any) map[string]any {
 	if m == nil {
 		return map[string]any{}
@@ -247,13 +158,13 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// displayCall names a tool call for the UI: the policy name (so LGTMe's
+// displayCall names a tool call for the UI: Claude Code's name (so LGTMe's
 // own tools show as pr_diff, propose_comment…) and a one-line summary.
 func displayCall(tc acp.ToolCall, home string) (string, string) {
 	if tc.Name == "" && tc.Kind == "other" || tc.Name == "" && tc.Kind == "" {
 		return tc.Title, ""
 	}
-	tool, in := policyCall(tc, home)
+	tool, in := claudeCall(tc, home)
 	b, _ := json.Marshal(in)
 	sum := ToolSummary(tool, b)
 	if sum == "" && tc.Title != "" && tc.Title != tc.Name && tc.Title != tool {
