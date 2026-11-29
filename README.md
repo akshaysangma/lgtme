@@ -38,6 +38,16 @@ first and shows you exactly what will run:
 
 ![The agent asks to run the PR's tests; the full command is shown; allow once](docs/demo/permission.gif)
 
+Removed code matters too. In the split view you can select lines on the old side
+and ask why they went:
+
+![Split view: select removed lines on the old side, ask, read the answer anchored to the old lines](docs/demo/split.gif)
+
+Docs are easier to review the way they'll be read. A Markdown file can be shown
+rendered, with its images, added blocks marked and removed text one click away:
+
+![A Markdown file shown rendered: an image from the PR, changed blocks, removed text; select a paragraph and ask](docs/demo/rendered.gif)
+
 These are real recordings of LGTMe with Claude Code and GitHub, sped up. There are
 more screenshots in [`docs/demo/`](docs/demo/).
 
@@ -54,6 +64,9 @@ more screenshots in [`docs/demo/`](docs/demo/).
   build, a web fetch) asks first, with the full command shown and "Allow once",
   "Allow for this PR" or "Deny". If your agent is set to a mode that doesn't
   ask, LGTMe respects that.
+- **Shows the shape first.** "Explain the design" asks the agent for the design
+  of the change: new and changed types, signatures and the call flow, each
+  linked to its line. You see what the PR builds before you read how.
 - **Helps you read.** Split view for old and new side by side, rendered Markdown
   with changes marked, keyboard navigation, and "viewed" progress per file.
 
@@ -125,10 +138,20 @@ LGTMe is young: release candidates of v0.1 are out, and I use it to review its
 own pull requests. Things will change, and I'd love to hear what gets in your way.
 
 OpenCode works as an agent now, Gemini CLI is wired up but not yet tried against
-the real CLI, and OpenAI Codex is coming. Also next: a "design view" that
-shows the shape of a change before its lines, and checks that a PR does what its
-issue says. Further out, and only if you turn it on: learning your review style.
-See [FEATURES.md](FEATURES.md) and [PLAN.md](PLAN.md).
+the real CLI, and OpenAI Codex is coming.
+
+Before v0.1.0: a simple home page so you don't need the terminal for every PR,
+a model picker, and fixes for what I've tripped over reviewing LGTMe with itself.
+
+After that, still with you doing the reviewing:
+- checking a PR's claims against its code: what the description says, "fixed in
+  abc123" replies, and the agent's own unchecked statements;
+- the GitHub conversation inside LGTMe: existing review threads, reply and resolve;
+- for authors: talk through the review comments you got with your agent, then
+  approve a plan before anything is changed.
+
+Further out, and only if you turn it on: learning your review style. See
+[FEATURES.md](FEATURES.md) and [PLAN.md](PLAN.md).
 
 ## Install options
 
