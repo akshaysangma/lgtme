@@ -99,6 +99,8 @@ export interface Proposal {
   draftId?: ID;
   /** The anchor the agent gave, when its line was a little off and LGTMe placed the finding on the line it quoted. */
   agentAnchor?: Anchor;
+  /** The agent's exact replacement for the anchored lines (RIGHT side only), posted as a suggestion block. */
+  suggestion?: string;
 }
 
 export interface Draft {
@@ -107,6 +109,9 @@ export interface Draft {
   severity: Severity;
   body: string;
   source: "agent" | "you";
+  /** Replaces the anchored lines; posted as a GitHub suggestion block. */
+  suggestion?: string;
+  /** The comment or its suggested change is still the agent's text. */
   unedited: boolean;
   outdated: boolean;
 }

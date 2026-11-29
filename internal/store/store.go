@@ -76,20 +76,28 @@ type Proposal struct {
 	// AgentAnchor is the anchor the agent gave when its line was a little off
 	// and LGTMe placed the proposal on the line it quoted instead.
 	AgentAnchor *Anchor `json:"agentAnchor,omitempty"`
+	// Suggestion is the agent's replacement for the anchored lines, posted as
+	// a GitHub suggestion block ("" for none).
+	Suggestion string `json:"suggestion,omitempty"`
 }
 
 type Draft struct {
-	ID           int64     `json:"id"`
-	PRKey        string    `json:"-"`
-	Anchor       Anchor    `json:"anchor"`
-	Severity     string    `json:"severity"`
-	Body         string    `json:"body"`
-	OriginalBody *string   `json:"-"`
-	Source       string    `json:"source"` // agent | you
-	CommitSHA    string    `json:"-"`
-	Unedited     bool      `json:"unedited"`
-	Outdated     bool      `json:"outdated"`
-	CreatedAt    time.Time `json:"-"`
+	ID           int64   `json:"id"`
+	PRKey        string  `json:"-"`
+	Anchor       Anchor  `json:"anchor"`
+	Severity     string  `json:"severity"`
+	Body         string  `json:"body"`
+	OriginalBody *string `json:"-"`
+	Source       string  `json:"source"` // agent | you
+	CommitSHA    string  `json:"-"`
+	// Suggestion replaces the anchored lines ("" for none); OriginalSuggestion
+	// is the agent's, for drafts from a proposal.
+	Suggestion         string  `json:"suggestion,omitempty"`
+	OriginalSuggestion *string `json:"-"`
+	// Unedited: the comment or its suggested change is still the agent's text.
+	Unedited  bool      `json:"unedited"`
+	Outdated  bool      `json:"outdated"`
+	CreatedAt time.Time `json:"-"`
 }
 
 type AgentSession struct {
@@ -169,6 +177,10 @@ var migrations = []string{
 		pr_key TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, updated_at INTEGER NOT NULL,
 		PRIMARY KEY (pr_key, harness));
 	ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT '';`,
+	// 9: suggested changes: the replacement for a proposal's or draft's lines.
+	`ALTER TABLE proposals ADD COLUMN suggestion TEXT NOT NULL DEFAULT '';
+	ALTER TABLE drafts ADD COLUMN suggestion TEXT NOT NULL DEFAULT '';
+	ALTER TABLE drafts ADD COLUMN original_suggestion TEXT;`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -496,9 +508,9 @@ func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) 
 	if p.AgentAnchor != nil {
 		agent = sql.NullString{String: toJSON(*p.AgentAnchor), Valid: true}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id, agent_anchor)
-		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)`,
-		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID, agent)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id, agent_anchor, suggestion)
+		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)`,
+		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID, agent, p.Suggestion)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +519,7 @@ func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) 
 	return &p, nil
 }
 
-const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id, agent_anchor`
+const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id, agent_anchor, suggestion`
 
 func scanProposal(r scanner) (*Proposal, error) {
 	var p Proposal
@@ -515,7 +527,7 @@ func scanProposal(r scanner) (*Proposal, error) {
 	var draft, msg sql.NullInt64
 	var agent sql.NullString
 	var created int64
-	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg, &agent); err != nil {
+	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg, &agent, &p.Suggestion); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(anchor), &p.Anchor); err != nil {
@@ -591,8 +603,8 @@ func (s *Store) AcceptProposal(ctx context.Context, id int64, d Draft) (*Draft, 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrStateChanged
 	}
-	res, err = tx.ExecContext(ctx, `INSERT INTO drafts(pr_key, anchor, severity, body, original_body, source, commit_sha, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.PRKey, toJSON(d.Anchor), d.Severity, d.Body, d.OriginalBody, d.Source, d.CommitSHA, now())
+	res, err = tx.ExecContext(ctx, `INSERT INTO drafts(pr_key, anchor, severity, body, original_body, source, commit_sha, created_at, suggestion, original_suggestion) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.PRKey, toJSON(d.Anchor), d.Severity, d.Body, d.OriginalBody, d.Source, d.CommitSHA, now(), d.Suggestion, d.OriginalSuggestion)
 	if err != nil {
 		return nil, err
 	}
@@ -603,7 +615,7 @@ func (s *Store) AcceptProposal(ctx context.Context, id int64, d Draft) (*Draft, 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	d.Unedited = d.OriginalBody != nil && *d.OriginalBody == d.Body
+	d.Unedited = d.unedited()
 	return &d, nil
 }
 
@@ -620,24 +632,33 @@ func (s *Store) MoveProposal(ctx context.Context, id int64, from, to string) err
 }
 
 func (s *Store) AddDraft(ctx context.Context, d Draft) (*Draft, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO drafts(pr_key, anchor, severity, body, original_body, source, commit_sha, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.PRKey, toJSON(d.Anchor), d.Severity, d.Body, d.OriginalBody, d.Source, d.CommitSHA, now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO drafts(pr_key, anchor, severity, body, original_body, source, commit_sha, created_at, suggestion, original_suggestion) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.PRKey, toJSON(d.Anchor), d.Severity, d.Body, d.OriginalBody, d.Source, d.CommitSHA, now(), d.Suggestion, d.OriginalSuggestion)
 	if err != nil {
 		return nil, err
 	}
 	d.ID, _ = res.LastInsertId()
-	d.Unedited = d.OriginalBody != nil && *d.OriginalBody == d.Body
+	d.Unedited = d.unedited()
 	return &d, nil
 }
 
-const draftCols = `id, pr_key, anchor, severity, body, original_body, source, commit_sha, created_at`
+// unedited reports whether the draft still holds the agent's text: its
+// comment, or a suggested change the user didn't touch.
+func (d *Draft) unedited() bool {
+	if d.OriginalBody != nil && *d.OriginalBody == d.Body {
+		return true
+	}
+	return d.Suggestion != "" && d.OriginalSuggestion != nil && *d.OriginalSuggestion == d.Suggestion
+}
+
+const draftCols = `id, pr_key, anchor, severity, body, original_body, source, commit_sha, created_at, suggestion, original_suggestion`
 
 func scanDraft(r scanner) (*Draft, error) {
 	var d Draft
 	var anchor string
-	var orig sql.NullString
+	var orig, origSug sql.NullString
 	var created int64
-	if err := r.Scan(&d.ID, &d.PRKey, &anchor, &d.Severity, &d.Body, &orig, &d.Source, &d.CommitSHA, &created); err != nil {
+	if err := r.Scan(&d.ID, &d.PRKey, &anchor, &d.Severity, &d.Body, &orig, &d.Source, &d.CommitSHA, &created, &d.Suggestion, &origSug); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(anchor), &d.Anchor); err != nil {
@@ -645,8 +666,11 @@ func scanDraft(r scanner) (*Draft, error) {
 	}
 	if orig.Valid {
 		d.OriginalBody = &orig.String
-		d.Unedited = orig.String == d.Body
 	}
+	if origSug.Valid {
+		d.OriginalSuggestion = &origSug.String
+	}
+	d.Unedited = d.unedited()
 	d.CreatedAt = time.UnixMilli(created)
 	return &d, nil
 }
@@ -676,8 +700,8 @@ func (s *Store) Drafts(ctx context.Context, prKey string) ([]Draft, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateDraft(ctx context.Context, id int64, body, severity string) (*Draft, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE drafts SET body = ?, severity = ? WHERE id = ? AND posted_at IS NULL`, body, severity, id)
+func (s *Store) UpdateDraft(ctx context.Context, id int64, body, severity, suggestion string) (*Draft, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE drafts SET body = ?, severity = ?, suggestion = ? WHERE id = ? AND posted_at IS NULL`, body, severity, suggestion, id)
 	if err != nil {
 		return nil, err
 	}

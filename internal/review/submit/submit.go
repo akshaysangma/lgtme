@@ -49,6 +49,10 @@ type Draft struct {
 	Anchor    diff.Anchor
 	Body      string
 	CommitSHA string
+	// Suggestion replaces the anchored lines ("" for none). It is posted as a
+	// ```suggestion block when GitHub can apply it (Suggestible), and as plain
+	// text otherwise.
+	Suggestion string
 }
 
 type Request struct {
@@ -204,7 +208,45 @@ func draftID(body string) (int64, bool) {
 }
 
 func threadBody(d Draft) string {
-	return strings.TrimRight(d.Body, " \t\r\n") + "\n\n" + marker(d.ID)
+	body := strings.TrimRight(d.Body, " \t\r\n")
+	if d.Suggestion != "" {
+		body += "\n\n" + suggestion(d.Suggestion, Suggestible(d.Anchor))
+	}
+	return body + "\n\n" + marker(d.ID)
+}
+
+// Suggestible reports whether GitHub can apply a suggested change on an
+// anchor: lines (not a file) in the PR's new version (RIGHT), which in one
+// hunk are one continuous range.
+func Suggestible(a diff.Anchor) bool {
+	return !a.FileLevel && a.Side == diff.Right && startSide(a) == diff.Right
+}
+
+// WithSuggestionText appends a suggested change to a comment as plain text,
+// for places where GitHub can't apply it.
+func WithSuggestionText(body, code string) string {
+	return strings.TrimRight(body, " \t\r\n") + "\n\n" + suggestion(code, false)
+}
+
+// suggestion formats a suggested change: a ```suggestion block GitHub offers
+// to apply, or (applicable false) a plain code block. The fence is longer
+// than any backtick run in the code, so code with fences can't close it.
+func suggestion(code string, applicable bool) string {
+	code = strings.TrimRight(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
+	run, longest := 0, 0
+	for _, c := range code {
+		if c == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, longest+1))
+	if applicable {
+		return fence + "suggestion\n" + code + "\n" + fence
+	}
+	return "Suggested change:\n\n" + fence + "\n" + code + "\n" + fence
 }
 
 // normalize makes bodies comparable whatever GitHub did to line endings and
@@ -930,8 +972,14 @@ func location(a diff.Anchor) string {
 	return a.Path + ":" + end(a.Line, a.Side)
 }
 
+// note is a draft in the review body. A suggested change there is plain
+// text: GitHub applies suggestions only from comments on the diff.
 func note(d Draft) string {
-	return fmt.Sprintf("**`%s`**\n\n%s\n\n%s", location(d.Anchor), strings.TrimSpace(d.Body), marker(d.ID))
+	body := strings.TrimSpace(d.Body)
+	if d.Suggestion != "" {
+		body += "\n\n" + suggestion(d.Suggestion, false)
+	}
+	return fmt.Sprintf("**`%s`**\n\n%s\n\n%s", location(d.Anchor), body, marker(d.ID))
 }
 
 func reviewBody(body string, notes []string) string {

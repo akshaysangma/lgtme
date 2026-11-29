@@ -462,7 +462,7 @@ export const acceptedDraft = draftEvent;
 /** A draft the server removed (undoing an accepted proposal). */
 export const forgetDraft = (id: ID) => dropDraft(key(id));
 
-export async function patchDraft(id: ID, patch: { body?: string; severity?: Severity }, keepalive = false): Promise<void> {
+export async function patchDraft(id: ID, patch: { body?: string; severity?: Severity; suggestion?: string }, keepalive = false): Promise<void> {
   const k = key(id);
   const n = nextReq(k);
   const d = await api.patchDraft(id, patch, keepalive);

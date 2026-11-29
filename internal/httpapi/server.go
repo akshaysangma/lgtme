@@ -548,13 +548,14 @@ func (s *Server) handleProposal(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("action") {
 	case "accept":
 		var req struct {
-			Body *string `json:"body"`
+			Body       *string `json:"body"`
+			Suggestion *string `json:"suggestion"`
 		}
 		if err := decode(r, &req); err != nil {
 			writeError(w, err)
 			return
 		}
-		d, err := s.App.AcceptProposal(r.Context(), id, req.Body)
+		d, err := s.App.AcceptProposal(r.Context(), id, req.Body, req.Suggestion)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -610,14 +611,15 @@ func (s *Server) handleUpdateDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Body     *string `json:"body"`
-		Severity *string `json:"severity"`
+		Body       *string `json:"body"`
+		Severity   *string `json:"severity"`
+		Suggestion *string `json:"suggestion"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	d, err := s.App.UpdateDraft(r.Context(), id, req.Body, req.Severity)
+	d, err := s.App.UpdateDraft(r.Context(), id, req.Body, req.Severity, req.Suggestion)
 	if err != nil {
 		writeError(w, err)
 		return

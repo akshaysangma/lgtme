@@ -404,10 +404,10 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
 | `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
-| `POST /api/proposals/{id}/accept` | `{body?}` → `Draft`; `409 state` if already handled |
+| `POST /api/proposals/{id}/accept` | `{body?, suggestion?}` → `Draft` (`suggestion: ""` drops the suggested change); `409 state` if already handled |
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
-| `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?}` → `Draft` · `{}` |
+| `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?, suggestion?}` → `Draft` · `{}`. A suggestion only on RIGHT lines (`400 not_suggestible`); `""` removes it |
 | `GET /api/prs/{o}/{r}/{n}/file?path=…&side=new\|old` | → `{text}`: a PR file's text in the PR or at the merge base (UTF-8, ≤ 1 MB), for rendering Markdown |
 | `GET /api/prs/{o}/{r}/{n}/image?path=…` | → image bytes (PNG, JPEG, GIF, WebP only; no SVG), from the PR checkout; the UI fetches with its token and shows a `blob:` URL |
 | `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
@@ -440,8 +440,10 @@ Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runs
               state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
             state: "proposed"|"accepted"|"dismissed"|"posted", draftId?,
-            agentAnchor?}                       // the anchor the agent gave, when LGTMe placed it by quoted_line
-Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
+            agentAnchor?,                       // the anchor the agent gave, when LGTMe placed it by quoted_line
+            suggestion?}                        // the agent's replacement for the anchored RIGHT lines
+Draft    = {id, anchor, severity, body, suggestion?, source: "agent"|"you",
+            unedited, outdated}                  // unedited: the comment or its suggestion is still the agent's
 DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
                 items: {kind: "type"|"function"|"interface"|"flow"|"config"|"other", name,
                         change: "added"|"changed"|"removed", path, line, side, signature?, note?,
@@ -471,11 +473,26 @@ commits), `ping`. HTTP replies can be older than events already received; client
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
 
 Findings: `mcp__lgtme__propose_comment` (`{path, side, start_line, end_line, quoted_line, severity,
-body, evidence}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
+body, evidence, suggestion?}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
 the quoted line nearby, the proposal is placed there and keeps the agent's anchor in `agentAnchor`
 (store migration 7, `proposals.agent_anchor`); the tool's reply names both lines, and the UI only
 mentions it in the location's tooltip. Otherwise the agent gets the error, with a suggestion when the
 quoted text is elsewhere in the file, or the file's commentable line ranges on that side.
+
+Suggested changes (store migration 9: `proposals.suggestion`, `drafts.suggestion`,
+`drafts.original_suggestion`): `suggestion` is the exact code that replaces the anchored lines. The
+tool's description and the instructions ask for one only when the agent is sure of the exact, small
+replacement; more than 50 lines is refused. `\r\n`, trailing newlines and a fence wrapped around the
+whole suggestion are removed, unless the lines it replaces start or end with a fence line themselves
+(a code block in a Markdown file). The user's edits are cleaned and capped the same way. GitHub applies suggestions only to lines of the PR's new version, so on an
+anchor with a LEFT side the fix is appended to the body as plain text ("Suggested change:" and a code
+block) and the agent is told. The proposal and the draft show it as a small diff (the anchored lines,
+then the new ones) labelled "Suggested change"; Edit first and the drafts drawer edit it like the
+comment, and emptying it posts the comment without one. A draft counts as unedited AI text while its
+comment *or* its suggestion is the agent's. When posting (`internal/review/submit`), an inline comment
+on RIGHT lines gets a `` ```suggestion `` block after the body (the fence is longer than any backtick
+run in the code); a draft that goes into the review body gets the plain-text form, since GitHub
+applies suggestions only from comments on the diff.
 
 Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
 (`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}],

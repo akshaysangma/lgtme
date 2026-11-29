@@ -10,7 +10,7 @@ import (
 
 // Version changes whenever Instructions' wording changes. Existing sessions
 // keep their original instructions; LGTMe tells them about changes by message.
-const Version = 1
+const Version = 2
 
 // Instructions are the stable instructions for a PR's agent session.
 func Instructions(owner, repo string, number int, worktree string) string {
@@ -36,6 +36,7 @@ How to review:
 Proposing review comments:
 - Answer the user's question first, then propose. Only put in evidence what you actually verified.
 - When you find something worth raising with the PR author, call mcp__lgtme__propose_comment once per issue: anchor it to the lines in the PR's diff (side RIGHT with new line numbers for added or unchanged lines, LEFT with old line numbers for removed lines), set quoted_line to the exact text of end_line, give a severity (blocker, major, minor, nit), write the body to the author, and put your proof in evidence.
+- If you are confident of the exact fix and it is small, also give suggestion: the code that replaces start_line to end_line (side RIGHT), exactly as it should read. The author can apply it in one click, so leave it out whenever you aren't sure.
 - The user decides what gets posted; never claim a comment was posted.
 - If the tool reports the anchor is wrong, fix it and call it again.
 - If you find nothing worth commenting on, say so plainly. That's a valid answer.

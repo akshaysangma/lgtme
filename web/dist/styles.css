@@ -771,6 +771,22 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--s-2); }
 .evidence { margin-top: var(--s-1); font-size: var(--fs-sm); color: var(--text-muted); }
 .evidence summary { cursor: pointer; color: var(--text-subtle); }
+/* a suggested change: the anchored lines against the replacement */
+.sugg { margin-top: var(--s-2); }
+.sugg-h { display: block; font-size: var(--fs-xs); font-weight: 600; color: var(--text-muted); margin-bottom: 2px; }
+.sugg-h .muted { font-weight: 400; }
+.sugg-d { margin: 0; padding: 2px 0; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-2); overflow: auto; font-size: var(--fs-sm); line-height: 1.5; tab-size: 4; }
+.sugg-d .sl { display: block; padding: 0 var(--s-2) 0 0; white-space: pre; }
+.sugg-d .sl.add { background: var(--add-bg); }
+.sugg-d .sl.del { background: var(--del-bg); }
+.sugg-d .m { display: inline-block; width: 2ch; text-align: center; }
+.sugg-d .add .m { color: var(--add-mark); }
+.sugg-d .del .m { color: var(--del-mark); }
+.sugg-edit { margin-top: var(--s-2); }
+.sugg-edit textarea { min-height: 56px; margin-top: 2px; white-space: pre; tab-size: 4; }
+.draft .sugg-edit { padding: 0 var(--s-3) var(--s-2); }
+.draft .sugg-edit { margin-top: 0; padding-top: var(--s-2); border-top: 1px solid var(--border); }
+.draft .sugg-edit textarea { border: 1px solid var(--border); border-radius: var(--r-1); background: var(--bg); padding: var(--s-1) var(--s-2); min-height: 56px; }
 
 .at-composer { padding: var(--s-2) var(--s-3); background: var(--surface); border-top: 1px solid var(--border); }
 
