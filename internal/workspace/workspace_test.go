@@ -160,6 +160,18 @@ func TestResolveHome(t *testing.T) {
 	}
 }
 
+// The clean folder's path is built from the owner and repo, so names that
+// would leave LGTMe's data folder are refused before anything is written.
+func TestResolveHomeRejectsUnsafeNames(t *testing.T) {
+	ctx := context.Background()
+	w := newWS(t, "unused")
+	for _, n := range [][2]string{{"..", "repo"}, {"acme", ".."}, {"a/b", "repo"}, {"acme", `x\y`}, {"", "repo"}} {
+		if h, err := w.ResolveHome(ctx, n[0], n[1], "main", "", "INSTR"); err == nil {
+			t.Errorf("ResolveHome(%q, %q) = %+v, want an error", n[0], n[1], h)
+		}
+	}
+}
+
 func TestResolveHomeAgentConfig(t *testing.T) {
 	ctx := context.Background()
 	w := newWS(t, "unused")

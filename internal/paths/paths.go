@@ -72,7 +72,7 @@ func (l Layout) Ensure() error {
 
 // SafeName rejects owner/repo names that could escape the layout.
 func SafeName(s string) error {
-	if s == "" || strings.Trim(s, ".") == "" || strings.ContainsAny(s, `/\`) {
+	if s == "" || strings.Trim(s, ".") == "" || strings.ContainsAny(s, `/\`) || !filepath.IsLocal(s) {
 		return errors.New("invalid repository name")
 	}
 	return nil
