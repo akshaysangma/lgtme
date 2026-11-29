@@ -55,8 +55,9 @@ more screenshots in [`docs/demo/`](docs/demo/).
 
 - **Asks your own agent, on your machine.** LGTMe drives the coding agent you
   already pay for and are logged in to: Claude Code, OpenCode, Gemini CLI or
-  OpenAI's Codex CLI (experimental). It never proxies or resells AI usage, and
-  your code only goes where your agent already sends it.
+  OpenAI's Codex CLI (experimental), with the model you pick per PR. It never
+  proxies or resells AI usage, and your code only goes where your agent already
+  sends it.
 - **Works on the real checkout.** Each PR gets its own worktree at the exact head
   commit, so the agent can read callers, tests and history, not just the diff.
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
@@ -71,8 +72,10 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Helps you read.** Split view for old and new side by side, rendered Markdown
   with changes marked, keyboard navigation, and "viewed" progress per file.
   Tests, docs, config and generated files are hidden by default (toggle them per
-  PR, or change your default), but agent instructions, skills and CI workflows
-  always show, and a finding or permission request in a hidden file is never buried.
+  PR, or change your default), but agent instructions, skills, CI workflows and
+  config or build files that run code always show. A finding or permission
+  request in a hidden file is never buried, and before you allow a test run or
+  submit, LGTMe tells you which hidden files you haven't opened.
 
 ## Get started
 
@@ -80,20 +83,14 @@ You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
 logged in: Claude Code (`claude`), OpenCode (`opencode auth login`), Gemini CLI
 or Codex (`codex login`; experimental).
 
-Only release candidates exist so far, and the repository is still private, so
-for now install with `gh` (logged in with access to the repo):
-
 ```sh
-gh api -H 'Accept: application/vnd.github.raw' 'repos/akshaysangma/lgtme/contents/scripts/install.sh?ref=develop' | sh -s -- --channel rc
+curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
 lgtme doctor                       # checks git, your GitHub login and your agents
 lgtme open                         # opens LGTMe's home page in your browser
 ```
 
-Once v0.1.0 is out and the repository is public, this one-liner will do:
-
-```sh
-curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
-```
+To follow release candidates instead, add `-s -- --channel rc` after `sh` (see
+[Install options](#install-options)).
 
 The home page lists the PRs waiting for your review, your own, and the ones you
 opened in LGTMe before; paste any PR link (or `owner/repo#123`) to open it. Press
@@ -160,17 +157,14 @@ mode. If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
 
 ## Status
 
-LGTMe is young: release candidates of v0.1 are out, and I use it to review its
-own pull requests. Things will change, and I'd love to hear what gets in your way.
+LGTMe is young: v0.1.0 is its first release, and I use it to review its own
+pull requests. Things will change, and I'd love to hear what gets in your way.
 
 OpenCode works as an agent now. Gemini CLI and OpenAI's Codex CLI are wired up
 and tested against fakes, but not yet tried against the real CLIs, so treat them
 as experimental.
 
-Before v0.1.0: a model picker, and fixes for what I've tripped over reviewing
-LGTMe with itself.
-
-After that, still with you doing the reviewing:
+Next, still with you doing the reviewing:
 - checking a PR's claims against its code: what the description says, "fixed in
   abc123" replies, and the agent's own unchecked statements;
 - the GitHub conversation inside LGTMe: existing review threads, reply and resolve;

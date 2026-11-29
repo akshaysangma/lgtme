@@ -47,14 +47,19 @@ with your own agent safely and reliably, and post one review.
   reconciliation), permissions (policy, Allow once / for this PR, your own
   agent mode respected), Claude Code, split view, rendered Markdown, design
   view, curl installer and signed updates, three security/UX/e2e reviews.
-- Merging: OpenCode + Gemini CLI (#18), Codex (#19), hiding tests/docs/config/
-  generated files (#22), the home page (recent PRs, review requested, paste a
-  link; `lgtme open` without a PR).
-- To do: dogfood fixes (remembered permission re-prompting, brace expansion,
-  trusted clone on a feature branch, anchor from quoted text, answered
-  permission buttons); model picker; final Fable security and code review of everything
-  since the last review; go public
-  (SECURITY.md checklist, logo trademark check); merge the release PR.
+- Merged (Nov 29): OpenCode + Gemini CLI (#18), Codex (#19), hiding
+  tests/docs/config/generated files (#22), the home page (#26), dogfood fixes
+  (#27: remembered permissions, brace lists, quoted-line anchors, answered
+  permission cards), the model picker (#28), public-repo settings and signing
+  from a protected environment (#29).
+- Done: the final security review of everything since the last one (1 high,
+  3 medium, 6 low; the high one, a trusted clone on a feature branch, was
+  taken out of #27 and moved to phase 2); going public (secret scanning with
+  push protection, CodeQL, Dependabot, private vulnerability reporting,
+  rulesets on `main` and `develop`); the name and logo trademark check (low
+  risk; lgtme.dev registered).
+- To do: the review's fixes (M2 hidden code that runs; M1, M3, L1, L5 agent
+  permissions and docs); merge the release PR (#6).
 
 Deferred to after v0.1.0 (user decision): the Mac (Apple Silicon) check
 (`docs/testing/mac.md`) and the Gemini CLI and Codex live tests. Until then,
