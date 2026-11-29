@@ -40,7 +40,7 @@ export function ThreadView({ id }: { id: string }) {
   const waiting = perms.some((p) => p.state === "pending");
   const pend = props.filter((p) => p.state === "proposed").length;
   const isPR = t.kind === "pr" || !t.anchor;
-  const collapsed = threadCollapsed(id, !busy && !waiting && pend === 0);
+  const collapsed = threadCollapsed(id);
   const toggle = (v: boolean) => setThreadCollapsed(id, v);
   const where = isPR ? (
     <span class="loc">About this PR</span>

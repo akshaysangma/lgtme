@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/akshaysangma/lgtme/web/devserver"
 )
@@ -56,4 +57,11 @@ func genFiles(n, lines int, added bool) []devserver.File {
 		files[f] = file
 	}
 	return files
+}
+
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
 }

@@ -108,8 +108,9 @@ export const loadError = signal<string | null>(null);
 export const staleHead = signal<{ headSha?: string } | null>(null);
 /** Bumped when an agent answer finishes, for the tab title and screen readers. */
 export const answered = signal<{ n: number; threadId: string }>({ n: 0, threadId: "" });
-/** Threads that already existed when the page loaded (they start collapsed when finished). */
-export let initialThreads = new Set<string>();
+/** Threads that were finished when the page loaded (nothing running, waiting or
+ * pending). They start collapsed; nothing collapses later on its own. */
+export let collapsedAtLoad = new Set<string>();
 
 export function messagesOf(threadId: ID): Signal<Message[]> {
   const k = key(threadId);
@@ -421,13 +422,21 @@ export function loadView(v: PRView) {
     msgThread.clear();
     threads.value = new Map();
     for (const t of v.threads || []) upsertThread(t);
-    if (first) initialThreads = new Set(threads.value.keys());
     proposals.value = new Map((v.proposals || []).map((p) => [key(p.id), p]));
     const snapshot = v.drafts || [];
     const ids = new Set(snapshot.map((d) => key(d.id)));
     for (const k of goneDrafts) if (!ids.has(k)) goneDrafts.delete(k);
     drafts.value = new Map(snapshot.filter((d) => !goneDrafts.has(key(d.id))).map((d) => [key(d.id), d]));
     permissions.value = new Map((v.permissions || []).map((p) => [key(p.id), p]));
+    if (first) {
+      const open = new Set<string>();
+      for (const p of v.proposals || []) if (p.state === "proposed") open.add(key(p.threadId));
+      for (const p of v.permissions || []) if (p.state === "pending") open.add(key(p.threadId));
+      for (const t of v.threads || []) {
+        if (t.messages.some((m) => m.status === "queued" || m.status === "streaming")) open.add(key(t.id));
+      }
+      collapsedAtLoad = new Set([...threads.value.keys()].filter((k) => !open.has(k)));
+    }
     agent.value = v.agent || { name: "", state: "idle" };
     workspace.value = v.workspace || { state: "ready" };
     loadError.value = null;
@@ -486,7 +495,7 @@ export function resetStores() {
   pathCache.clear();
   draftReq.clear();
   goneDrafts.clear();
-  initialThreads = new Set();
+  collapsedAtLoad = new Set();
   lastSeq = 0;
   buffer = null;
   fetchGen++;

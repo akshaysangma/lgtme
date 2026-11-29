@@ -2,7 +2,7 @@
 import { batch, computed, effect, signal } from "@preact/signals";
 import { api, ApiError } from "./api";
 import { isViewed, prefs } from "./prefs";
-import { anchorLabel, createDraft, files, initialThreads, key, locateRange, pr, prRef, reloadView, staleHead, upsertThread, type FileModel } from "./store";
+import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, reloadView, staleHead, upsertThread, type FileModel } from "./store";
 import type { Anchor, Severity } from "./types";
 
 /** First questions, offered in the Ask box. */
@@ -82,9 +82,8 @@ export function setFileOpen(path: string, open: boolean) {
 }
 
 /** Threads you toggled keep that state; others that were finished when the page loaded start collapsed. */
-export function threadCollapsed(id: string, settled: boolean): boolean {
-  const p = prefs.value.threads[id];
-  return p ?? (settled && initialThreads.has(id));
+export function threadCollapsed(id: string): boolean {
+  return prefs.value.threads[id] ?? collapsedAtLoad.has(id);
 }
 
 // ---------------------------------------------------------------- selection

@@ -39,6 +39,13 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Reply to or resolve existing threads | MVP (re-review loop) |
 | Keyboard shortcuts: `j`/`k` files, `n`/`p` hunks, `a` ask, `c` comment, `Esc` clear, `?` help | MVP |
 
+### Next (planned for the PR after the thin slice)
+
+| Feature | Priority |
+|---|---|
+| **Split view:** old and new side by side (toggle, remembered); select on either side to ask or comment on removed or added lines | Next |
+| **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted, with changed blocks marked; select a paragraph to ask or comment (anchored to its source lines) | Next |
+
 ## 4. Asking Claude (the core)
 | Feature | Priority |
 |---|---|
