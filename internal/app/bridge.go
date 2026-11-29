@@ -16,6 +16,7 @@ import (
 	"github.com/akshaysangma/lgtme/internal/bridge"
 	"github.com/akshaysangma/lgtme/internal/diff"
 	"github.com/akshaysangma/lgtme/internal/gitenv"
+	"github.com/akshaysangma/lgtme/internal/review/submit"
 	"github.com/akshaysangma/lgtme/internal/store"
 )
 
@@ -73,6 +74,10 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 	if body == "" || len(body) > 20000 {
 		return "", errors.New("body must be non-empty and under 20,000 characters")
 	}
+	sug, err := cleanSuggestion(args.Suggestion)
+	if err != nil {
+		return "", err
+	}
 	side := diff.Side(strings.ToUpper(strings.TrimSpace(args.Side)))
 	an := diff.Anchor{Path: strings.TrimPrefix(args.Path, "./"), Side: side, Line: args.EndLine}
 	if args.StartLine != 0 && args.StartLine != args.EndLine {
@@ -104,6 +109,12 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 			return "", fmt.Errorf("couldn't anchor the comment: %v. Anchor it to lines that appear in the PR's diff (see pr_diff)%s", err, diffRanges(files, an))
 		}
 	}
+	asText := ""
+	if sug != "" && !submit.Suggestible(an) {
+		// GitHub can't apply a suggestion here (removed lines): keep the fix as text.
+		body = submit.WithSuggestionText(body, sug)
+		sug, asText = "", " The suggestion is on removed lines, so GitHub can't apply it; it was added to the comment as text."
+	}
 	if threadID == 0 {
 		t, err := a.cfg.Store.CreateThread(ctx, ps.key, "pr", nil)
 		if err != nil {
@@ -118,12 +129,12 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 		return "", err
 	}
 	for _, p := range existing {
-		if p.Anchor == sa && p.Body == body && p.State != "dismissed" {
+		if p.Anchor == sa && p.Body == body && p.Suggestion == sug && p.State != "dismissed" {
 			return fmt.Sprintf("Already proposed as P-%d; not added again.", p.ID), nil
 		}
 	}
 	p, err := a.cfg.Store.AddProposal(ctx, store.Proposal{ThreadID: threadID, PRKey: ps.key, Anchor: sa, Severity: sev, Body: body,
-		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor})
+		Evidence: strings.TrimSpace(args.Evidence), QuotedLine: args.QuotedLine, CommitSHA: head, MessageID: msgID, AgentAnchor: agentAnchor, Suggestion: sug})
 	if err != nil {
 		return "", err
 	}
@@ -132,7 +143,30 @@ func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.
 	if agentAnchor != nil {
 		moved = fmt.Sprintf(" (line %d, where the quoted text is, not line %d)", an.Line, agentAnchor.Line)
 	}
-	return fmt.Sprintf("Recorded as proposal P-%d on %s line %d%s. The user will review it; don't repeat it or say it was posted.", p.ID, an.Path, an.Line, moved), nil
+	return fmt.Sprintf("Recorded as proposal P-%d on %s line %d%s. The user will review it; don't repeat it or say it was posted.%s", p.ID, an.Path, an.Line, moved, asText), nil
+}
+
+const maxSuggestionLines = 50
+
+// cleanSuggestion normalises a suggested change: line endings, a code fence
+// the agent wrapped it in, trailing newlines. Large ones are refused: a
+// suggestion should be a small, exact fix.
+func cleanSuggestion(s string) (string, error) {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if t := strings.TrimSpace(s); strings.HasPrefix(t, "```") && strings.HasSuffix(t, "```") && strings.Count(t, "\n") >= 1 {
+		lines := strings.Split(t, "\n")
+		if open, end := lines[0], lines[len(lines)-1]; strings.Trim(end, "`") == "" && len(end) == len(open)-len(strings.TrimLeft(open, "`")) {
+			s = strings.Join(lines[1:len(lines)-1], "\n")
+		}
+	}
+	s = strings.TrimRight(s, "\n")
+	if strings.TrimSpace(s) == "" {
+		return "", nil
+	}
+	if strings.Count(s, "\n")+1 > maxSuggestionLines || len(s) > 20000 {
+		return "", fmt.Errorf("suggestion is too long (at most %d lines): keep suggestions to small, exact fixes, or describe the change in body", maxSuggestionLines)
+	}
+	return s, nil
 }
 
 // diffRanges lists the lines of an anchor's file that can take a comment on

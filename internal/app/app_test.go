@@ -323,11 +323,11 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 
 	// Accept with edits → draft; undo → back to proposed and no draft.
 	edited := "Why is this 2 now?"
-	d, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, &edited)
+	d, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, &edited, nil)
 	if err != nil || d.Body != edited || d.Unedited {
 		t.Fatalf("accept = %+v, %v", d, err)
 	}
-	if _, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, nil); err == nil {
+	if _, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, nil, nil); err == nil {
 		t.Fatal("accepting twice should fail")
 	}
 	if p, err := e.app.UndoProposal(ctx, v.Proposals[0].ID); err != nil || p.State != "proposed" {
@@ -636,6 +636,56 @@ func TestProposeReanchorsByQuotedLine(t *testing.T) {
 		QuotedLine: "not in the file", Severity: "minor", Body: "b", Evidence: "e"})
 	if err == nil || !strings.Contains(err.Error(), "RIGHT lines of a.go in the diff: 1-3") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A suggested change is kept on RIGHT lines (editable when accepted) and
+// folded into the comment as text on removed lines.
+func TestProposeSuggestion(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	h := e.app.Bridge()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	if _, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Name it.", Evidence: "e",
+		Suggestion: "```go\nfunc A() int { return answer }\n```\n"}); err != nil {
+		t.Fatal(err)
+	}
+	text, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "LEFT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 1 }", Severity: "minor", Body: "Old.", Evidence: "e", Suggestion: "x"})
+	if err != nil || !strings.Contains(text, "added to the comment as text") {
+		t.Fatalf("propose on LEFT = %q, %v", text, err)
+	}
+	if _, err := h.Propose(ctx, e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Big.", Evidence: "e", Suggestion: strings.Repeat("x\n", 60)}); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("a large suggestion should be refused: %v", err)
+	}
+	props := e.view(t).Proposals
+	if len(props) != 2 || props[0].Suggestion != "func A() int { return answer }" {
+		t.Fatalf("proposals = %+v", props)
+	}
+	if props[1].Suggestion != "" || props[1].Body != "Old.\n\nSuggested change:\n\n```\nx\n```" {
+		t.Fatalf("LEFT proposal = %+v", props[1])
+	}
+	// The comment edited but the suggestion not: still unedited AI text.
+	body := "My words."
+	d, err := e.app.AcceptProposal(ctx, props[0].ID, &body, nil)
+	if err != nil || d.Suggestion != props[0].Suggestion || !d.Unedited {
+		t.Fatalf("accept = %+v, %v", d, err)
+	}
+	sug := "func A() int { return theAnswer }\r\n"
+	if d, err = e.app.UpdateDraft(ctx, d.ID, nil, nil, &sug); err != nil || d.Suggestion != "func A() int { return theAnswer }" || d.Unedited {
+		t.Fatalf("edit suggestion = %+v, %v", d, err)
+	}
+	// A draft on removed lines can't take one.
+	left, err := e.app.AcceptProposal(ctx, props[1].ID, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.UpdateDraft(ctx, left.ID, nil, nil, &sug); err == nil {
+		t.Fatal("a suggestion on LEFT lines should be refused")
 	}
 }
 

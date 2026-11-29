@@ -29,8 +29,9 @@ func (a *App) proposalPR(ctx context.Context, id int64) (*prState, *store.Propos
 	return ps, p, nil
 }
 
-// AcceptProposal turns a proposal into a draft, optionally with edited text.
-func (a *App) AcceptProposal(ctx context.Context, id int64, body *string) (*store.Draft, error) {
+// AcceptProposal turns a proposal into a draft, optionally with edited text
+// and an edited suggested change ("" removes it).
+func (a *App) AcceptProposal(ctx context.Context, id int64, body, suggestion *string) (*store.Draft, error) {
 	ps, p, err := a.proposalPR(ctx, id)
 	if err != nil {
 		return nil, err
@@ -45,8 +46,13 @@ func (a *App) AcceptProposal(ctx context.Context, id int64, body *string) (*stor
 			return nil, errf(http.StatusBadRequest, "empty", "The comment can't be empty")
 		}
 	}
-	orig := p.Body
-	d, err := a.cfg.Store.AcceptProposal(ctx, id, store.Draft{PRKey: p.PRKey, Anchor: p.Anchor, Severity: p.Severity, Body: text, OriginalBody: &orig, Source: "agent", CommitSHA: p.CommitSHA})
+	sug, err := editedSuggestion(p.Anchor, p.Suggestion, suggestion)
+	if err != nil {
+		return nil, err
+	}
+	orig, origSug := p.Body, p.Suggestion
+	d, err := a.cfg.Store.AcceptProposal(ctx, id, store.Draft{PRKey: p.PRKey, Anchor: p.Anchor, Severity: p.Severity, Body: text, OriginalBody: &orig, Source: "agent", CommitSHA: p.CommitSHA,
+		Suggestion: sug, OriginalSuggestion: &origSug})
 	if errors.Is(err, store.ErrStateChanged) {
 		return nil, errf(http.StatusConflict, "state", "This proposal was already handled")
 	}
@@ -140,7 +146,26 @@ func (a *App) CreateDraft(ctx context.Context, ref github.PRRef, anchor store.An
 	return d, nil
 }
 
-func (a *App) UpdateDraft(ctx context.Context, id int64, body, severity *string) (*store.Draft, error) {
+// editedSuggestion returns the suggested change after an edit (nil keeps
+// cur; "" removes it). Only lines GitHub can apply a suggestion to take one.
+func editedSuggestion(an store.Anchor, cur string, edit *string) (string, error) {
+	if edit == nil {
+		return cur, nil
+	}
+	s := strings.TrimRight(strings.ReplaceAll(*edit, "\r\n", "\n"), "\n")
+	if strings.TrimSpace(s) == "" {
+		return "", nil
+	}
+	if len(s) > 20000 {
+		return "", errf(http.StatusBadRequest, "too_long", "A suggested change is limited to 20,000 characters")
+	}
+	if !submit.Suggestible(toDiffAnchor(an)) {
+		return "", errf(http.StatusBadRequest, "not_suggestible", "GitHub can only apply suggested changes to lines in the PR's new version")
+	}
+	return s, nil
+}
+
+func (a *App) UpdateDraft(ctx context.Context, id int64, body, severity, suggestion *string) (*store.Draft, error) {
 	d, err := a.cfg.Store.Draft(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, errf(http.StatusNotFound, "not_found", "Draft not found")
@@ -161,7 +186,11 @@ func (a *App) UpdateDraft(ctx context.Context, id int64, body, severity *string)
 		}
 		ns = *severity
 	}
-	d, err = a.cfg.Store.UpdateDraft(ctx, id, nb, ns)
+	sug, err := editedSuggestion(d.Anchor, d.Suggestion, suggestion)
+	if err != nil {
+		return nil, err
+	}
+	d, err = a.cfg.Store.UpdateDraft(ctx, id, nb, ns, sug)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +297,7 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		if err := diff.Validate(files, an, ""); err != nil {
 			return nil, errf(http.StatusConflict, "bad_anchor", "A draft on %s no longer fits the diff: %v", d.Anchor.Path, err)
 		}
-		drafts = append(drafts, submit.Draft{ID: d.ID, Anchor: an, Body: d.Body, CommitSHA: d.CommitSHA})
+		drafts = append(drafts, submit.Draft{ID: d.ID, Anchor: an, Body: d.Body, CommitSHA: d.CommitSHA, Suggestion: d.Suggestion})
 	}
 	if len(drafts) != len(want) {
 		return nil, errf(http.StatusBadRequest, "drafts", "Some drafts no longer exist; reload the page")
