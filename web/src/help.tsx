@@ -1,6 +1,6 @@
 // The keyboard shortcuts dialog (?).
 import { Fragment } from "preact";
-import { Icon, modKey } from "./bits";
+import { Icon } from "./bits";
 import { Dialog } from "./dialog";
 import { helpOpen } from "./ui";
 
@@ -17,7 +17,8 @@ const KEYS: [string, string][] = [
   ["n / p", "Next / previous AI thread"],
   ["d", "Open or close drafts"],
   ["m", "Choose the AI model for this PR"],
-  [`${modKey()} + Enter`, "Send in a question, reply or comment box"],
+  ["Enter", "Send in a question, reply or comment box"],
+  ["Shift + Enter", "New line in those boxes"],
   ["Esc", "Close · clear the selection"],
 ];
 

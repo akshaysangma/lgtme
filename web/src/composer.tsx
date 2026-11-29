@@ -3,7 +3,6 @@
 // (ui.composerTexts), so closing or re-rendering one never loses what you typed.
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { modKey } from "./bits";
 import { composerFill, composerTexts } from "./ui";
 
 export interface Chip {
@@ -94,7 +93,8 @@ export function Composer({
         placeholder={placeholder}
         onInput={(e) => update((e.target as HTMLTextAreaElement).value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          // keyCode 229: Safari reports an input method's Enter without isComposing.
+          if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault();
             send();
           } else if (e.key === "Escape" && onCancel) {
@@ -117,7 +117,7 @@ export function Composer({
         {left}
         <span class="spacer" />
         <span class="hint">
-          <kbd>{modKey()}</kbd>+<kbd>Enter</kbd> to send
+          <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
         </span>
         {onCancel && (
           <button class="btn sm" onClick={() => onCancel(true)}>

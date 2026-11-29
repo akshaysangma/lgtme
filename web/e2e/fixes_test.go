@@ -105,6 +105,16 @@ func TestNarrowLayout(t *testing.T) {
 			if r.PaneW < float64(w)*0.6 {
 				t.Errorf("%s %dpx: the diff is only %.0fpx wide", theme, w, r.PaneW)
 			}
+			var hd struct {
+				Shown               bool
+				PillRight, ChipLeft float64
+			}
+			h.eval(`(() => { const p = document.getElementById('agent-pill'), c = document.getElementById('model-chip');
+				if (!p || !c || getComputedStyle(p).display === 'none') return {shown: false};
+				return {shown: true, pillRight: p.getBoundingClientRect().right, chipLeft: c.getBoundingClientRect().left}; })()`, &hd)
+			if hd.Shown && hd.PillRight > hd.ChipLeft+0.5 {
+				t.Errorf("%s %dpx: the agent pill (ends at %.0f) runs under the model chip (starts at %.0f)", theme, w, hd.PillRight, hd.ChipLeft)
+			}
 			if w == 880 || w == 1280 {
 				h.shot(fmt.Sprintf("w%d", w))
 			}
@@ -509,5 +519,47 @@ func TestFocus(t *testing.T) {
 	if h.count(".ai-thread:not(.pr-level), .mini.ai:not(.wide)") != 0 {
 		t.Error("pressing 1 asked the AI")
 	}
+	h.noConsoleErrors()
+}
+
+// Enter sends a question or a comment; Shift+Enter and an input method's Enter don't.
+func TestEnterSends(t *testing.T) {
+	h := quick(t, "enter-sends", devserver.Options{}, "dark", "acme/payments/482")
+	h.selectRows(0, 20, 20)
+	h.waitJS("selection bar", `document.querySelector('.sel-bar')`)
+	h.click(`.sel-bar button[data-act="ask"]`)
+	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	ta := `.line-composer.ask textarea`
+	h.run(chromedp.SendKeys(ta, "First line", chromedp.ByQuery))
+	h.key(kb.Enter, input.ModifierShift)
+	h.run(chromedp.SendKeys(ta, "second line", chromedp.ByQuery))
+	if v := h.str(`document.querySelector('.line-composer.ask textarea').value`); v != "First line\nsecond line" {
+		t.Fatalf("after Shift+Enter: %q", v)
+	}
+	for name, init := range map[string]string{
+		"composing":   `new KeyboardEvent('keydown', {key: 'Enter', isComposing: true, bubbles: true, cancelable: true})`,
+		"keyCode 229": `(() => { const e = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}); Object.defineProperty(e, 'keyCode', {get: () => 229}); return e; })()`,
+	} {
+		h.eval(`document.querySelector('.line-composer.ask textarea').dispatchEvent(`+init+`), ""`, new(string))
+		h.run(chromedp.Sleep(500 * time.Millisecond))
+		if h.count(".line-composer.ask") != 1 || h.count(".ai-thread:not(.pr-level)") != 0 {
+			t.Fatalf("an input method's Enter (%s) sent the question", name)
+		}
+	}
+	h.key(kb.Enter)
+	h.waitJS("the thread", `document.querySelector('.ai-thread:not(.pr-level) .msg-q') && !document.querySelector('.line-composer.ask')`)
+	if q := h.text(".ai-thread:not(.pr-level) .msg-q"); !strings.Contains(q, "First line") || !strings.Contains(q, "second line") {
+		t.Errorf("question = %q", q)
+	}
+
+	h.gutter("mousedown", 0, 65, false)
+	h.gutter("mouseup", 0, 65, false)
+	h.waitJS("selection bar", `document.querySelector('.sel-bar')`)
+	h.click(`.sel-bar button[data-act="comment"]`)
+	h.waitJS("comment box", `document.activeElement && document.activeElement.closest('.line-composer.comment')`)
+	h.run(chromedp.SendKeys(`.line-composer.comment textarea`, "Nice and small.", chromedp.ByQuery))
+	before := h.str(`document.querySelector('[data-act="drafts"] .count').textContent`)
+	h.key(kb.Enter)
+	h.waitJS("own draft", `!document.querySelector('.line-composer.comment') && document.querySelector('[data-act="drafts"] .count').textContent !== `+fmt.Sprintf("%q", before))
 	h.noConsoleErrors()
 }
