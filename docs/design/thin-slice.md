@@ -33,9 +33,11 @@ type Spec struct {
 }
 ```
 
-- **Like a local CLI session.** LGTMe adds no permission layer: no `--permission-mode`, no
-  injected OpenCode rules or agent, no Codex approval policy or sandbox; the user's own CLI
-  settings decide what runs and what asks. Agent processes inherit the user's whole
+- **Like a local CLI session.** LGTMe adds no permission layer: no injected OpenCode rules or
+  agent, no Codex sandbox; the CLI decides what runs and what asks, in the permission mode the
+  user chose in LGTMe (`Spec.PermissionMode`: Claude Code's `--permission-mode`, Codex's
+  `approvalPolicy`, listed by the harness's `PermissionModes`) or, with none chosen, its own
+  settings. Agent processes inherit the user's whole
   environment except LGTMe's own `LGTME_*` variables and
   `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, plus git hardening (`claude.AgentEnv`).
 - **One approval path.** Every approval request the agent CLI sends goes to
@@ -53,7 +55,11 @@ type Spec struct {
   against the real `claude` without a model (its stream's init event lists the servers). The agent's own "always allow" is never chosen (it would save rules in the user's
   project).
 - **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
-  override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
+  override variable, adapter). `lgtme serve` builds every installed one; the agent sessions use
+  is the one `LGTME_AGENT` names, else the one chosen (setting `agent`, with `agent.mode.<id>`
+  per agent; written by the home page, `lgtme agent` and the installer, read by the server each
+  time a session opens), else Claude Code. A session opened with another agent or mode is
+  reopened on the PR's next question, resuming that agent's conversation. `lgtme doctor` lists
   every row (Claude Code, OpenCode, Codex) with path and version, and for Codex
   whether `codex login status` says it is logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
@@ -328,7 +334,9 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/session` | `{key}` (from the URL fragment `#k=…`) → `{token}` |
 | `GET /api/home/prs` | → `HomeLists`: GitHub's lists for the home page. Earlier results are returned at once (`stale: true` after 60 s); `?refresh=1` asks GitHub (one search at a time; a refresh within 5 s of the last reuses it). If that fails, the earlier results come back with `error: {code, message}`; with none, the error itself: `rate_limited` (429), `offline`, `github_auth`, `github` (502) |
 | `GET /api/home/recent` | → `RecentPR[]`: the 30 PRs opened most recently in LGTMe (from the store), with unsent draft and thread counts |
-| `GET /api/agent` | → `{name, permissionMode?, model: ModelState}`: the home page's Agent card. `permissionMode` is the one the agent reported last (kept across restarts); `model` is the state with no PR |
+| `GET /api/agent` | → `{id, name, agents, fixed?, modes?, modeChoice?, permissionMode?, model: ModelState}`: the home page's Agent card. `agents` are the installed agents; `fixed`: `LGTME_AGENT` sets it; `modes` the permission modes the agent takes, `modeChoice` the chosen one (absent: the CLI's own settings); `permissionMode` is the one the agent reported last (kept across restarts); `model` is the state with no PR |
+| `PUT /api/agent/agent` | `{agent}` → as `GET /api/agent`: the agent new questions use; `400 bad_agent`, `409 agent_fixed` |
+| `PUT /api/agent/mode` | `{mode}` → as `GET /api/agent`: the permission mode for the agent (`""` = its CLI's own settings); `400 bad_mode` |
 | `PUT /api/agent/model` | `{model}` → as `GET /api/agent`: saves LGTMe's default model for the agent (`""` = the agent's own), as `setDefault` on a PR does; `400 bad_model`; every loaded PR gets `agent.state` |
 | `POST /api/open` | `{input}` (pasted `owner/repo#N`, `owner/repo/pull/N` or a github.com PR link, tabs and fragments allowed) → `{owner, repo, number, title}` (owner and repo lower-cased). Loads the PR as opening its page does, so a typo (`400 bad_pr`) or a missing PR (`404 not_found`) is reported before leaving the home page |
 | `GET /api/prs/{o}/{r}/{n}` | → `PRView` (and records the visit for the home page's Recent list); `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
@@ -500,9 +508,9 @@ card to allow once or deny (see "One approval path").
   `//go:generate go run ../tools/webbuild`.
 - Single page with two routes: the home page `/#/` and the PR page `/#/pr/{o}/{r}/{n}` (the
   logo in its header links home). Home: a paste box (Enter opens through `POST /api/open`),
-  "Review requested from you", "Your pull requests", "Recent in LGTMe" and an Agent card (the
-  agent, its last reported permission mode, read-only, and a default-model select with an Other
-  field, saved through `PUT /api/agent/model`); each row shows the repo,
+  an Agent card (agent, permission mode and default-model selects, the mode the agent last
+  reported, saved through `PUT /api/agent/agent`, `/mode` and `/model`), "Review requested from
+  you", "Your pull requests" and "Recent in LGTMe"; each row shows the repo,
   number, title, author, time and hints (draft PR, team request, merged or closed, your unsent
   drafts, AI threads). Keys: `/` paste box, `j`/`k` or arrows move between rows, Enter opens, `r`
   refreshes; coming back from a PR focuses its row. The lists are kept in memory between visits and

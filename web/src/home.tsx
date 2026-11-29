@@ -206,7 +206,7 @@ export function Home() {
   );
 }
 
-/** The agent LGTMe runs: its permission mode as it reported it, and the default model. */
+/** The agent LGTMe runs, its permission mode (chosen here, and as it reported it) and the default model. */
 function AgentCard() {
   const a = agentInfo.value;
   const [other, setOther] = useState("");
@@ -214,17 +214,21 @@ function AgentCard() {
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null);
   if (!a) return null;
   const m = a.model;
-  const save = async (model: string) => {
+  const change = async (req: () => Promise<AgentOverview>, done: string, failed: string) => {
     setBusy(true);
     try {
-      agentInfo.value = await api.setDefaultModel(model);
-      setOther("");
-      setNote({ text: "Saved as your default model." });
+      agentInfo.value = await req();
+      setNote({ text: done });
+      return true;
     } catch (e) {
-      setNote({ text: `Couldn't change the default model: ${msgOf(e)}`, err: true });
+      setNote({ text: `${failed}: ${msgOf(e)}`, err: true });
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+  const save = async (model: string) => {
+    if (await change(() => api.setDefaultModel(model), "Saved as your default model.", "Couldn't change the default model")) setOther("");
   };
   const avail = m.available || [];
   const options = [{ id: "", label: `Agent default${m.agentDefault ? ` (${modelName(m, m.agentDefault)})` : ""}` }];
@@ -233,17 +237,48 @@ function AgentCard() {
   return (
     <Section id="agent" title="Agent">
       <dl class="agent-card">
-        <dt>Agent</dt>
-        <dd data-field="agent">{a.name}</dd>
-        <dt>Permissions</dt>
+        <dt>
+          <label for="agent-choice">Agent</label>
+        </dt>
+        <dd data-field="agent">
+          <select
+            id="agent-choice"
+            value={a.id}
+            disabled={busy || a.fixed}
+            onChange={(e) => void change(() => api.chooseAgent((e.target as HTMLSelectElement).value), "Your next questions use this agent.", "Couldn't change the agent")}
+          >
+            {a.agents.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          {a.fixed && <span class="muted">LGTME_AGENT sets it while LGTMe runs.</span>}
+        </dd>
+        <dt>
+          <label for="mode-choice">Permissions</label>
+        </dt>
         <dd data-field="mode">
-          {a.permissionMode ? (
-            <>
-              {modeText(a.permissionMode)} <span class="muted">· as {a.name} reports it</span>
-            </>
+          {a.modes && a.modes.length > 0 ? (
+            <select
+              id="mode-choice"
+              value={a.modeChoice || ""}
+              disabled={busy}
+              onChange={(e) => void change(() => api.chooseMode((e.target as HTMLSelectElement).value), "Your next questions use this mode.", "Couldn't change the mode")}
+            >
+              <option value="">Your {a.name} settings</option>
+              {a.modes.map((x) => (
+                <option key={x} value={x}>
+                  {modeText(x)}
+                </option>
+              ))}
+            </select>
           ) : (
-            <span class="muted">shown once {a.name} reports it, after your first question</span>
+            <span class="muted">set in your {a.name} config</span>
           )}
+          <span class="muted" data-reported>
+            {a.permissionMode ? `${modeText(a.permissionMode)} · as ${a.name} reports it` : `shown once ${a.name} reports it, after your first question`}
+          </span>
         </dd>
         <dt>
           <label for="default-model">Default model</label>
@@ -273,7 +308,7 @@ function AgentCard() {
           )}
           {m.env && <span class="muted">LGTME_AGENT_MODEL={m.env} replaces it while it's set.</span>}
           {note && (
-            <span class={note.err ? "paste-err" : "muted"} role={note.err ? "alert" : "status"} data-note="default-model">
+            <span class={note.err ? "paste-err" : "muted"} role={note.err ? "alert" : "status"} data-note="agent">
               {note.text}
             </span>
           )}

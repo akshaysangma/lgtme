@@ -5,6 +5,7 @@ package devserver
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/akshaysangma/lgtme/internal/agent"
@@ -193,15 +194,86 @@ func (s *Server) chooseModel(w http.ResponseWriter, r *http.Request) (any, *apiE
 
 // AgentOverview mirrors the home page's Agent card (internal/app.AgentOverview).
 type AgentOverview struct {
-	Name           string     `json:"name"`
-	PermissionMode string     `json:"permissionMode,omitempty"`
-	Model          ModelState `json:"model"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Agents         []AgentChoice `json:"agents"`
+	Fixed          bool          `json:"fixed,omitempty"`
+	Modes          []string      `json:"modes,omitempty"`
+	ModeChoice     string        `json:"modeChoice,omitempty"`
+	PermissionMode string        `json:"permissionMode,omitempty"`
+	Model          ModelState    `json:"model"`
+}
+
+// AgentChoice is an installed agent the home page can choose.
+type AgentChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// fakeAgents are the agents the fake reports as installed: id, name, and the
+// permission modes LGTMe can pass (Claude Code's as its --help lists them).
+var fakeAgents = []struct {
+	id, name, opt string
+	modes         []string
+}{
+	{"claude-code", "Claude Code", "", []string{"acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"}},
+	{"opencode", "OpenCode", "opencode", nil},
+}
+
+func (s *Server) overview() AgentOverview {
+	o := AgentOverview{ID: "claude-code", Name: s.agent.Name, Fixed: s.opt.AgentFixed, ModeChoice: s.modeChoice,
+		PermissionMode: s.agent.PermissionMode, Model: s.modelState("")}
+	for _, a := range fakeAgents {
+		o.Agents = append(o.Agents, AgentChoice{ID: a.id, Name: a.name})
+		if a.opt == s.opt.Agent {
+			o.ID, o.Modes = a.id, a.modes
+		}
+	}
+	return o
 }
 
 func (s *Server) agentOverview(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return AgentOverview{Name: s.agent.Name, PermissionMode: s.agent.PermissionMode, Model: s.modelState("")}, nil
+	return s.overview(), nil
+}
+
+func (s *Server) chooseAgent(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Agent string `json:"agent"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opt.AgentFixed {
+		return nil, &apiErr{status: http.StatusConflict, code: "agent_fixed", msg: "LGTME_AGENT sets the agent while LGTMe runs"}
+	}
+	for _, a := range fakeAgents {
+		if a.id == req.Agent {
+			s.opt.Agent, s.agent.Name, s.agent.PermissionMode, s.modeChoice = a.opt, a.name, "", ""
+			return s.overview(), nil
+		}
+	}
+	return nil, &apiErr{status: http.StatusBadRequest, code: "bad_agent", msg: "\"" + req.Agent + "\" isn't an installed agent LGTMe knows"}
+}
+
+func (s *Server) chooseMode(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if e := decode(r, &req); e != nil {
+		return nil, e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := s.overview()
+	if req.Mode != "" && !slices.Contains(o.Modes, req.Mode) {
+		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_mode", msg: o.Name + " doesn't take the permission mode \"" + req.Mode + "\""}
+	}
+	s.modeChoice = req.Mode
+	return s.overview(), nil
 }
 
 func (s *Server) setDefaultModel(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
@@ -219,7 +291,7 @@ func (s *Server) setDefaultModel(w http.ResponseWriter, r *http.Request) (any, *
 	m := req.Model
 	s.modelReqs = append(s.modelReqs, ModelRequest{Model: &m, SetDefault: true})
 	s.defModel = req.Model
-	return AgentOverview{Name: s.agent.Name, PermissionMode: s.agent.PermissionMode, Model: s.modelState("")}, nil
+	return s.overview(), nil
 }
 
 // RefuseTerminal makes POST …/terminal answer 409 busy, as when a question

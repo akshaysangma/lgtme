@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -94,7 +95,8 @@ func TestHomeLists(t *testing.T) {
 	}
 }
 
-// The home page's Agent card reads the agent and saves its default model;
+// The home page's Agent card reads the agent, saves its default model and
+// permission mode, and refuses an unknown agent or mode;
 // a permission answer is allow or deny, nothing else.
 func TestAgentAndPermissionEndpoints(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "lgtme.db"))
@@ -106,7 +108,11 @@ func TestAgentAndPermissionEndpoints(t *testing.T) {
 		io.WriteString(w, `{"data":{"viewer":{"login":"me"}}}`)
 	}))
 	defer gh.Close()
-	a, err := app.New(context.Background(), app.Config{Store: st, GitHub: github.NewWithBaseURL("tok", gh.URL), Harness: &agent.Claude{}})
+	claude := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\necho '--permission-mode <mode> (choices: \"auto\", \"manual\")'\n"), 0o700); err != nil { // #nosec G306 -- test fake, must be executable
+		t.Fatal(err)
+	}
+	a, err := app.New(context.Background(), app.Config{Store: st, GitHub: github.NewWithBaseURL("tok", gh.URL), Harness: &agent.Claude{Binary: claude}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +132,20 @@ func TestAgentAndPermissionEndpoints(t *testing.T) {
 	w = do(h, s, http.MethodPut, "/api/agent/model", `{"model":"opus"}`, tok)
 	if err := json.NewDecoder(w.Body).Decode(&out); err != nil || w.Code != http.StatusOK || out.Model.Model != "opus" || out.Model.Source != "default" {
 		t.Fatalf("set default: %d %+v %v", w.Code, out, err)
+	}
+	var choice struct {
+		Modes      []string
+		ModeChoice string
+	}
+	w = do(h, s, http.MethodPut, "/api/agent/mode", `{"mode":"auto"}`, tok)
+	if err := json.NewDecoder(w.Body).Decode(&choice); err != nil || w.Code != http.StatusOK || choice.ModeChoice != "auto" || len(choice.Modes) != 2 {
+		t.Fatalf("choose mode: %d %+v %v", w.Code, choice, err)
+	}
+	if w := do(h, s, http.MethodPut, "/api/agent/mode", `{"mode":"bogus"}`, tok); w.Code != http.StatusBadRequest {
+		t.Fatalf("bogus mode: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, s, http.MethodPut, "/api/agent/agent", `{"agent":"nope"}`, tok); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown agent: %d %s", w.Code, w.Body)
 	}
 	if w := do(h, s, http.MethodPost, "/api/permissions/perm-1", `{"decision":"always"}`, tok); w.Code != http.StatusBadRequest {
 		t.Fatalf("always: %d %s", w.Code, w.Body)

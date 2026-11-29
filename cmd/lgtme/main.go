@@ -30,6 +30,7 @@ Commands:
   version    Print version information
   update     Update lgtme to the latest release
   doctor     Check that the tools lgtme needs are available
+  agent      Show or choose the agent and its permission mode
   help       Show this help
 
 Run "lgtme <command> -h" for command flags.
@@ -48,6 +49,7 @@ var commands = map[string]command{
 	"version":    {run: runVersion, noNotice: true},
 	"update":     {run: runUpdate, noNotice: true},
 	"doctor":     {run: runDoctor},
+	"agent":      {run: runAgent, noNotice: true},
 }
 
 func main() {
@@ -249,7 +251,7 @@ func runDoctor(ctx context.Context, args []string) int {
 
 	selected, err := lookupAgent(os.Getenv("LGTME_AGENT"))
 	if err != nil {
-		report("agent", err, "")
+		report("agent", fmt.Errorf("LGTME_AGENT=%s: %w", os.Getenv("LGTME_AGENT"), err), "")
 	}
 	installed := 0
 	for _, a := range agentCLIs {

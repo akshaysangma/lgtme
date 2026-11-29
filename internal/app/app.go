@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,7 +39,11 @@ type Config struct {
 	Store     *store.Store
 	GitHub    *github.Client
 	Workspace *workspace.Workspace
-	Harness   agent.Harness
+	Harness   agent.Harness // the agent used unless another is chosen
+	// Harnesses are the installed agents that can be chosen (with Harness).
+	Harnesses []agent.Harness
+	// AgentFixed: LGTME_AGENT named Harness, so the choice is ignored.
+	AgentFixed bool
 	// Model is LGTME_AGENT_MODEL: while set, it replaces the saved default
 	// model (a model chosen for a PR still wins).
 	Model     string
@@ -70,6 +75,9 @@ type App struct {
 	homeMu    sync.Mutex
 	home      *HomeLists // GitHub's lists for the home page, last fetched
 	homeFetch sync.Mutex // held while fetching them
+
+	harnessMu sync.Mutex
+	current   agent.Harness // the agent harness() last returned
 
 	modelMu  sync.Mutex
 	defModel string  // LGTMe's saved default model for the harness ("" = the agent's own)
@@ -126,7 +134,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	actx, cancel := context.WithCancel(context.Background())
 	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDirs: map[string]string{}}
-	if err := a.loadModelSettings(ctx); err != nil {
+	if err := a.loadModelSettings(ctx, a.useHarness()); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -230,6 +238,7 @@ type prState struct {
 	sess       agent.Session
 	sessHead   string // head the session was last told about
 	sessModel  string // the model sess was opened with or last switched to
+	sessAgent  string // the agent and permission mode sess was opened with
 	// lastSess is the PR's conversation (open, or stored for resuming); nil
 	// if there is none. lastLoaded: it was read from the store.
 	lastSess   *store.AgentSession
@@ -482,8 +491,9 @@ type AgentInfo struct {
 func (a *App) agentInfo(ps *prState) AgentInfo {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	info := AgentInfo{Name: a.cfg.Harness.Name(), State: ps.agentState, Error: ps.agentErr}
-	if ps.sess != nil {
+	h := a.harness()
+	info := AgentInfo{Name: h.Name(), State: ps.agentState, Error: ps.agentErr}
+	if ps.sess != nil && strings.HasPrefix(ps.sessAgent, h.ID()+"\x00") { // not another agent's, open until the next question
 		info.SessionID = ps.sess.ID()
 		if mr, ok := ps.sess.(agent.ModeReporter); ok {
 			info.PermissionMode = mr.PermissionMode()
@@ -491,7 +501,7 @@ func (a *App) agentInfo(ps *prState) AgentInfo {
 	} else if ps.lastSess != nil && ps.home != nil && ps.lastSess.Cwd == ps.home.Dir {
 		info.SessionID = ps.lastSess.SessionID // what the next question resumes
 	}
-	if tr, ok := a.cfg.Harness.(agent.TerminalResumer); ok && info.SessionID != "" && ps.home != nil && ps.checkout != nil {
+	if tr, ok := h.(agent.TerminalResumer); ok && info.SessionID != "" && ps.home != nil && ps.checkout != nil {
 		if c := tr.ResumeCommand(info.SessionID, ps.checkout.Dir); c != "" {
 			info.ResumeCommand = "cd " + agent.ShellQuote(ps.home.Dir) + " && " + c
 		}
@@ -509,7 +519,7 @@ func (a *App) loadLastSession(ctx context.Context, ps *prState) error {
 	if done {
 		return nil
 	}
-	stored, err := a.cfg.Store.AgentSession(ctx, ps.key, a.cfg.Harness.ID())
+	stored, err := a.cfg.Store.AgentSession(ctx, ps.key, a.harness().ID())
 	if errors.Is(err, store.ErrNotFound) {
 		stored, err = nil, nil
 	}
@@ -568,6 +578,7 @@ func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.useHarness()
 	if err := a.ensurePRModel(ctx, ps); err != nil {
 		return nil, err
 	}

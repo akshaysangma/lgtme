@@ -28,7 +28,12 @@ type Codex struct {
 }
 
 func (c *Codex) Name() string { return "Codex" }
-func (c *Codex) ID() string   { return "codex" }
+
+// PermissionModes are the approval policies thread/start takes.
+func (c *Codex) PermissionModes(context.Context) []string {
+	return []string{"untrusted", "on-request", "never"}
+}
+func (c *Codex) ID() string { return "codex" }
 
 // codexLoginHint is the error shown when Codex has no login.
 const codexLoginHint = "Codex isn't logged in. Run `codex login` in a terminal, then ask again."
@@ -166,9 +171,12 @@ func (s *codexSession) start(ctx context.Context, spec Spec) error {
 	}
 	s.loggedIn = s.checkLogin(ctx)
 
-	// No approval policy or sandbox: the user's own Codex settings for the
-	// folder apply.
+	// Without a chosen approval policy, and never a sandbox: the user's own
+	// Codex settings for the folder apply.
 	params := map[string]any{"cwd": spec.Cwd}
+	if spec.PermissionMode != "" {
+		params["approvalPolicy"] = spec.PermissionMode
+	}
 	if spec.Instructions != "" {
 		params["developerInstructions"] = spec.Instructions
 	}

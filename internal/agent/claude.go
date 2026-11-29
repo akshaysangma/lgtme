@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/akshaysangma/lgtme/internal/claude"
@@ -19,6 +22,46 @@ import (
 type Claude struct {
 	Binary string // default "claude"
 	Log    *slog.Logger
+
+	modesOnce sync.Once
+	modes     []string
+}
+
+// PermissionModes reads the --permission-mode choices from `claude --help`.
+func (c *Claude) PermissionModes(ctx context.Context) []string {
+	c.modesOnce.Do(func() {
+		bin := c.Binary
+		if bin == "" {
+			bin = "claude"
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, bin, "--help").Output() // #nosec G204 -- the agent CLI found on PATH or named by the user, fixed argument
+		if err != nil {
+			return
+		}
+		c.modes = permissionModeChoices(string(out))
+	})
+	return c.modes
+}
+
+var (
+	modeChoices = regexp.MustCompile(`(?s)--permission-mode\b.*?\(choices:([^)]*)\)`)
+	quoted      = regexp.MustCompile(`"([^"]+)"`)
+)
+
+// permissionModeChoices finds the choices of --permission-mode in --help
+// output, which may wrap over several lines.
+func permissionModeChoices(help string) []string {
+	m := modeChoices.FindStringSubmatch(help)
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, q := range quoted.FindAllStringSubmatch(m[1], -1) {
+		out = append(out, q[1])
+	}
+	return out
 }
 
 // claudeSettings calls f with each of Claude Code's settings files that
@@ -124,6 +167,14 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	args := []string{
+		"--settings", settings,
+		"--mcp-config", string(mcpCfg),
+		"--permission-prompt-tool", "mcp__lgtme__approve",
+	}
+	if spec.PermissionMode != "" {
+		args = append(args, "--permission-mode", spec.PermissionMode)
+	}
 	s, err := claude.Start(claude.Options{
 		Binary:             c.Binary,
 		Dir:                spec.Cwd,
@@ -138,14 +189,9 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		// user's own MCP servers, claude.ai connectors, skills and sub-agents
 		// load, and so do the working folder's (the user's clone on the
 		// default branch, or LGTMe's clean folder), never the PR worktree's.
-		// LGTMe's server is added alongside them by --mcp-config. No
-		// --permission-mode: the user's own mode and rules apply; in -p mode
-		// whatever would ask is denied unless a prompt tool answers it.
-		ExtraArgs: []string{
-			"--settings", settings,
-			"--mcp-config", string(mcpCfg),
-			"--permission-prompt-tool", "mcp__lgtme__approve",
-		},
+		// LGTMe's server is added alongside them by --mcp-config. Whatever
+		// would ask goes to the prompt tool; in -p mode it'd be denied.
+		ExtraArgs: args,
 	})
 	if errors.Is(err, claude.ErrNotFound) {
 		return nil, fmt.Errorf("%w: %w", ErrAgentNotFound, err)

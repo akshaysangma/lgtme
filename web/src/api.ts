@@ -92,6 +92,10 @@ export const api = {
   agent: () => call<AgentOverview>("GET", "/api/agent"),
   /** Saves the agent's default model ("" = the agent's own), like "Use as default" on a PR. */
   setDefaultModel: (model: string) => call<AgentOverview>("PUT", "/api/agent/model", { model }),
+  /** Makes another installed agent the one new questions use. */
+  chooseAgent: (agent: string) => call<AgentOverview>("PUT", "/api/agent/agent", { agent }),
+  /** Saves the agent's permission mode ("" = its CLI's own settings). */
+  chooseMode: (mode: string) => call<AgentOverview>("PUT", "/api/agent/mode", { mode }),
   open: (input: string) => call<PRRef & { title: string }>("POST", "/api/open", { input }),
   /** A PR file's text as it is in the PR ("new") or before it ("old"). */
   fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),

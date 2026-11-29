@@ -3,12 +3,16 @@
 package e2e
 
 import (
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
+
+	"github.com/akshaysangma/lgtme/web/devserver"
 )
 
 // active returns the data-pr of the focused home row, or the focused element's id.
@@ -177,19 +181,21 @@ func TestHomeAgentCard(t *testing.T) {
 	h.srv.SetPermissionMode("acceptEdits")
 	h.run(chromedp.Navigate(h.base + "/#k=" + h.srv.NewKey()))
 	h.waitJS("agent card", `document.querySelector('#agent .agent-card select#default-model')`)
-	if s := h.text(`#agent [data-field="agent"]`); s != "Claude Code" {
+	if s := h.str(`document.getElementById('agent-choice').value`); s != "claude-code" {
 		t.Errorf("agent %q", s)
 	}
-	if s := h.text(`#agent [data-field="mode"]`); !strings.Contains(s, "acceptEdits (accepts edits)") || !strings.Contains(s, "as Claude Code reports it") {
-		t.Errorf("mode %q", s)
+	if s := h.text(`#agent [data-reported]`); !strings.Contains(s, "acceptEdits (accepts edits)") || !strings.Contains(s, "as Claude Code reports it") {
+		t.Errorf("reported mode %q", s)
 	}
 	var above bool
 	h.eval(`!!(document.getElementById('agent').compareDocumentPosition(document.getElementById('requested')) & Node.DOCUMENT_POSITION_FOLLOWING)`, &above)
 	if !above {
 		t.Error("the Agent card isn't above the PR lists")
 	}
-	if n := h.count(`#agent [data-field="mode"] select, #agent [data-field="mode"] input, #agent [data-field="mode"] button`); n != 0 {
-		t.Errorf("the mode has %d controls; it's read-only", n)
+	var modes string
+	h.eval(`[...document.querySelectorAll('#mode-choice option')].map(o => o.value || "(settings)").join(",") + " = " + (document.getElementById('mode-choice').value || "(settings)")`, &modes)
+	if modes != "(settings),acceptEdits,auto,bypassPermissions,manual,dontAsk,plan = (settings)" {
+		t.Errorf("modes %s", modes)
 	}
 	var opts string
 	h.eval(`[...document.querySelectorAll('#default-model option')].map(o => o.value || "(agent)").join(",") + " = " + (document.getElementById('default-model').value || "(agent)")`, &opts)
@@ -199,7 +205,7 @@ func TestHomeAgentCard(t *testing.T) {
 	h.shot("agent-card")
 
 	h.eval(`(() => { const s = document.getElementById('default-model'); s.value = 'opus'; s.dispatchEvent(new Event('change', {bubbles: true})); return ""; })()`, new(string))
-	h.waitJS("saved", `document.querySelector('#agent [data-note="default-model"]')?.textContent.includes('Saved as your default model.')`)
+	h.waitJS("saved", `document.querySelector('#agent [data-note="agent"]')?.textContent.includes('Saved as your default model.')`)
 	if reqs := h.srv.ModelRequests(); len(reqs) != 1 || reqs[0].Model == nil || *reqs[0].Model != "opus" || !reqs[0].SetDefault {
 		t.Fatalf("model requests %+v", reqs)
 	}
@@ -221,4 +227,37 @@ func TestHomeAgentCard(t *testing.T) {
 		t.Errorf("agent details mode %q", s)
 	}
 	h.noConsoleErrors()
+}
+
+// The home page chooses the permission mode LGTMe passes and the agent new
+// questions use; LGTME_AGENT fixes the agent.
+func TestHomeAgentChoice(t *testing.T) {
+	h := newHarness(t, "home-agent-choice")
+	h.run(chromedp.Navigate(h.base + "/#k=" + h.srv.NewKey()))
+	h.waitJS("agent card", `document.getElementById('mode-choice')`)
+	h.eval(`(() => { const s = document.getElementById('mode-choice'); s.value = 'auto'; s.dispatchEvent(new Event('change', {bubbles: true})); return ""; })()`, new(string))
+	h.waitJS("mode saved", `document.querySelector('#agent [data-note="agent"]')?.textContent.includes('Your next questions use this mode.')`)
+	h.run(chromedp.Navigate(h.base + "/#/"))
+	h.waitJS("mode kept", `document.getElementById('mode-choice')?.value === 'auto'`)
+
+	h.eval(`(() => { const s = document.getElementById('agent-choice'); s.value = 'opencode'; s.dispatchEvent(new Event('change', {bubbles: true})); return ""; })()`, new(string))
+	h.waitJS("agent saved", `document.querySelector('#agent [data-note="agent"]')?.textContent.includes('Your next questions use this agent.')`)
+	if h.count(`#mode-choice`) != 0 || !strings.Contains(h.text(`#agent [data-field="mode"]`), "set in your OpenCode config") {
+		t.Errorf("OpenCode has no mode LGTMe passes: %q", h.text(`#agent [data-field="mode"]`))
+	}
+	h.noConsoleErrors()
+
+	srv := devserver.New(os.DirFS("../dist"), devserver.Options{AgentFixed: true, Ping: time.Second})
+	hs := httptest.NewServer(srv)
+	t.Cleanup(hs.Close)
+	f := newBrowser(t, "home-agent-fixed", 90*time.Second)
+	f.srv, f.base = srv, hs.URL
+	f.run(chromedp.Navigate(f.base + "/#k=" + f.srv.NewKey()))
+	f.waitJS("agent card", `document.getElementById('agent-choice')`)
+	var disabled bool
+	f.eval(`document.getElementById('agent-choice').disabled`, &disabled)
+	if !disabled || !strings.Contains(f.text(`#agent [data-field="agent"]`), "LGTME_AGENT sets it") {
+		t.Errorf("a fixed agent can still be chosen: %q", f.text(`#agent [data-field="agent"]`))
+	}
+	f.noConsoleErrors()
 }

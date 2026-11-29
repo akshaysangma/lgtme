@@ -65,12 +65,12 @@ func checkModel(m string) error {
 	return nil
 }
 
-// loadModelSettings reads the saved default and catalog for the harness.
-func (a *App) loadModelSettings(ctx context.Context) error {
-	if a.cfg.Harness == nil {
+// loadModelSettings reads the saved default and catalog for h.
+func (a *App) loadModelSettings(ctx context.Context, h agent.Harness) error {
+	if h == nil {
 		return nil // no agent (some tests)
 	}
-	id := a.cfg.Harness.ID()
+	id := h.ID()
 	def, err := a.cfg.Store.Setting(ctx, defaultModelKey(id))
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -94,7 +94,7 @@ func (a *App) ensurePRModel(ctx context.Context, ps *prState) error {
 	if loaded {
 		return nil
 	}
-	m, ok, err := a.cfg.Store.PRModel(ctx, ps.key, a.cfg.Harness.ID())
+	m, ok, err := a.cfg.Store.PRModel(ctx, ps.key, a.harness().ID())
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (a *App) models(sess agent.Session) (agent.Models, bool) {
 	cat := a.catalog
 	a.modelMu.Unlock()
 	m := agent.Models{Available: cat.Available, Default: cat.Default, Custom: cat.Custom, Switch: cat.Switch}
-	if ml, ok := a.cfg.Harness.(agent.ModelLister); ok {
+	if ml, ok := a.harness().(agent.ModelLister); ok {
 		m = ml.Models()
 	} else if len(m.Available) == 0 && m.Switch == "" {
 		m.Custom = true // nothing known yet: a name can still be typed
@@ -199,7 +199,7 @@ func (a *App) modelState(prModel *string, sess agent.Session, modelErr string) *
 // noteModels keeps what an agent reported about its models, so the menu
 // lists them before the next session opens (and after a restart).
 func (a *App) noteModels(sess agent.Session) {
-	if _, static := a.cfg.Harness.(agent.ModelLister); static {
+	if _, static := a.harness().(agent.ModelLister); static {
 		return
 	}
 	ml, ok := sess.(agent.ModelLister)
@@ -225,7 +225,7 @@ func (a *App) noteModels(sess agent.Session) {
 	a.catalog = cat
 	a.modelMu.Unlock()
 	if changed {
-		if err := a.cfg.Store.PutSetting(context.Background(), catalogKey(a.cfg.Harness.ID()), string(b)); err != nil {
+		if err := a.cfg.Store.PutSetting(context.Background(), catalogKey(a.harness().ID()), string(b)); err != nil {
 			a.log.Warn("save model list", "err", err)
 		}
 	}
@@ -245,7 +245,7 @@ func (a *App) noteMode(sess agent.Session) {
 	}
 	a.modelMu.Unlock()
 	if changed {
-		if err := a.cfg.Store.PutSetting(context.Background(), modeKey(a.cfg.Harness.ID()), m); err != nil {
+		if err := a.cfg.Store.PutSetting(context.Background(), modeKey(a.harness().ID()), m); err != nil {
 			a.log.Warn("save permission mode", "err", err)
 		}
 	}
@@ -253,7 +253,16 @@ func (a *App) noteMode(sess agent.Session) {
 
 // AgentOverview is the home page's Agent card.
 type AgentOverview struct {
+	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Agents are the installed agents that can be chosen; Fixed: LGTME_AGENT
+	// sets the agent.
+	Agents []AgentChoice `json:"agents"`
+	Fixed  bool          `json:"fixed,omitempty"`
+	// Modes are the permission modes the agent's CLI takes from LGTMe;
+	// ModeChoice is the chosen one ("": the CLI's own settings).
+	Modes      []string `json:"modes,omitempty"`
+	ModeChoice string   `json:"modeChoice,omitempty"`
 	// PermissionMode is the mode the agent reported last ("" before its first
 	// session).
 	PermissionMode string `json:"permissionMode,omitempty"`
@@ -262,12 +271,29 @@ type AgentOverview struct {
 	Model *ModelState `json:"model"`
 }
 
+// AgentChoice is an agent that can be chosen.
+type AgentChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // Agent describes the agent for the home page.
 func (a *App) Agent() AgentOverview {
+	h := a.useHarness()
 	a.modelMu.Lock()
 	mode := a.mode
 	a.modelMu.Unlock()
-	return AgentOverview{Name: a.cfg.Harness.Name(), PermissionMode: mode, Model: a.modelState(nil, nil, "")}
+	hs := a.cfg.Harnesses
+	if len(hs) == 0 {
+		hs = []agent.Harness{h}
+	}
+	agents := make([]AgentChoice, len(hs))
+	for i, c := range hs {
+		agents[i] = AgentChoice{ID: c.ID(), Name: c.Name()}
+	}
+	return AgentOverview{ID: h.ID(), Name: h.Name(), Agents: agents, Fixed: a.cfg.AgentFixed,
+		Modes: PermissionModes(context.Background(), h), ModeChoice: a.modeChoice(h),
+		PermissionMode: mode, Model: a.modelState(nil, nil, "")}
 }
 
 // SetDefaultModel saves LGTMe's default model for the agent ("" = the
@@ -284,7 +310,7 @@ func (a *App) SetDefaultModel(ctx context.Context, model string) (AgentOverview,
 }
 
 func (a *App) saveDefaultModel(ctx context.Context, model string) error {
-	key := defaultModelKey(a.cfg.Harness.ID())
+	key := defaultModelKey(a.harness().ID())
 	var err error
 	if model == "" {
 		err = a.cfg.Store.DeleteSetting(ctx, key)
@@ -327,7 +353,7 @@ func (a *App) ChooseModel(ctx context.Context, ref github.PRRef, model *string, 
 	if err := a.ensurePRModel(ctx, ps); err != nil {
 		return AgentInfo{}, err
 	}
-	id := a.cfg.Harness.ID()
+	id := a.harness().ID()
 	st := a.cfg.Store
 	if setDefault {
 		if err := a.saveDefaultModel(ctx, *model); err != nil {

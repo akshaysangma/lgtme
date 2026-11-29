@@ -187,7 +187,14 @@ export interface AgentState {
 
 /** GET /api/agent: the home page's Agent card. */
 export interface AgentOverview {
+  id: string;
   name: string;
+  /** The installed agents that can be chosen; fixed: LGTME_AGENT sets it. */
+  agents: { id: string; name: string }[];
+  fixed?: boolean;
+  /** The permission modes the agent's CLI takes from LGTMe; modeChoice "" or absent: its own settings. */
+  modes?: string[];
+  modeChoice?: string;
   /** The mode the agent reported last; absent before its first session. */
   permissionMode?: string;
   /** With no PR: model is what PRs that don't choose one use. */

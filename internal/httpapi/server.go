@@ -158,6 +158,8 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/open", s.handleOpen)
 	api("GET /api/agent", s.handleAgent)
 	api("PUT /api/agent/model", s.handleDefaultModel)
+	api("PUT /api/agent/agent", s.handleChooseAgent)
+	api("PUT /api/agent/mode", s.handleChooseMode)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

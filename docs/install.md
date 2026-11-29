@@ -21,6 +21,16 @@ whichever way you fetch it (`curl … | sh -s -- <options>`):
 | `--version v0.1.0-rc.7` | one exact version |
 | `--dir ~/bin` | somewhere else |
 
+Run in a terminal, it then asks which of your installed agents LGTMe uses and
+its permission mode (see [docs/agents.md](agents.md)). From a script it asks
+nothing; these options answer instead:
+
+| Option | Sets |
+| --- | --- |
+| `--agent claude` | the agent: `claude`, `opencode` or `codex` |
+| `--mode auto` | its permission mode, or `settings` for the CLI's own (needs `--agent`) |
+| `--yes` | don't ask |
+
 Or with Go: `go install github.com/akshaysangma/lgtme/cmd/lgtme@latest`.
 
 The installer checks the download against the release's checksums, and verifies

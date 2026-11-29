@@ -129,18 +129,20 @@ func runServe(ctx context.Context, args []string) int {
 	}
 	cwd, _ := os.Getwd()
 	gh := github.New(token)
-	harness, err := newHarness(log)
+	harness, harnesses, fixed, err := newHarnesses(log)
 	if err != nil {
 		return fail(err)
 	}
-	log.Info("agent", "name", harness.Name())
+	log.Info("agent", "name", harness.Name(), "fixed", fixed)
 	a, err := app.New(ctx, app.Config{
-		Store:     st,
-		GitHub:    gh,
-		Workspace: &workspace.Workspace{Layout: l, Token: func() string { return token }, Log: log},
-		Harness:   harness,
-		Model:     os.Getenv("LGTME_AGENT_MODEL"),
-		LaunchDir: cwd,
+		Store:      st,
+		GitHub:     gh,
+		Workspace:  &workspace.Workspace{Layout: l, Token: func() string { return token }, Log: log},
+		Harness:    harness,
+		Harnesses:  harnesses,
+		AgentFixed: fixed,
+		Model:      os.Getenv("LGTME_AGENT_MODEL"),
+		LaunchDir:  cwd,
 		BridgeCommand: func(session string) []string {
 			return []string{exe, "mcp-bridge", "--socket", l.BridgeSocket(), "--token-file", l.BridgeToken(), "--session", session}
 		},

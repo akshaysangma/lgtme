@@ -253,6 +253,8 @@ type Options struct {
 	Agent       string
 	EnvModel    string
 	ModelSwitch string
+	// AgentFixed acts as LGTME_AGENT: the home page can't choose the agent.
+	AgentFixed bool
 }
 
 // Server is the fake API plus the static UI.
@@ -292,6 +294,7 @@ type Server struct {
 	home         homeState
 	prModels     map[string]*string // by PR: nil follows the default
 	defModel     string
+	modeChoice   string // the permission mode chosen on the home page ("": the CLI's own settings)
 	activeModel  string
 	modelErr     map[string]string // by PR
 	modelReqs    []ModelRequest
@@ -725,6 +728,8 @@ func (s *Server) routes() {
 	api("POST /api/open", s.openPR)
 	api("GET /api/agent", s.agentOverview)
 	api("PUT /api/agent/model", s.setDefaultModel)
+	api("PUT /api/agent/agent", s.chooseAgent)
+	api("PUT /api/agent/mode", s.chooseMode)
 	m.HandleFunc("GET /api/prs/{o}/{r}/{n}/image", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
