@@ -95,6 +95,8 @@ export interface Proposal {
   evidence: string;
   state: "proposed" | "accepted" | "dismissed" | "posted";
   draftId?: ID;
+  /** The anchor the agent gave, when its line was a little off and LGTMe placed the finding on the line it quoted. */
+  agentAnchor?: Anchor;
 }
 
 export interface Draft {
@@ -206,6 +208,7 @@ export interface WorkspaceState {
   message?: string;
   worktree?: string; // absolute path of the PR checkout
   home?: string; // the agent's working folder
+  homeKind?: "clone" | "clean"; // your clone, or LGTMe's clean folder (message says why your clone wasn't used)
 }
 
 export interface PRView {

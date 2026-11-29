@@ -55,7 +55,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Feature | Priority |
 |---|---|
 | **One persistent Claude Code session per PR**: reopening the PR resumes the same conversation | MVP |
-| Runs your real local agent CLI (Claude Code; OpenCode and Gemini CLI via ACP, chosen with `LGTME_AGENT`; built, Gemini CLI not yet verified live) **in your clone or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
+| Runs your real local agent CLI (Claude Code; OpenCode and Gemini CLI via ACP; Codex via its own `codex app-server` protocol; chosen with `LGTME_AGENT`; built, Gemini CLI and Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
 | Each question carries the selection: file, side, line range, the code, and the PR context | MVP |
 | Quick questions: *Is this necessary?*, *Overengineered?*, *Error cases covered?*, *Tests cover this?*, *Security risk?*, *Simpler alternative?* (editable list) | MVP |
 | Questions about the whole PR or a whole file, with no selection | MVP |
@@ -63,16 +63,17 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Stop button (interrupts Claude cleanly) | MVP |
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
-| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). "Always allow" rules are stored by LGTMe | MVP |
-| Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode and Gemini CLI report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
+| Permissions: the agent asks you in the thread before risky actions (running commands executes PR code; edits only in the PR worktree, for author mode). Read-only inspection, including simple brace lists like `a/{b,c}.go`, runs without asking. "Always allow" rules are stored by LGTMe | MVP |
+| Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode, Gemini CLI and Codex report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
 | Effort picker per PR | v1 |
+| On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |
 | "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
 | Channels mode (interactive Claude session) as an alternative to streaming mode | Later |
 
 ## 5. Findings and drafts
 | Feature | Priority |
 |---|---|
-| The agent reports comment-worthy issues as **findings** through LGTMe's MCP tool (file, lines, severity, comment text, quoted line for validation) | MVP |
+| The agent reports comment-worthy issues as **findings** through LGTMe's MCP tool (file, lines, severity, comment text, quoted line for validation; a line number a few lines off is corrected from the quoted line) | MVP |
 | Findings arrive as **proposals** you accept, edit or dismiss (with Undo); accepted ones become drafts labeled as from the agent or written by you | MVP |
 | Write your own draft on any selection | MVP |
 | Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |

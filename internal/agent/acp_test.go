@@ -14,11 +14,12 @@ import (
 
 	"github.com/akshaysangma/lgtme/internal/acp"
 	"github.com/akshaysangma/lgtme/internal/acp/acptest"
+	"github.com/akshaysangma/lgtme/internal/codexapp/codextest"
 	"github.com/akshaysangma/lgtme/internal/policy"
 )
 
 func TestMain(m *testing.M) {
-	if acptest.Run() {
+	if acptest.Run() || codextest.Run() {
 		return
 	}
 	os.Exit(m.Run())

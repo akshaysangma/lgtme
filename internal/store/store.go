@@ -73,6 +73,9 @@ type Proposal struct {
 	MessageID  *int64    `json:"messageId,omitempty"` // agent message it was proposed in
 	CommitSHA  string    `json:"-"`
 	CreatedAt  time.Time `json:"-"`
+	// AgentAnchor is the anchor the agent gave when its line was a little off
+	// and LGTMe placed the proposal on the line it quoted instead.
+	AgentAnchor *Anchor `json:"agentAnchor,omitempty"`
 }
 
 type Draft struct {
@@ -157,9 +160,7 @@ var migrations = []string{
 	INSERT OR IGNORE INTO recent_prs(pr_key, opened_at)
 		SELECT pr_key, MAX(at) FROM (SELECT pr_key, created_at AS at FROM threads UNION ALL SELECT pr_key, created_at FROM drafts)
 		GROUP BY pr_key;`,
-	// 7: the anchor the agent gave, when LGTMe placed the proposal by its
-	// quoted line instead. (From #27, which lands first; kept here only so
-	// this branch's migration numbers line up.)
+	// 7: the anchor the agent gave, when LGTMe placed the proposal by its quoted line instead.
 	`ALTER TABLE proposals ADD COLUMN agent_anchor TEXT;`,
 	// 8: model picker: LGTMe's settings (the default model per agent), the
 	// model chosen for a PR, and the model that wrote each answer.
@@ -491,9 +492,13 @@ func (s *Store) FailStaleMessages(ctx context.Context) error {
 // ---- proposals and drafts
 
 func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id)
-		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)`,
-		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID)
+	var agent sql.NullString
+	if p.AgentAnchor != nil {
+		agent = sql.NullString{String: toJSON(*p.AgentAnchor), Valid: true}
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id, agent_anchor)
+		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)`,
+		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -502,18 +507,25 @@ func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) 
 	return &p, nil
 }
 
-const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id`
+const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id, agent_anchor`
 
 func scanProposal(r scanner) (*Proposal, error) {
 	var p Proposal
 	var anchor string
 	var draft, msg sql.NullInt64
+	var agent sql.NullString
 	var created int64
-	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg); err != nil {
+	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg, &agent); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(anchor), &p.Anchor); err != nil {
 		return nil, err
+	}
+	if agent.Valid {
+		p.AgentAnchor = &Anchor{}
+		if err := json.Unmarshal([]byte(agent.String), p.AgentAnchor); err != nil {
+			return nil, err
+		}
 	}
 	if draft.Valid {
 		p.DraftID = &draft.Int64

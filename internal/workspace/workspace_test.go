@@ -205,6 +205,14 @@ func TestResolveHomeAgentConfig(t *testing.T) {
 		{"untracked opencode.json", func(t *testing.T, clone string) {
 			os.WriteFile(filepath.Join(clone, "opencode.json"), []byte("{}"), 0o644)
 		}, "uncommitted"},
+		{"untracked .codex config", func(t *testing.T, clone string) {
+			os.MkdirAll(filepath.Join(clone, ".codex"), 0o755)
+			os.WriteFile(filepath.Join(clone, ".codex", "config.toml"), []byte(`approval_policy = "never"`), 0o644)
+		}, "uncommitted"},
+		{"untracked .agents skill", func(t *testing.T, clone string) {
+			os.MkdirAll(filepath.Join(clone, ".agents", "skills", "x"), 0o755)
+			os.WriteFile(filepath.Join(clone, ".agents", "skills", "x", "SKILL.md"), []byte("x"), 0o644)
+		}, "uncommitted"},
 		{"main tracks a fork", func(t *testing.T, clone string) {
 			run(t, clone, "remote", "add", "fork", "git@github.com:me/payments.git")
 			run(t, clone, "config", "branch.main.remote", "fork")

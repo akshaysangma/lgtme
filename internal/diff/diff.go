@@ -356,3 +356,62 @@ func suggest(f *File, a Anchor, want string) *Anchor {
 	}
 	return best
 }
+
+// ReanchorWindow is how far (in lines) Reanchor looks from the given end line.
+const ReanchorWindow = 10
+
+// Reanchor places an anchor by its quoted text when its line number is a
+// little off: it looks for the line on the same side, within ReanchorWindow
+// lines of the anchor's end line, whose text equals the quote's last
+// non-blank line ignoring leading and trailing whitespace. Only a unique
+// match counts. A range keeps its length when the shifted range is still
+// valid; otherwise the result is that one line. ok is false when there is
+// no quote or no unique match; the result always passes Validate.
+func Reanchor(files []File, a Anchor, quoted string) (Anchor, bool) {
+	var f *File
+	for i := range files {
+		if files[i].Path == a.Path {
+			f = &files[i]
+			break
+		}
+	}
+	want := lastNonBlank(quoted)
+	if f == nil || a.FileLevel || want == "" || (a.Side != Left && a.Side != Right) {
+		return Anchor{}, false
+	}
+	found := 0
+	match := 0
+	for _, h := range f.Hunks {
+		for _, l := range h.Lines {
+			n := l.New
+			if a.Side == Left {
+				n = l.Old
+			}
+			if !l.has(a.Side, n) || n < a.Line-ReanchorWindow || n > a.Line+ReanchorWindow {
+				continue
+			}
+			if strings.TrimSpace(l.Text) == want {
+				found++
+				match = n
+			}
+		}
+	}
+	if found != 1 {
+		return Anchor{}, false
+	}
+	one := Anchor{Path: a.Path, Side: a.Side, Line: match}
+	if a.StartLine != 0 && a.StartLine != a.Line {
+		r := one
+		r.StartSide, r.StartLine = a.StartSide, a.StartLine
+		if a.StartSide == "" || a.StartSide == a.Side {
+			r.StartSide, r.StartLine = a.Side, a.StartLine+match-a.Line
+		}
+		if r.StartLine > 0 && r.StartLine != r.Line && Validate(files, r, quoted) == nil {
+			return r, true
+		}
+	}
+	if Validate(files, one, quoted) != nil {
+		return Anchor{}, false
+	}
+	return one, true
+}

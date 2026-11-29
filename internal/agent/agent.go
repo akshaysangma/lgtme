@@ -1,7 +1,7 @@
 // Package agent is LGTMe's tool-neutral interface to AI coding agent CLIs.
 // The review core only uses these types; each harness (Claude Code over its
-// stream-json protocol, OpenCode and Gemini CLI over ACP) adapts its own
-// protocol to them.
+// stream-json protocol, OpenCode and Gemini CLI over ACP, Codex over its
+// app-server protocol) adapts its own protocol to them.
 package agent
 
 import (
@@ -114,9 +114,8 @@ func (e *ModelError) Error() string { return e.Msg }
 
 // ModelSetter is implemented by sessions whose model can change between
 // turns without losing the conversation. A harness whose sessions don't
-// implement it switches by reopening (ErrModelRestart). Codex's app-server,
-// which takes a model with every turn, fits here: SetModel would only record
-// the model for the next turn/start.
+// implement it switches by reopening (ErrModelRestart). ACP agents switch
+// over the protocol; Codex records the model for the next turn/start.
 type ModelSetter interface {
 	// SetModel makes the next turns use model ("" = the agent's own
 	// default). It returns ErrModelRestart if the session must be reopened,

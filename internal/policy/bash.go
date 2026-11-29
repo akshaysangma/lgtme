@@ -424,6 +424,72 @@ func (w word) braceExpands(i int) bool {
 	return false
 }
 
+// maxBraceWords bounds how many words brace expansion may make of one word.
+const maxBraceWords = 64
+
+// expandBraces expands the word's simple brace groups the way the shell
+// would, so each resulting path can be checked: `{a,b}` lists of plain words
+// (letters, digits and . _ - + / @ % :), unquoted, not nested, with no ".."
+// (ranges or parent folders). Anything else that the shell would expand asks.
+func (w word) expandBraces() ([]word, error) {
+	v := w.val
+	for i := range len(v) {
+		if !w.unq[i] || v[i] != '{' || !w.braceExpands(i) {
+			continue
+		}
+		var elems []word
+		start, end := i+1, -1
+		for j := i + 1; j < len(v) && end < 0; j++ {
+			switch {
+			case !w.unq[j]:
+				return nil, askError("uses brace expansion with quoted parts")
+			case v[j] == '}', v[j] == ',':
+				elems = append(elems, w.slice(start, j))
+				start = j + 1
+				if v[j] == '}' {
+					end = j
+				}
+			case !braceChar(v[j]):
+				return nil, askError("uses brace expansion LGTMe doesn't expand")
+			}
+		}
+		if end < 0 || len(elems) < 2 {
+			return nil, askError("uses brace expansion LGTMe doesn't expand")
+		}
+		for _, e := range elems {
+			if strings.Contains(e.val, "..") {
+				return nil, askError("uses brace expansion with ..")
+			}
+		}
+		rest, err := w.slice(end+1, len(v)).expandBraces()
+		if err != nil {
+			return nil, err
+		}
+		if len(elems)*len(rest) > maxBraceWords {
+			return nil, askError("uses brace expansion that makes too many words")
+		}
+		prefix := w.slice(0, i)
+		out := make([]word, 0, len(elems)*len(rest))
+		for _, e := range elems {
+			for _, r := range rest {
+				out = append(out, prefix.join(e).join(r))
+			}
+		}
+		return out, nil
+	}
+	return []word{w}, nil
+}
+
+func braceChar(c byte) bool {
+	return isAlnum(c) || strings.IndexByte("._-+/@%:", c) >= 0
+}
+
+func (w word) slice(i, j int) word { return word{val: w.val[i:j], unq: w.unq[i:j]} }
+
+func (w word) join(o word) word {
+	return word{val: w.val + o.val, unq: append(slices.Clone(w.unq), o.unq...)}
+}
+
 // call checks one simple command.
 func (a *analyzer) call(c *syntax.CallExpr, in dirs) (ok, anyEnd dirs, err error) {
 	if len(c.Assigns) > 0 {
@@ -447,10 +513,19 @@ func (a *analyzer) call(c *syntax.CallExpr, in dirs) (ok, anyEnd dirs, err error
 		if i == 0 && lw.hasGlob() {
 			return nil, nil, askError("has a glob in the command name")
 		}
-		if err := lw.checkExpansions(); err != nil {
+		words, err := lw.expandBraces()
+		if err != nil {
 			return nil, nil, err
 		}
-		args = append(args, lw.val)
+		if i == 0 && len(words) != 1 {
+			return nil, nil, askError("uses brace expansion in the command name")
+		}
+		for _, ew := range words {
+			if err := ew.checkExpansions(); err != nil {
+				return nil, nil, err
+			}
+			args = append(args, ew.val)
+		}
 	}
 	name := args[0]
 	if strings.Contains(name, "/") {

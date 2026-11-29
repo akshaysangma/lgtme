@@ -20,6 +20,13 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   is never its working folder, so the PR's own agent config (`CLAUDE.md`,
   settings, skills) isn't loaded. Git runs with `safe.bareRepository=explicit`,
   and symlinks in a PR are checked out as plain files.
+- **Your clone only on the default branch.** If you run `lgtme open` inside your
+  clone, the agent works there only when it's on the default branch with agent
+  configuration (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json` and the like)
+  identical to it and no local changes. On any other branch, even identical
+  configuration would run the branch's code through what it loads (a hook's
+  script, an MCP server's modules), so the agent gets a clean folder instead,
+  and the agent pill says why.
 - **Asks before acting.** Read-only inspection inside the checkout is allowed;
   writes outside it are denied; anything that runs code asks you first, showing
   the full command. GitHub tokens, the SSH agent and other credential-looking
@@ -29,6 +36,16 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   Bedrock or Google Vertex). OpenCode allows everything by default, so LGTMe
   gives its sessions rules under which every action except reading the PR and
   using LGTMe's own tools goes through the same approvals.
+  Codex runs with its read-only sandbox (it can read the PR but write nothing)
+  and its `untrusted` approval policy, so every command outside Codex's own
+  list of safe read-only commands, every file change, network request and
+  extra permission it asks for goes through the same approvals. LGTMe answers
+  each request once and never grants it "for the session"; only the
+  permissions you allow are granted. If your own Codex config never asks or
+  gives full access, LGTMe keeps that, as it does for Claude Code's mode. For
+  Codex, the kept credentials are its OpenAI, Azure OpenAI and AWS ones, and
+  a clone with changed `.codex/` or `.agents/` config isn't used as the
+  agent's folder.
 - **Nothing is posted without you.** Reviews are submitted only when you press
   Submit, never retried blindly, and reconciled so a lost response can't post
   twice.
@@ -57,9 +74,11 @@ tag. Workflow tokens are read-only except `contents: write` in the release job a
 weekly grouped updates. Each release ships an SPDX SBOM per archive, listed in the
 signed `checksums.txt`.
 
-## Before the repository goes public
+## Repository settings
 
-Turn on GitHub secret scanning with push protection, CodeQL, Dependabot alerts,
-private vulnerability reporting, and branch protection (or rulesets) for `main`
-and `develop` that require the CI checks. Consider moving `LGTME_SIGNING_KEY`
-into a protected `release` environment.
+The repository is public. GitHub secret scanning with push protection, CodeQL,
+Dependabot alerts and security updates, and private vulnerability reporting are
+on. A ruleset protects `main` and `develop`: no force-pushes or deletion,
+changes only through pull requests, and the CI checks must pass. Workflows from
+first-time contributors' forks wait for approval. The release signing key is a
+secret of the `release` environment, which only `main` and `develop` can use.

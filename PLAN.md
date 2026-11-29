@@ -3,7 +3,8 @@
 Status: **draft for review**. Consolidates every decision made so far.
 Built so far: the thin slice (open → ask → propose → draft → submit) with Claude Code and
 OpenCode (ACP, verified live with 2.4.2); a Gemini CLI adapter on the same ACP client, not yet
-verified against a real Gemini CLI. Agent details: `docs/design/thin-slice.md`.
+verified against a real Gemini CLI; and a Codex adapter on Codex's own `codex app-server`
+protocol, not yet verified with a logged-in Codex. Agent details: `docs/design/thin-slice.md`.
 The earlier working notes are kept in `docs/history/plan-notes-2026-11-27.md`;
 features and priorities are in `FEATURES.md`; the clickable mockup is in `mockup/`.
 
@@ -563,6 +564,9 @@ type Session interface {
     OpenCode `opencode acp`; Gemini CLI 🔬 (flag to confirm); Codex via `codex-acp` 🔬.
   - Session-ID mapping: ACP agents generate the ID; LGTMe stores it with the cwd
     (ACP requires the same cwd to resume).
+- **Codex adapter** (`agent/codex.go` + `internal/codexapp`, built Nov 29; live check with
+  a logged-in account pending): Codex's native `codex app-server` protocol instead of
+  `codex-acp`. Details in `docs/design/thin-slice.md` ("Codex harness").
 - **Session manager:**
   - One `Session` per (PR, harness), opened lazily when the PR page opens (warm start).
   - At most **3** live agent processes; the least recently used is closed (it resumes on demand).

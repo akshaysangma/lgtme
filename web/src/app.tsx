@@ -194,18 +194,28 @@ function Header() {
 
 const MODES: Record<string, string> = { bypassPermissions: "doesn't ask", acceptEdits: "accepts edits", auto: "auto mode", plan: "plan mode", dontAsk: "doesn't ask" };
 
+/** Where the agent works, and why it isn't your clone when it isn't. */
+function folderNote(): string {
+  const w = workspace.value;
+  if (w.state !== "ready") return "";
+  if (w.homeKind === "clone") return `Works in your clone: ${w.home}`;
+  if (w.homeKind === "clean") return `Works in LGTMe's clean folder${w.message ? `, because ${w.message}` : ""}.`;
+  return "";
+}
+
 function AgentPill() {
   const a = agent.value;
   const label = { idle: "idle", starting: "starting…", busy: "busy", error: "error" }[a.state] || a.state;
   const mode = a.permissionMode && a.permissionMode !== "default" ? MODES[a.permissionMode] || a.permissionMode : "";
+  const title = [a.error, folderNote()].filter(Boolean).join("\n\n");
   return (
     <>
-      <span class={`pill agent st-${a.state}`} title={a.error} id="agent-pill">
+      <span class={`pill agent st-${a.state}`} title={title || undefined} id="agent-pill">
         {a.state === "busy" || a.state === "starting" ? <Spinner /> : <span class="dot" />}
         Agent: {a.name || "none"} · {label}
       </span>
       {mode && (
-        <span class="mode" id="agent-mode" tabIndex={0} title="From your Claude Code settings: actions run without asking. Set LGTME_ALWAYS_ASK=1 to make LGTMe ask.">
+        <span class="mode" id="agent-mode" tabIndex={0} title={`From your ${a.name || "agent"} settings: actions run without asking. Set LGTME_ALWAYS_ASK=1 to make LGTMe ask.`}>
           {mode}
         </span>
       )}
