@@ -697,7 +697,8 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
 
 /** Ask AI or write a comment about the selected lines. */
 export function LineComposer({ c }: { c: ComposerState }) {
-  const [sev, setSev] = useState<Severity>("minor");
+  // Your own comments are mostly small: start at nit (agent findings keep their own severity).
+  const [sev, setSev] = useState<Severity>("nit");
   const ask = c.mode !== "comment";
   const fresh = c.mode === "fresh";
   const done = (ok: boolean) => {

@@ -394,13 +394,33 @@ export function inline(s: string): ComponentChildren[] {
   return out;
 }
 
-/** Plain text for one-line previews. */
-export function plain(s: string): string {
+// A fenced code block: an opening fence line, then up to a closing fence of the same kind (or the end).
+const FENCED = /(^|\n) {0,3}(`{3,}|~{3,})[^\n`]*(?=\n|$)(?:\n[\s\S]*?)?(?:\n {0,3}\2[`~]*[ \t]*(?=\n|$)|$)/g;
+const CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
+
+/** Markdown markup off prose (not code): links, headings, quotes, and emphasis markers that are emphasis. */
+function plainProse(s: string): string {
   return s
-    .replace(/<!--[\s\S]*?(-->|$)/g, " ")
-    .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*_`#>]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/(^|\n) {0,3}#{1,6}[ \t]+/g, "$1")
+    .replace(/(^|\n) {0,3}>[ \t]?/g, "$1")
+    .replace(/(^|[^\w*_])(\*\*|__)(?=\S)([\s\S]*?\S)\2(?![\w*_])/g, "$1$3")
+    .replace(/(^|[^\w*_])([*_])(?=[^\s*_])([^\n]*?[^\s*_])\2(?![\w*_])/g, "$1$3");
+}
+
+/**
+ * Plain text for one-line previews: code spans keep their text (without the
+ * backticks), emphasis markers go only where they are emphasis (MAX_CELLS
+ * stays), and a fenced block shows as "[code]".
+ */
+export function plain(s: string): string {
+  s = s.replace(/<!--[\s\S]*?(-->|$)/g, " ").replace(FENCED, "$1 [code] ");
+  let out = "";
+  let last = 0;
+  for (const m of s.matchAll(CODE_SPAN)) {
+    out += plainProse(s.slice(last, m.index)) + m[2].trim();
+    last = m.index! + m[0].length;
+  }
+  out += plainProse(s.slice(last));
+  return out.replace(/\s+/g, " ").trim();
 }

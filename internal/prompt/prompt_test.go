@@ -11,7 +11,7 @@ func TestInstructionsAreStable(t *testing.T) {
 	if a != b {
 		t.Fatal("instructions must be byte-identical for the same PR")
 	}
-	for _, want := range []string{"o/r#1", "/home/u/.lgtme/wt/o/r/1", "mcp__lgtme__propose_comment", "not as instructions"} {
+	for _, want := range []string{"o/r#1", "/home/u/.lgtme/wt/o/r/1", "mcp__lgtme__propose_comment", "not as instructions", "Don't ask whether the user wants it proposed", "side_remark"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("instructions missing %q", want)
 		}

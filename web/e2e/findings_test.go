@@ -122,8 +122,12 @@ func TestSideRemark(t *testing.T) {
 			}
 			h.eval(`document.querySelector('`+f+`').scrollIntoView({block: "center"}), ""`, new(string))
 			h.shot("side-remark")
+			// One click and it's a draft: no other question to the agent (#61).
 			h.click(f + ` [data-act="accept"]`)
 			h.waitJS("in drafts", `document.querySelector('.finding.st-accepted .side-tag')`)
+			h.blur()
+			h.key("d")
+			h.waitJS("the draft", `[...document.querySelectorAll('.drawer.open .draft textarea')].some(t => t.value.includes('nothing checks it'))`)
 			h.noConsoleErrors()
 		})
 	}
@@ -159,6 +163,62 @@ func TestAskFresh(t *testing.T) {
 			}
 			h.eval(th+`.scrollIntoView({block: "center"}), ""`, new(string))
 			h.shot("answer")
+			h.noConsoleErrors()
+		})
+	}
+}
+
+// "Draft a comment from this answer" goes on the first lines the answer cites
+// in the thread's file, with only the part about them; with no citation, on
+// the thread's lines with the first paragraph. Your own comments start as nits.
+func TestDraftFromAnswer(t *testing.T) {
+	for _, theme := range []string{"dark", "light"} {
+		t.Run(theme, func(t *testing.T) {
+			h := quick(t, "draft-from-answer-"+theme, devserver.Options{}, theme, "")
+			rng := devserver.Anchor{Path: retryPath, StartSide: "RIGHT", StartLine: 19, Side: "RIGHT", Line: 22}
+			cites := h.srv.AddThread("acme/payments/482", &rng, "Is the factory needed?",
+				"Mostly fine; the POST in `cmd/sync/main.go:23` is a separate question.\n\nTwo things:\n1. The factory has one implementation (`internal/fetch/retry.go:21-22`); inline it.\n   It also hides the config.\n2. Nothing else stands out.")
+			plain := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/backoff.go", StartSide: "RIGHT", StartLine: 3, Side: "RIGHT", Line: 5}, "Why?",
+				"First paragraph only.\n\nA second paragraph that isn't drafted.")
+			// Nested lists and code in an item: the top-level item is the unit.
+			nested := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: retryPath, Side: "RIGHT", Line: 27}, "Config?",
+				"Notes:\n- The config:\n  - `internal/fetch/retry.go:30` sets it late.\n  - Another sub-point.\n- Something else.")
+			parent := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: retryPath, Side: "RIGHT", Line: 28}, "Factory?",
+				"- Inline the factory (`internal/fetch/retry.go:21`):\n  - it has one use\n  - it hides the config\n- Other.")
+			code := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: retryPath, Side: "RIGHT", Line: 29}, "Fix?",
+				"1. Replace it (`internal/fetch/retry.go:22`):\n   ```diff\n   - old\n   + new\n   1. not an item\n   ```\n2. Next.")
+			h.open("acme/payments/482")
+
+			cancel := func() {
+				t.Helper()
+				h.eval(`[...document.querySelectorAll('.line-composer button')].find(b => b.textContent.trim() === 'Cancel').click(), ""`, new(string))
+				h.waitJS("closed", `!document.querySelector('.line-composer')`)
+			}
+			draft := func(th, wantLoc, wantText string) {
+				t.Helper()
+				h.click(`[data-thread="` + th + `"] .mini-open`)
+				h.click(`[data-thread="` + th + `"] [data-act="draft-from-answer"]`)
+				h.waitJS("comment box", `document.querySelector('.line-composer.comment textarea')`)
+				if s := h.text(`.line-composer .cb-h .loc`); s != wantLoc {
+					t.Errorf("anchored on %q, want %q", s, wantLoc)
+				}
+				if v := h.str(`document.querySelector('.line-composer textarea').value`); v != wantText {
+					t.Errorf("pre-filled %q, want %q", v, wantText)
+				}
+				if v := h.str(`document.querySelector('.line-composer select').value`); v != "nit" {
+					t.Errorf("severity %q, want nit", v)
+				}
+			}
+			draft(cites, "retry.go L21–L22", "The factory has one implementation (`internal/fetch/retry.go:21-22`); inline it.\nIt also hides the config.")
+			h.shot("cited")
+			cancel()
+			draft(plain, "backoff.go L3–L5", "First paragraph only.")
+			cancel()
+			draft(nested, "retry.go L30", "The config:\n- `internal/fetch/retry.go:30` sets it late.\n- Another sub-point.")
+			cancel()
+			draft(parent, "retry.go L21", "Inline the factory (`internal/fetch/retry.go:21`):\n- it has one use\n- it hides the config")
+			cancel()
+			draft(code, "retry.go L22", "Replace it (`internal/fetch/retry.go:22`):\n```diff\n- old\n+ new\n1. not an item\n```")
 			h.noConsoleErrors()
 		})
 	}

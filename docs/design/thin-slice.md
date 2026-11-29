@@ -501,6 +501,20 @@ raising that isn't part of the user's question, the instructions and the tool's 
 to propose it with `side_remark: true` and mention it in one line, instead of burying "not part of your
 question, but…" in the answer. It's a finding like any other (Add to drafts / Edit first / Dismiss),
 with a small neutral "side remark" label.
+The instructions also ask the agent to propose every verified issue it mentions that's worth raising,
+even small ones (as nit or minor) but not style points unless asked, instead of asking "want it posted?": the user adds a finding in one
+click or dismisses it, with no extra agent turn.
+
+Drafting by hand: the comment box starts at severity **nit** (agent findings keep the agent's
+severity). "Draft a comment from this answer" (`refs.tsx` `draftFromAnswer`) anchors the comment to
+the first `file:line` range the answer cites in the thread's file (the start dropped if it's in
+another hunk), else to the thread's lines, and pre-fills only the part about it: the
+top-level list item that cites it (with its nested items and code), or the paragraph, else the first
+paragraph. Fenced code is never split or read as list items. The text is editable as usual.
+
+One-line previews (`markdown.tsx` `plain`, e.g. the submit dialog's draft list) keep code spans' text
+without the backticks, drop `*`/`_` only where they mark emphasis (so `MAX_CELLS` stays), and show a
+fenced block as `[code]`.
 
 Fresh context (store migration 10, `threads.fresh`): "Ask fresh" on the selection bar opens the Ask
 box in fresh mode; the question goes into a new thread marked `fresh` ("fresh context" in its

@@ -8,6 +8,7 @@ import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
 import { clock } from "./agentinfo";
 import { prefs, setThreadCollapsed } from "./prefs";
+import { draftFromAnswer } from "./refs";
 import { SuggestionDiff, SuggestionEditor } from "./suggestion";
 import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
 import type { Anchor, ID, Message, Permission, Proposal, ToolStep } from "./types";
@@ -173,7 +174,15 @@ function AgentMsg({ m, perms, props, last, anchor, findingsNote }: { m: Message;
         <div class="at-foot">
           {last && findingsNote && props.length === 0 && <span class="no-findings">No findings doesn't mean the code is correct.</span>}
           {last && anchor && m.text && (
-            <button class="link" data-act="draft-from-answer" onClick={() => commentOn(anchor, m.text.trim())} title="Open a comment on these lines, pre-filled with this answer">
+            <button
+              class="link"
+              data-act="draft-from-answer"
+              onClick={() => {
+                const d = draftFromAnswer(anchor, m.text);
+                commentOn(d.anchor, d.text);
+              }}
+              title="Open a comment on the lines this answer cites, pre-filled with the part about them"
+            >
               Draft a comment from this answer
             </button>
           )}
