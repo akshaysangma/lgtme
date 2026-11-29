@@ -642,8 +642,7 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   another failure once more after 3 s, then the file stays plain until the page is reloaded. A file's colours are a signal read by
   the file, passed to its tables and lines as props, so a file's lines re-render once when they land.
   Lines build `<span class="tk|ts|tc|tn|tt|tf|ta">` from the runs (no HTML from the server); a line
-  whose runs don't fit its text stays plain. The header's Colours button turns them off
-  (`localStorage` `lgtme.codeColours`).
+  whose runs don't fit its text stays plain.
 - Changed parts within a line (`intraline.ts`): within a hunk, each run of removed lines and the
   added lines after it are paired in order when the counts are close (they differ by at most
   one, or a quarter of the longer run). Each pair is compared by tokens (words, whitespace, single

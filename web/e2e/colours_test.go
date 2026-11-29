@@ -23,8 +23,7 @@ const codeTexts = `[...document.querySelectorAll('#diff td.code')].map(td => td.
 const sameRoleNeighbours = `[...document.querySelectorAll('#diff td.code > span[class]')].filter(s => { const n = s.nextSibling; return n && n.nodeType === 1 && n.className === s.className; }).length`
 
 // Code colours: the diff shows plain text first, colours arrive in the
-// background (the file on screen first), the text is unchanged, and the
-// setting turns them off and on.
+// background (the file on screen first), and the text is unchanged.
 func TestCodeColours(t *testing.T) {
 	opt := devserver.Options{NoSeed: true, Step: 60 * time.Millisecond, Chunk: 3 * time.Millisecond, Ping: time.Second, WorkspaceDelay: time.Hour}
 	srv := devserver.New(os.DirFS("../dist"), opt)
@@ -69,20 +68,6 @@ func TestCodeColours(t *testing.T) {
 	h.waitJS("split", `document.querySelector('table.diff.split td.code.del span') && document.querySelector('table.diff.split td.code.add span')`)
 	h.shot("split")
 	h.key("s")
-
-	// The setting: off is plain, remembered; on again colours.
-	h.click(`[data-act="colours"]`)
-	h.waitJS("plain", `!document.querySelector('#diff td.code span:not(.ch)')`)
-	if v := h.str(`document.querySelector('[data-act="colours"]').getAttribute('aria-pressed')`); v != "false" {
-		t.Errorf("aria-pressed %q", v)
-	}
-	h.open("acme/payments/482")
-	time.Sleep(500 * time.Millisecond)
-	if n := h.count(`#diff td.code span:not(.ch)`); n != 0 {
-		t.Errorf("colours came back after a reload with the setting off (%d spans)", n)
-	}
-	h.click(`[data-act="colours"]`)
-	h.waitJS("coloured again", `document.querySelector('#diff td.code span.tk')`)
 	h.noConsoleErrors()
 }
 

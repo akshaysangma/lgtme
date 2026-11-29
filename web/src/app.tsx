@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { AgentPill } from "./agentinfo";
 import type { PRRef } from "./api";
 import { Icon, Logo, Spinner } from "./bits";
-import { coloursOn, resetColours, toggleColours } from "./colours";
+import { resetColours } from "./colours";
 import { DiffPane } from "./diff";
 import { Drawer } from "./drafts";
 import { Help } from "./help";
@@ -181,9 +181,6 @@ function Header() {
         title={wideEnough.value ? "Split view: old and new side by side (s)" : "Split view needs a wider window (s)"}
       >
         <Icon name="split" /> Split
-      </button>
-      <button class={`btn sm view-btn ${coloursOn.value ? "on" : ""}`} data-act="colours" aria-pressed={coloursOn.value} aria-label="Code colours" onClick={toggleColours} title="Code colours: syntax highlighting in the diff">
-        <Icon name="code" /> <span class="lbl">Colours</span>
       </button>
       <button class="icon-btn kbd-btn" onClick={() => (helpOpen.value = true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
         ?

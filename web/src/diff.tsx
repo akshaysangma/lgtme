@@ -9,7 +9,7 @@ import { useComputed } from "@preact/signals";
 import { Component, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, SevChip, SourceChip, Sr } from "./bits";
-import { coloursOf, coloursOn, wantColours } from "./colours";
+import { coloursOf, wantColours } from "./colours";
 import { Composer } from "./composer";
 import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
 import { HiddenBanner } from "./hidden";
@@ -371,7 +371,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
   const split = splitView.value && !fm.only;
   const rendered = renderedFiles.value.has(f.path) && isMarkdown(f.path) && !f.binary;
   const est = useMemo(() => estimate(fm, split), [fm, split]);
-  const hl = coloursOn.value ? coloursOf(f.path).value : null;
+  const hl = coloursOf(f.path).value;
   const marks = useMemo(() => (collapsed ? NO_MARKS : changedRows(fm)), [fm, collapsed]);
   const card = useRef<HTMLDivElement>(null);
   // Colours load in the background once the file is laid out; plain text until then.
