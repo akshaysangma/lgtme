@@ -26,9 +26,12 @@ the PR's own agent config (`CLAUDE.md`, `.mcp.json`, hooks) never loads.
 
 ```sh
 curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
-lgtme doctor                       # checks git, your GitHub login and your agents
-lgtme open                         # opens LGTMe's home page in your browser
+lgtme doctor
+lgtme open
 ```
+
+`lgtme doctor` checks git, your GitHub login and your agents; `lgtme open`
+opens LGTMe's home page in your browser.
 
 You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
 logged in: Claude Code (`claude`), OpenCode (`opencode auth login`) or Codex
@@ -151,12 +154,8 @@ Further out, and only if you turn it on: learning your review style. See
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers
 the branches, commit style, releases and CI, and [SECURITY.md](SECURITY.md) how
-LGTMe is kept safe and how to report a problem. The short version:
-
-```sh
-make check    # format, tidy, vet, tests
-make lint     # staticcheck, gosec, govulncheck
-```
+LGTMe is kept safe and how to report a problem. The short version: `make check`
+(format, tidy, vet, tests) and `make lint` (staticcheck, gosec, govulncheck).
 
 ## License
 

@@ -7,11 +7,11 @@ already sends it.
 
 ## Choosing your agent
 
-Claude Code is the default. To use another agent, set `LGTME_AGENT` when LGTMe
-starts:
+Claude Code is the default. To use another agent, set `LGTME_AGENT` (`opencode`
+or `codex`) when LGTMe starts:
 
 ```sh
-LGTME_AGENT=opencode lgtme serve   # or codex; claude is the default
+LGTME_AGENT=opencode lgtme serve
 ```
 
 To pick a model, click the model chip next to the agent in the PR header (or
