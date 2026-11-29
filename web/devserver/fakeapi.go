@@ -220,6 +220,7 @@ type Options struct {
 	Ping           time.Duration // keep-alive interval (default 15s)
 	SubmitDelay    time.Duration // how long a submit takes
 	PatchDelay     time.Duration // delay before answering a draft PATCH (after applying it)
+	DecideDelay    time.Duration // delay before a permission answer is applied and replied to
 
 	Files        []File // the diff (default: the fixture PR)
 	Answer       string // the answer to a first question about lines (default: the fixture's)
@@ -931,6 +932,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if req.Decision != "allow" && req.Decision != "always" && req.Decision != "deny" {
 		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "decision must be allow, always or deny"}
 	}
+	time.Sleep(s.opt.DecideDelay) // a busy server
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.perms[r.PathValue("id")]

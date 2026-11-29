@@ -1,12 +1,12 @@
 // Inline AI threads: the question, streamed answer, tool steps, permission
 // requests, proposals (AI findings) and the reply box.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { Icon, SevChip, Spinner, Sr } from "./bits";
 import { Composer } from "./composer";
 import { Markdown, plain } from "./markdown";
 import { setThreadCollapsed } from "./prefs";
-import { acceptedDraft, anchorLabel, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
+import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
 import type { Anchor, ID, Message, Permission, Proposal, ToolStep } from "./types";
 import { commentOn, FOLLOW_UPS, jumpTo, threadCollapsed, toastError } from "./ui";
 
@@ -267,11 +267,16 @@ function wants(tool: string): string {
 
 function PermissionCard({ p }: { p: Permission }) {
   const [busy, setBusy] = useState(false);
+  // The card shows the answer (and drops its buttons) as soon as it's given.
   const decide = async (d: "allow" | "always" | "deny") => {
+    if (busy) return;
     setBusy(true);
+    const undo = answerPermission(p, d);
     try {
       upsertPermission(await api.decide(p.id, d));
     } catch (err) {
+      // Already answered or expired: the event stream has the outcome.
+      if (!(err instanceof ApiError && err.status === 404)) undo();
       toastError("Couldn't send your answer")(err);
     } finally {
       setBusy(false);

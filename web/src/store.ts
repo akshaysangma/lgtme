@@ -387,8 +387,24 @@ export function upsertProposal(p: Proposal) {
   setIn(proposals, key(p.id), p);
 }
 
+// A permission request is answered once: a late event or snapshot that still
+// says "pending" never brings back the buttons of a card already answered.
+const answeredLater = (old: Permission | undefined, p: Permission) => old !== undefined && old.state !== "pending" && p.state === "pending";
+
 export function upsertPermission(p: Permission) {
+  if (answeredLater(permissions.value.get(key(p.id)), p)) return;
   setIn(permissions, key(p.id), p);
+}
+
+/** Shows the user's answer at once, before the server confirms it. Returns an undo for when sending it failed. */
+export function answerPermission(p: Permission, decision: "allow" | "always" | "deny"): () => void {
+  const k = key(p.id);
+  const before = permissions.value.get(k);
+  const shown: Permission = { ...p, state: decision === "deny" ? "denied" : "allowed", remembered: decision === "always" };
+  setIn(permissions, k, shown);
+  return () => {
+    if (permissions.value.get(k) === shown) setIn(permissions, k, before);
+  };
 }
 
 // Draft mutations. HTTP replies can arrive out of order, and after the draft was
@@ -508,7 +524,8 @@ export function loadView(v: PRView) {
     const ids = new Set(snapshot.map((d) => key(d.id)));
     for (const k of goneDrafts) if (!ids.has(k)) goneDrafts.delete(k);
     drafts.value = new Map(snapshot.filter((d) => !goneDrafts.has(key(d.id))).map((d) => [key(d.id), d]));
-    permissions.value = new Map((v.permissions || []).map((p) => [key(p.id), p]));
+    const known = permissions.value;
+    permissions.value = new Map((v.permissions || []).map((p) => [key(p.id), answeredLater(known.get(key(p.id)), p) ? known.get(key(p.id))! : p]));
     design.value = v.design || null;
     if (first) {
       const open = new Set<string>();
