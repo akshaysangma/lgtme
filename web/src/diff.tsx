@@ -13,6 +13,7 @@ import { coloursOf, coloursOn, wantColours } from "./colours";
 import { Composer } from "./composer";
 import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
 import { HiddenBanner } from "./hidden";
+import { changedRows } from "./intraline";
 import { isHidden } from "./hiding";
 import { Markdown, plain } from "./markdown";
 import { Overview } from "./overview";
@@ -65,20 +66,52 @@ const ROLE = ["", "tk", "ts", "tc", "tn", "tt", "tf", "ta"];
 /** A line's colour runs: removed lines from the old side, the rest from the new. */
 const runsOf = (hl: Highlight | null, l: Line) => (hl ? (l.k === "del" ? hl.old?.[l.o!] : hl.new?.[l.n!]) : undefined);
 
-/** A line's text as spans of its colour runs; plain when there are none or they don't fit the line. */
-function codeText(t: string, runs: number[] | undefined): ComponentChildren {
+/**
+ * A line's text as spans: its colour runs, with the changed parts (marks:
+ * [start, end…]) layered over them as "ch". Runs that don't fit the line
+ * (colours of another version of it) are dropped.
+ */
+function codeText(t: string, runs: number[] | undefined, marks: number[] | undefined): ComponentChildren {
   if (!t) return " ";
-  if (!runs) return t;
-  const out: ComponentChildren[] = [];
-  let at = 0;
-  for (let j = 0; j + 1 < runs.length; j += 2) {
-    const end = at + runs[j + 1];
-    if (end > t.length) return t; // colours of another version of the line
-    const c = ROLE[runs[j]];
-    out.push(c ? <span class={c}>{t.slice(at, end)}</span> : t.slice(at, end));
-    at = end;
+  if (runs) {
+    let sum = 0;
+    for (let j = 1; j < runs.length; j += 2) sum += runs[j];
+    if (sum > t.length) runs = undefined;
   }
-  if (at < t.length) out.push(t.slice(at));
+  if (!runs && !marks) return t;
+  const out: ComponentChildren[] = [];
+  const n = t.length;
+  let pos = 0;
+  let j = 0; // next run
+  let role = 0;
+  let runEnd = 0;
+  let k = 0; // current mark
+  while (pos < n) {
+    while (pos >= runEnd) {
+      if (runs && j + 1 < runs.length) {
+        role = runs[j];
+        runEnd += runs[j + 1];
+        j += 2;
+      } else {
+        role = 0;
+        runEnd = n;
+      }
+    }
+    let end = runEnd;
+    let marked = false;
+    if (marks) {
+      while (k < marks.length && marks[k + 1] <= pos) k += 2;
+      if (k < marks.length) {
+        if (marks[k] <= pos) {
+          marked = true;
+          end = Math.min(end, marks[k + 1]);
+        } else end = Math.min(end, marks[k]);
+      }
+    }
+    const c = marked ? (role ? ROLE[role] + " ch" : "ch") : ROLE[role];
+    out.push(c ? <span class={c}>{t.slice(pos, end)}</span> : t.slice(pos, end));
+    pos = end;
+  }
   return out;
 }
 
@@ -88,13 +121,14 @@ interface LineProps {
   flags: number;
   only: Only;
   runs: number[] | undefined;
+  marks: number[] | undefined;
 }
 
 class DiffLine extends Component<LineProps> {
   shouldComponentUpdate(n: LineProps) {
-    return n.flags !== this.props.flags || n.row !== this.props.row || n.fi !== this.props.fi || n.runs !== this.props.runs;
+    return n.flags !== this.props.flags || n.row !== this.props.row || n.fi !== this.props.fi || n.runs !== this.props.runs || n.marks !== this.props.marks;
   }
-  render({ row, fi, flags, only, runs }: LineProps) {
+  render({ row, fi, flags, only, runs, marks }: LineProps) {
     const l = row.line;
     let cls: string = l.k;
     if (flags & F_SEL) cls += " sel";
@@ -109,7 +143,7 @@ class DiffLine extends Component<LineProps> {
         {only !== "del" && <td class="ln">{l.n || ""}</td>}
         <td class="mk" />
         <td class="code">
-          {codeText(l.t, runs)}
+          {codeText(l.t, runs, marks)}
           {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
         </td>
       </tr>
@@ -118,6 +152,7 @@ class DiffLine extends Component<LineProps> {
 }
 
 const cols = (only: Only) => (only ? 3 : 4);
+const NO_MARKS = new Map<number, number[]>();
 
 export function DiffPane() {
   const ref = useRef<HTMLElement>(null);
@@ -337,6 +372,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
   const rendered = renderedFiles.value.has(f.path) && isMarkdown(f.path) && !f.binary;
   const est = useMemo(() => estimate(fm, split), [fm, split]);
   const hl = coloursOn.value ? coloursOf(f.path).value : null;
+  const marks = useMemo(() => (collapsed ? NO_MARKS : changedRows(fm)), [fm, collapsed]);
   const card = useRef<HTMLDivElement>(null);
   // Colours load in the background once the file is laid out; plain text until then.
   const plainOnly = collapsed || f.binary || f.tooLarge || fm.rows.length === 0;
@@ -395,6 +431,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
                   at={anchors?.at}
                   ranges={ranges}
                   hl={hl}
+                  marks={marks}
                 />
               );
             })}
@@ -416,6 +453,7 @@ function DiffFile({ fm }: { fm: FileModel }) {
                   at={anchors?.at}
                   ranges={ranges}
                   hl={hl}
+                  marks={marks}
                 />
               );
             })}
@@ -449,14 +487,15 @@ interface ChunkProps {
   at: Map<string, Bucket> | undefined;
   ranges: [number, number][];
   hl: Highlight | null;
+  marks: Map<number, number[]>;
 }
 
 class ChunkTable extends Component<ChunkProps> {
   shouldComponentUpdate(n: ChunkProps) {
     const p = this.props;
-    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl || n.marks !== p.marks;
   }
-  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl }: ChunkProps) {
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl, marks }: ChunkProps) {
     const fi = fm.idx;
     const only = fm.only;
     const span = cols(only);
@@ -486,7 +525,7 @@ class ChunkTable extends Component<ChunkProps> {
       if (i === cur) flags |= F_CURSOR;
       if (b1?.drafts.length || b2?.drafts.length) flags |= F_DRAFT;
       for (const [lo, hi] of ranges) if (i >= lo && i <= hi) flags |= F_RANGE;
-      body.push(<DiffLine key={`l${i}`} row={row} fi={fi} flags={flags} only={only} runs={runsOf(hl, l)} />);
+      body.push(<DiffLine key={`l${i}`} row={row} fi={fi} flags={flags} only={only} runs={runsOf(hl, l)} marks={marks.get(i)} />);
       for (const b of [b1, b2]) {
         if (!b) continue;
         for (const id of b.drafts)
@@ -557,15 +596,16 @@ interface SplitLineProps {
   lf: number;
   rf: number;
   hl: Highlight | null;
+  marks: Map<number, number[]>;
 }
 
 /** One row of the split view: the old line (left) beside the new line (right). */
 class SplitLine extends Component<SplitLineProps> {
   shouldComponentUpdate(n: SplitLineProps) {
     const p = this.props;
-    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm || n.hl !== p.hl;
+    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm || n.hl !== p.hl || n.marks !== p.marks;
   }
-  render({ fm, p, fi, lf, rf, hl }: SplitLineProps) {
+  render({ fm, p, fi, lf, rf, hl, marks }: SplitLineProps) {
     const half = (i: number, left: boolean, flags: number) => {
       const side = left ? "l" : "r";
       if (i < 0) return [<td key={`${side}n`} class={`ln empty ${side}`} />, <td key={`${side}m`} class={`mk empty ${side}`} />, <td key={`${side}c`} class={`code empty ${side}`} />];
@@ -578,7 +618,7 @@ class SplitLine extends Component<SplitLineProps> {
         </td>,
         <td key={`${side}m`} class={`mk ${kind} ${side}${f}`} />,
         <td key={`${side}c`} class={`code ${kind} ${side}${f}`} data-i={i}>
-          {codeText(l.t, runsOf(hl, l))}
+          {codeText(l.t, runsOf(hl, l), marks.get(i))}
           {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
         </td>,
       ];
@@ -602,14 +642,15 @@ interface SplitChunkProps {
   at: Map<string, Bucket> | undefined;
   ranges: [number, number][];
   hl: Highlight | null;
+  marks: Map<number, number[]>;
 }
 
 class SplitChunkTable extends Component<SplitChunkProps> {
   shouldComponentUpdate(n: SplitChunkProps) {
     const p = this.props;
-    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges || n.hl !== p.hl || n.marks !== p.marks;
   }
-  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl }: SplitChunkProps) {
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges, hl, marks }: SplitChunkProps) {
     const fi = fm.idx;
     const span = 6;
     const body: JSX.Element[] = [];
@@ -629,7 +670,7 @@ class SplitChunkTable extends Component<SplitChunkProps> {
       // What is anchored here: the left line's old number, the right line's new number.
       const bl = at && L ? at.get(`LEFT:${L.o}`) : undefined;
       const br = at && R ? at.get(`RIGHT:${R.n}`) : undefined;
-      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} hl={hl} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
+      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} hl={hl} marks={marks} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
       for (const b of p.l === p.r ? [br, bl] : [bl, br]) {
         if (!b) continue;
         for (const id of b.drafts)

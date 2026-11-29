@@ -146,6 +146,9 @@ func ColourSamples() []File {
 +	return resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests
  }
 .
+-const maxBackoff = 30 * time.Second
++const maxBackoff = 2 * time.Minute
+.
  func (c *RetryingClient) wait(attempt int) {
 -	log.Printf("retry %d", attempt)
 +	log.Printf("retry %d after %s", attempt, c.backoff.Next(attempt))

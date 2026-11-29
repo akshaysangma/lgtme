@@ -56,6 +56,11 @@
   --del-bg: rgba(226, 82, 118, 0.10);
   --del-gutter: rgba(226, 82, 118, 0.22);
   --del-mark: #f590a9;
+  /* the changed part within a line: a stronger tint plus an underline */
+  --add-word: rgba(72, 196, 132, 0.18);
+  --add-word-line: rgba(111, 217, 162, 0.6);
+  --del-word: rgba(226, 82, 118, 0.18);
+  --del-word-line: rgba(245, 144, 169, 0.6);
   --hunk-bg: rgba(108, 184, 234, 0.07);
   --sel-bg: rgba(130, 134, 255, 0.2);
   --sel-gutter: rgba(130, 134, 255, 0.45);
@@ -150,6 +155,10 @@
     --del-bg: rgba(214, 60, 96, 0.13);
     --del-gutter: rgba(214, 60, 96, 0.27);
     --del-mark: #b3243f;
+    --add-word: rgba(46, 170, 100, 0.17);
+    --add-word-line: rgba(23, 120, 74, 0.55);
+    --del-word: rgba(214, 60, 96, 0.15);
+    --del-word-line: rgba(179, 36, 63, 0.55);
     --hunk-bg: rgba(26, 102, 163, 0.06);
     --sel-bg: rgba(75, 78, 212, 0.14);
     --sel-gutter: rgba(75, 78, 212, 0.32);
@@ -624,6 +633,10 @@ table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 
 .diff .tt { color: var(--code-type); }
 .diff .tf { color: var(--code-function); }
 .diff .ta { color: var(--code-tag); }
+/* the changed part of a paired line (intraline.ts); the underline keeps it readable without colour */
+.diff .ch { text-decoration-line: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.diff tr.add .ch, .diff td.add .ch { background: var(--add-word); text-decoration-color: var(--add-word-line); }
+.diff tr.del .ch, .diff td.del .ch { background: var(--del-word); text-decoration-color: var(--del-word-line); }
 
 /* split view: old (left) beside new (right); the same tints and selection layering per half */
 .diff.split td.add { background: var(--add-bg); }
