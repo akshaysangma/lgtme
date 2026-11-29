@@ -123,29 +123,50 @@ func (c rgba) hueSat() (float64, float64) {
 
 var codeRoles = []string{"keyword", "string", "comment", "constant", "type", "function", "tag"}
 
-// lineBackgrounds are the backgrounds code sits on: plain, added and deleted lines.
+// lineBackgrounds are the backgrounds code sits on: plain, added and deleted
+// lines, and the changed parts of added and deleted lines.
 func lineBackgrounds(t *testing.T, toks map[string]string) map[string]rgba {
 	bg := colour(t, toks, toks["--bg"])
+	add := colour(t, toks, toks["--add-bg"]).over(bg)
+	del := colour(t, toks, toks["--del-bg"]).over(bg)
 	return map[string]rgba{
-		"plain":   bg,
-		"added":   colour(t, toks, toks["--add-bg"]).over(bg),
-		"deleted": colour(t, toks, toks["--del-bg"]).over(bg),
+		"plain":            bg,
+		"added":            add,
+		"deleted":          del,
+		"added, changed":   colour(t, toks, toks["--add-word"]).over(add),
+		"deleted, changed": colour(t, toks, toks["--del-word"]).over(del),
 	}
 }
 
-// Every code colour reads at 4.5:1 or more on every line background, in both themes.
+// Every code colour, and plain text, reads at 4.5:1 or more on every line
+// background, in both themes.
 func TestCodeColoursContrast(t *testing.T) {
 	for theme, toks := range themeTokens(t) {
 		for bgName, bg := range lineBackgrounds(t, toks) {
-			for _, role := range codeRoles {
-				v, ok := toks["--code-"+role]
+			for _, role := range append([]string{"text"}, codeRoles...) {
+				name := "--code-" + role
+				if role == "text" {
+					name = "--text"
+				}
+				v, ok := toks[name]
 				if !ok {
-					t.Fatalf("%s: no --code-%s", theme, role)
+					t.Fatalf("%s: no %s", theme, name)
 				}
 				if c := contrast(colour(t, toks, v), bg); c < 4.5 {
-					t.Errorf("%s: --code-%s %s on %s lines: %.2f:1, want ≥ 4.5", theme, role, v, bgName, c)
+					t.Errorf("%s: %s %s on %s lines: %.2f:1, want ≥ 4.5", theme, name, v, bgName, c)
 				}
 			}
+		}
+	}
+}
+
+// Changed parts keep the diff's rule that added reads lighter than deleted,
+// so the two differ in greyscale too.
+func TestChangedPartsDifferInLuminance(t *testing.T) {
+	for theme, toks := range themeTokens(t) {
+		bgs := lineBackgrounds(t, toks)
+		if a, d := bgs["added, changed"].luminance(), bgs["deleted, changed"].luminance(); a <= d {
+			t.Errorf("%s: changed parts: added %.3f isn't lighter than deleted %.3f", theme, a, d)
 		}
 	}
 }
@@ -182,9 +203,13 @@ func TestCodeColoursReport(t *testing.T) {
 	for _, theme := range []string{"dark", "light"} {
 		toks := themeTokens(t)[theme]
 		bgs := lineBackgrounds(t, toks)
-		for _, role := range codeRoles {
-			c := colour(t, toks, toks["--code-"+role])
-			fmt.Printf("| %s | %s | %s | %.1f | %.1f | %.1f |\n", theme, role, toks["--code-"+role], contrast(c, bgs["plain"]), contrast(c, bgs["added"]), contrast(c, bgs["deleted"]))
+		for _, role := range append(codeRoles, "text") {
+			name := "--code-" + role
+			if role == "text" {
+				name = "--text"
+			}
+			c := colour(t, toks, toks[name])
+			fmt.Printf("| %s | %s | %s | %.1f | %.1f | %.1f | %.1f | %.1f |\n", theme, role, toks[name], contrast(c, bgs["plain"]), contrast(c, bgs["added"]), contrast(c, bgs["deleted"]), contrast(c, bgs["added, changed"]), contrast(c, bgs["deleted, changed"]))
 		}
 	}
 }
