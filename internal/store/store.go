@@ -55,6 +55,7 @@ type Message struct {
 	Tools     []Tool    `json:"tools"`
 	Error     string    `json:"error,omitempty"`
 	CostUSD   float64   `json:"costUsd,omitempty"`
+	Model     string    `json:"model,omitempty"` // agent answers: the model that wrote it, as the agent reported it
 	CreatedAt time.Time `json:"-"`
 }
 
@@ -156,6 +157,17 @@ var migrations = []string{
 	INSERT OR IGNORE INTO recent_prs(pr_key, opened_at)
 		SELECT pr_key, MAX(at) FROM (SELECT pr_key, created_at AS at FROM threads UNION ALL SELECT pr_key, created_at FROM drafts)
 		GROUP BY pr_key;`,
+	// 7: the anchor the agent gave, when LGTMe placed the proposal by its
+	// quoted line instead. (From #27, which lands first; kept here only so
+	// this branch's migration numbers line up.)
+	`ALTER TABLE proposals ADD COLUMN agent_anchor TEXT;`,
+	// 8: model picker: LGTMe's settings (the default model per agent), the
+	// model chosen for a PR, and the model that wrote each answer.
+	`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+	CREATE TABLE pr_models (
+		pr_key TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL, updated_at INTEGER NOT NULL,
+		PRIMARY KEY (pr_key, harness));
+	ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT '';`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -289,6 +301,55 @@ func (s *Store) PutAgentSession(ctx context.Context, a AgentSession) error {
 	return err
 }
 
+// ---- settings and models
+
+// Setting returns one of LGTMe's settings; ErrNotFound if it isn't set.
+func (s *Store) Setting(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return v, err
+}
+
+// PutSetting saves a setting.
+func (s *Store) PutSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value, updated_at) VALUES(?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, value, now())
+	return err
+}
+
+// DeleteSetting removes a setting (no error if it wasn't set).
+func (s *Store) DeleteSetting(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
+// PRModel returns the model chosen for a PR with an agent; ok is false when
+// none was chosen (the PR follows the default). "" with ok means the agent's
+// own default.
+func (s *Store) PRModel(ctx context.Context, prKey, harness string) (model string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT model FROM pr_models WHERE pr_key = ? AND harness = ?`, prKey, harness).Scan(&model)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return model, err == nil, err
+}
+
+// PutPRModel saves the model chosen for a PR.
+func (s *Store) PutPRModel(ctx context.Context, prKey, harness, model string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pr_models(pr_key, harness, model, updated_at) VALUES(?, ?, ?, ?)
+		ON CONFLICT(pr_key, harness) DO UPDATE SET model = excluded.model, updated_at = excluded.updated_at`, prKey, harness, model, now())
+	return err
+}
+
+// DeletePRModel forgets a PR's model choice, so it follows the default again.
+func (s *Store) DeletePRModel(ctx context.Context, prKey, harness string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pr_models WHERE pr_key = ? AND harness = ?`, prKey, harness)
+	return err
+}
+
 // ---- threads and messages
 
 func (s *Store) CreateThread(ctx context.Context, prKey, kind string, anchor *Anchor) (*Thread, error) {
@@ -356,7 +417,7 @@ func (s *Store) threads(ctx context.Context, where string, arg any) ([]Thread, e
 		return out, nil
 	}
 	// #nosec G202 -- where is one of two constant clauses; values are bound
-	mrows, err := s.db.QueryContext(ctx, `SELECT m.id, m.thread_id, m.role, m.text, m.status, m.tools, m.error, m.cost_usd, m.created_at
+	mrows, err := s.db.QueryContext(ctx, `SELECT m.id, m.thread_id, m.role, m.text, m.status, m.tools, m.error, m.cost_usd, m.model, m.created_at
 		FROM messages m JOIN threads t ON t.id = m.thread_id `+where+` ORDER BY m.id`, arg)
 	if err != nil {
 		return nil, err
@@ -380,7 +441,7 @@ func scanMessage(r scanner) (*Message, error) {
 	var m Message
 	var tools string
 	var created int64
-	if err := r.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Text, &m.Status, &tools, &m.Error, &m.CostUSD, &created); err != nil {
+	if err := r.Scan(&m.ID, &m.ThreadID, &m.Role, &m.Text, &m.Status, &tools, &m.Error, &m.CostUSD, &m.Model, &created); err != nil {
 		return nil, err
 	}
 	m.Tools = []Tool{}
@@ -395,8 +456,8 @@ func (s *Store) AddMessage(ctx context.Context, m Message) (*Message, error) {
 	if m.Tools == nil {
 		m.Tools = []Tool{}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO messages(thread_id, role, text, status, tools, error, cost_usd, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ThreadID, m.Role, m.Text, m.Status, toJSON(m.Tools), m.Error, m.CostUSD, now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO messages(thread_id, role, text, status, tools, error, cost_usd, model, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ThreadID, m.Role, m.Text, m.Status, toJSON(m.Tools), m.Error, m.CostUSD, m.Model, now())
 	if err != nil {
 		return nil, err
 	}
@@ -410,8 +471,8 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 	if m.Tools == nil {
 		m.Tools = []Tool{}
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE messages SET text = ?, status = ?, tools = ?, error = ?, cost_usd = ? WHERE id = ?`,
-		m.Text, m.Status, toJSON(m.Tools), m.Error, m.CostUSD, m.ID)
+	res, err := s.db.ExecContext(ctx, `UPDATE messages SET text = ?, status = ?, tools = ?, error = ?, cost_usd = ?, model = ? WHERE id = ?`,
+		m.Text, m.Status, toJSON(m.Tools), m.Error, m.CostUSD, m.Model, m.ID)
 	if err != nil {
 		return err
 	}

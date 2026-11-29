@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,7 +135,8 @@ func TestFailStaleMessages(t *testing.T) {
 	}
 }
 
-// A version-4 database (before design reports) is backed up and migrated.
+// A version-4 database (before design reports and the model picker) is
+// backed up and migrated.
 func TestMigrateDesignReports(t *testing.T) {
 	ctx := context.Background()
 	_, path := openTemp(t)
@@ -144,7 +144,10 @@ func TestMigrateDesignReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
+	// Undo every migration after 4.
+	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`,
+		`DROP TABLE settings`, `DROP TABLE pr_models`, `ALTER TABLE messages DROP COLUMN model`,
+		`UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -159,11 +162,18 @@ func TestMigrateDesignReports(t *testing.T) {
 		t.Fatalf("no backup before migrating: %v", err)
 	}
 	var v int
-	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) {
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 8 {
 		t.Fatalf("schema_version = %d, %v", v, err)
 	}
 	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {
 		t.Fatalf("design_reports after migrating: %v", err)
+	}
+	if err := s.PutPRModel(ctx, "o/r/1", "claude-code", "haiku"); err != nil {
+		t.Fatalf("pr_models after migrating: %v", err)
+	}
+	th, _ := s.CreateThread(ctx, "o/r/1", "pr", nil)
+	if _, err := s.AddMessage(ctx, Message{ThreadID: th.ID, Role: "agent", Status: "done", Model: "haiku"}); err != nil {
+		t.Fatalf("messages.model after migrating: %v", err)
 	}
 }
 
@@ -209,8 +219,8 @@ func TestDesignReports(t *testing.T) {
 	}
 }
 
-// A database from before recent_prs (the latest migration) gets it, filled
-// from the PRs it already has threads or drafts for.
+// A version-5 database (before recent_prs) gets it, filled from the PRs it
+// already has threads or drafts for.
 func TestMigrateRecentPRs(t *testing.T) {
 	ctx := context.Background()
 	s, path := openTemp(t)
@@ -221,7 +231,10 @@ func TestMigrateRecentPRs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE recent_prs`, fmt.Sprintf(`UPDATE meta SET value = '%d' WHERE key = 'schema_version'`, len(migrations)-1)} {
+	// Undo every migration after 5.
+	for _, q := range []string{`DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`,
+		`DROP TABLE settings`, `DROP TABLE pr_models`, `ALTER TABLE messages DROP COLUMN model`,
+		`UPDATE meta SET value = '5' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -270,5 +283,69 @@ func TestRecentPRs(t *testing.T) {
 	rs, _ = s.RecentPRs(ctx, 1)
 	if len(rs) != 1 || rs[0].PRKey != "o/r/1" || rs[0].Title != "One (renamed)" || rs[0].State != "MERGED" || rs[0].IsDraft {
 		t.Fatalf("after reopening = %+v", rs)
+	}
+}
+
+func TestSettingsAndModels(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	if _, err := s.Setting(ctx, "model.default.claude-code"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unset setting: %v", err)
+	}
+	if err := s.PutSetting(ctx, "model.default.claude-code", "sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSetting(ctx, "model.default.claude-code", "haiku"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.PRModel(ctx, "o/r/1", "claude-code"); ok {
+		t.Fatal("PR model set before it was chosen")
+	}
+	// "" is a choice too: the agent's own default.
+	for _, m := range []string{"opus", ""} {
+		if err := s.PutPRModel(ctx, "o/r/1", "claude-code", m); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := s.PRModel(ctx, "o/r/1", "claude-code"); err != nil || !ok || got != m {
+			t.Fatalf("PR model = %q, %v, %v; want %q", got, ok, err, m)
+		}
+	}
+	if _, ok, _ := s.PRModel(ctx, "o/r/1", "opencode"); ok {
+		t.Fatal("a PR's model leaked to another agent")
+	}
+	th, _ := s.CreateThread(ctx, "o/r/1", "pr", nil)
+	m, _ := s.AddMessage(ctx, Message{ThreadID: th.ID, Role: "agent", Status: "streaming"})
+	m.Status, m.Model = "done", "claude-haiku-5-5"
+	if err := s.UpdateMessage(ctx, *m); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// Everything survives a restart.
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v, err := s.Setting(ctx, "model.default.claude-code"); err != nil || v != "haiku" {
+		t.Fatalf("setting after reopen = %q, %v", v, err)
+	}
+	if got, ok, _ := s.PRModel(ctx, "o/r/1", "claude-code"); !ok || got != "" {
+		t.Fatalf("PR model after reopen = %q, %v", got, ok)
+	}
+	if got, _ := s.Thread(ctx, th.ID); got.Messages[0].Model != "claude-haiku-5-5" {
+		t.Fatalf("message model = %q", got.Messages[0].Model)
+	}
+	if err := s.DeletePRModel(ctx, "o/r/1", "claude-code"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSetting(ctx, "model.default.claude-code"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.PRModel(ctx, "o/r/1", "claude-code"); ok {
+		t.Fatal("deleted PR model still set")
+	}
+	if _, err := s.Setting(ctx, "model.default.claude-code"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted setting: %v", err)
 	}
 }
