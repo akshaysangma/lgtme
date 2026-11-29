@@ -47,6 +47,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 |---|---|
 | **Split view:** old and new side by side (Split button or `s`, remembered); select on either side to ask or comment on removed or added lines | Done |
 | **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted (headings, lists, task lists, tables, quotes, images from the PR), changed blocks marked, removed text where it was; select a block to ask or comment on its lines | Done |
+| **Hide tests, docs, config and generated files** (default + per PR); findings in hidden files are always surfaced: hidden files sit in a collapsed "Hidden" group in the tree, `h` shows them for now, and threads or drafts in them show in a banner above the diff | Done |
 | Rendered Markdown side by side with its source; rendered old version | Later |
 
 ## 4. Asking Claude (the core)

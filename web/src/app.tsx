@@ -308,6 +308,17 @@ function Toasts() {
               {t.link.label} <Icon name="ext" />
             </a>
           )}
+          {t.action && (
+            <button
+              class="btn sm"
+              onClick={() => {
+                dismissToast(t.id);
+                t.action!.run();
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
           <button class="icon-btn" onClick={() => dismissToast(t.id)} aria-label="Dismiss">
             <Icon name="x" />
           </button>

@@ -25,6 +25,7 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	cdplog "github.com/chromedp/cdproto/log"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
@@ -55,6 +56,9 @@ type harness struct {
 	errs   []string
 	allow  []string // console messages containing one of these are expected
 	shotNo int
+	// showAll is the script that turns off hiding tests, docs, config and
+	// generated files by default, so tests see every file of the fixture.
+	showAll page.ScriptIdentifier
 }
 
 func newHarness(t *testing.T, name string) *harness {
@@ -126,7 +130,22 @@ func newBrowser(t *testing.T, name string, timeout time.Duration) *harness {
 		}
 	})
 	h.run(cdplog.Enable())
+	h.run(chromedp.ActionFunc(func(ctx context.Context) error {
+		id, err := page.AddScriptToEvaluateOnNewDocument(showAllJS).Do(ctx)
+		h.showAll = id
+		return err
+	}))
 	return h
+}
+
+// showAllJS sets the default for hidden kinds of files to none, unless a test set one.
+const showAllJS = `try { if (location.protocol.startsWith("http") && localStorage.getItem("lgtme.hideFiles") === null) localStorage.setItem("lgtme.hideFiles", "[]"); } catch {}`
+
+// realFilters keeps the app's own default (tests, docs, config and generated
+// files hidden) for pages loaded from now on.
+func (h *harness) realFilters() {
+	h.t.Helper()
+	h.run(page.RemoveScriptToEvaluateOnNewDocument(h.showAll))
 }
 
 func (h *harness) run(actions ...chromedp.Action) {

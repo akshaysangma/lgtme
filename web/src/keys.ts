@@ -1,6 +1,7 @@
 // Keyboard shortcuts (the list is in help.tsx).
-import { files } from "./store";
+import { files, threads } from "./store";
 import { toggleViewed } from "./diff";
+import { hiddenPaths, filteredPaths, reveal, showHidden, stepFile } from "./hiding";
 import {
   clampToHunk,
   clearSelection,
@@ -18,6 +19,7 @@ import {
   scrollToFile,
   sel,
   submitOpen,
+  toast,
   toggleSplit,
 } from "./ui";
 
@@ -37,7 +39,8 @@ function firstVisibleRow(): { fi: number; i: number } | null {
 
 function moveCursor(delta: number, extend: boolean) {
   const fs = files.value;
-  const open = (fi: number) => fs[fi].rows.length > 0 && !fileCollapsed(fs[fi]);
+  const hidden = hiddenPaths.value;
+  const open = (fi: number) => fs[fi].rows.length > 0 && !fileCollapsed(fs[fi]) && !hidden.has(fs[fi].f.path);
   if (!fs.some((_, fi) => open(fi))) return;
   const s = sel.value;
   let c = cursor.value ?? (s ? { fi: s.fi, i: s.b } : null);
@@ -87,12 +90,49 @@ function selectCursorLine() {
   return true;
 }
 
+/** The file at the reading line near the top of the pane: -1 above the first file (the PR overview). */
+function readingFile(pane: HTMLElement): number {
+  const r = pane.getBoundingClientRect();
+  const card = document.elementFromPoint(r.left + r.width / 2, r.top + 64)?.closest<HTMLElement>(".file-card");
+  if (card && pane.contains(card)) return Number(card.dataset.fi);
+  const first = pane.querySelector(".file-card");
+  return !first || first.getBoundingClientRect().top > r.top + 64 ? -1 : files.value.length;
+}
+
+/** A hidden file with threads strictly between files `from` and `to`, nearest to `from`. */
+function hiddenThreadFile(from: number, to: number, dir: 1 | -1): string | null {
+  const hp = hiddenPaths.value;
+  if (!hp.size) return null;
+  const withThreads = new Set<string>();
+  for (const t of threads.value.values()) if (t.kind === "lines" && t.anchor && hp.has(t.anchor.path)) withThreads.add(t.anchor.path);
+  const fs = files.value;
+  for (let fi = from + dir; dir > 0 ? fi < to && fi < fs.length : fi > to && fi >= 0; fi += dir) {
+    if (withThreads.has(fs[fi].f.path)) return fs[fi].f.path;
+  }
+  return null;
+}
+
 function jumpThread(dir: 1 | -1) {
   const pane = document.getElementById("diff");
   if (!pane) return;
   const top = pane.getBoundingClientRect().top;
   const els = [...pane.querySelectorAll<HTMLElement>("[data-thread]")];
   const target = dir > 0 ? els.find((el) => el.getBoundingClientRect().top > top + 64) : els.reverse().find((el) => el.getBoundingClientRect().top < top - 8);
+  // Threads in hidden files count too: going to one shows its file.
+  const card = target?.closest<HTMLElement>(".file-card");
+  const to = card ? Number(card.dataset.fi) : target ? -1 : dir > 0 ? Infinity : -1;
+  const path = hiddenThreadFile(readingFile(pane), to, dir);
+  if (path && reveal(path)) {
+    setTimeout(() => {
+      const card = document.querySelector<HTMLElement>(`.file-card[data-path="${CSS.escape(path)}"]`);
+      const ts = card ? [...card.querySelectorAll<HTMLElement>("[data-thread]")] : [];
+      const t = dir > 0 ? ts[0] : ts[ts.length - 1];
+      if (!t) return;
+      nav.at = performance.now();
+      t.scrollIntoView({ block: "start", behavior: scrollBehavior(t) });
+    }, 0);
+    return;
+  }
   if (target) {
     nav.at = performance.now();
     target.scrollIntoView({ block: "start", behavior: scrollBehavior(target) });
@@ -122,11 +162,21 @@ export function onKey(e: KeyboardEvent) {
       helpOpen.value = true;
       break;
     case "j":
-      scrollToFile(currentFile.value + 1);
+      scrollToFile(stepFile(currentFile.value, 1));
       break;
     case "k":
-      scrollToFile(currentFile.value - 1);
+      scrollToFile(stepFile(currentFile.value, -1));
       break;
+    case "h": {
+      const n = filteredPaths.value.size;
+      if (!n) {
+        toast("No files are hidden in this PR.");
+        break;
+      }
+      showHidden.value = !showHidden.value;
+      toast(showHidden.value ? `Showing ${n} hidden file${n === 1 ? "" : "s"}. Press h to hide them again.` : `Hiding ${n} file${n === 1 ? "" : "s"} again.`);
+      break;
+    }
     case "s":
       toggleSplit();
       break;

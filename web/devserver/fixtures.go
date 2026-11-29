@@ -408,3 +408,32 @@ func fixtureDesign(files []File) *DesignReport {
 	d.Items = kept
 	return d
 }
+
+// CIPath is the CI workflow Options.WithClutter adds to the PR.
+const CIPath = ".github/workflows/ci.yml"
+
+const ciYml = `name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go test -race ./...`
+
+// clutterFiles are the files reviewers often hide: a CI workflow and a changelog.
+func clutterFiles() []File {
+	return []File{
+		addedFile(CIPath, ciYml),
+		{Path: "CHANGELOG.md", Status: "modified", Additions: 2, Hunks: []Hunk{hunk("@@ -1,3 +1,5 @@",
+			"ctx 1 1|# Changelog",
+			"ctx 2 2|",
+			"add 0 3|## Unreleased",
+			"add 0 4|- The fetch client retries 5xx responses with backoff.",
+			"ctx 3 5|## 1.4.0",
+		)}},
+	}
+}

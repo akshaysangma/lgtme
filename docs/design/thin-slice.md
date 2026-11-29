@@ -342,6 +342,17 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
 - Auth: read `#k=` from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
   fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
   `EventSource`), reconnecting with backoff.
+- Hiding files to cut clutter (`filters.ts`, `hiding.ts`, `hidden.tsx`, the tree's filter control):
+  each path gets at most one kind (tests, docs, config, generated; generated wins), everything else
+  is code and never hidden. Hidden kinds: a default in `localStorage` (`lgtme.hideFiles`, out of the
+  box all four) and a per-PR override in the per-PR prefs; `h` shows everything for this visit.
+  Hidden files render nothing in the diff (one per-path computed, so toggling re-renders only the
+  files that change) and sit in the tree's collapsed "Hidden (n)" group; clicking one shows it for
+  the visit. j/k, the cursor and the viewed count skip them. Nothing is buried: threads and drafts
+  in hidden files show in a banner above the diff and a badge on the group; jumps (refs, drafts,
+  "N findings waiting", n/p) show the file they target; a new finding in a hidden file raises a
+  notice. View-only: the agent and the submit dialog see every file. The e2e harness turns the
+  default off (`showAllJS`) so other tests see the whole fixture; `filters_test.go` turns it back on.
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with
   http/https only).

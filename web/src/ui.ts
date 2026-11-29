@@ -1,8 +1,9 @@
 // UI-only state (selection, open panels, toasts) and the actions shared by components.
 import { batch, computed, effect, signal } from "@preact/signals";
 import { api, ApiError } from "./api";
+import { resetHiding, reveal } from "./hiding";
 import { isViewed, prefs, setThreadCollapsed } from "./prefs";
-import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, prThreads, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
+import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, prThreads, proposals, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
 import type { Anchor, ID, Severity } from "./types";
 
 /** First questions, offered in the Ask box. */
@@ -33,14 +34,15 @@ export interface Toast {
   text: string;
   kind: "info" | "error";
   link?: { href: string; label: string };
+  action?: { label: string; run: () => void };
 }
 export const toasts = signal<Toast[]>([]);
 let toastSeq = 0;
 /** Info toasts fade after a few seconds; errors stay until dismissed. */
-export function toast(text: string, kind: Toast["kind"] = "info", link?: Toast["link"]) {
+export function toast(text: string, kind: Toast["kind"] = "info", link?: Toast["link"], action?: Toast["action"]) {
   const id = ++toastSeq;
-  toasts.value = [...toasts.value.slice(-3), { id, text, kind, link }];
-  if (kind === "info") setTimeout(() => dismissToast(id), link ? 12000 : 5000);
+  toasts.value = [...toasts.value.slice(-3), { id, text, kind, link, action }];
+  if (kind === "info") setTimeout(() => dismissToast(id), link || action ? 12000 : 5000);
 }
 export function dismissToast(id: number) {
   toasts.value = toasts.value.filter((t) => t.id !== id);
@@ -189,6 +191,7 @@ effect(() => {
 /** Back to a fresh page, for another PR. */
 export function resetUI() {
   composerTexts.clear();
+  resetHiding();
   batch(() => {
     sel.value = null;
     cursor.value = null;
@@ -247,6 +250,7 @@ export async function requestDesign(): Promise<boolean> {
 export async function showThread(id: ID, focus = false) {
   const k = key(id);
   setThreadCollapsed(k, false);
+  reveal(threads.value.get(k)?.anchor?.path);
   await nextRender();
   const el = document.getElementById(`thread-${k}`);
   if (!el) return;
@@ -377,6 +381,11 @@ export function scrollToFile(fi: number) {
   const n = files.value.length;
   if (!n) return;
   fi = Math.max(0, Math.min(n - 1, fi));
+  // A hidden file you go to is shown for the rest of this visit.
+  if (reveal(files.value[fi].f.path)) {
+    void nextRender().then(() => scrollToFile(fi));
+    return;
+  }
   currentFile.value = fi;
   nav.at = performance.now();
   const el = document.getElementById(`file-${fi}`);
@@ -390,6 +399,7 @@ export async function jumpTo(a: Anchor | null | undefined) {
     toast("That line isn't in this diff.");
     return;
   }
+  if (reveal(a?.path)) await nextRender();
   const fm = files.value[loc.fi];
   if (fm && fileCollapsed(fm)) {
     setFileOpen(fm.f.path, true);
@@ -416,8 +426,14 @@ export async function jumpTo(a: Anchor | null | undefined) {
 let findingTurn = 0;
 export async function nextFinding(ids: string[], expand: (threadId: string) => void, threadOf: (id: string) => string) {
   if (!ids.length) return;
-  const id = ids[findingTurn++ % ids.length];
-  expand(threadOf(id));
+  await showFinding(ids[findingTurn++ % ids.length], expand, threadOf);
+}
+
+/** Scrolls to a finding, showing its thread (and the file it's in, if hidden). */
+export async function showFinding(id: string, expand: (threadId: string) => void, threadOf: (id: string) => string) {
+  const tk = threadOf(id);
+  expand(tk);
+  reveal(threads.value.get(tk)?.anchor?.path, proposals.value.get(id)?.anchor.path);
   await nextRender();
   const el = document.querySelector(`[data-proposal="${id}"]`);
   if (!el) return;
