@@ -1,9 +1,29 @@
-# LGTMe
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-dark.svg">
+    <img alt="LGTMe" src="assets/brand/lockup-light.svg" height="48">
+  </picture>
+</h1>
 
 LGTMe reviews GitHub pull requests on your machine with the AI coding agent you
 already use: Claude Code today, with OpenCode and other ACP agents coming next.
 LGTMe runs locally, uses your existing agent and GitHub logins, and ships as a
 single static binary.
+
+## See it in action
+
+Select the lines you're reading, ask your own agent about them, and turn what
+it finds into review comments. Nothing is posted until you submit.
+
+![Ask about selected lines, read the answer, add the finding to your drafts, submit the review](docs/demo/review.gif)
+
+When the agent wants to run something, such as the PR's tests, it asks first and
+shows exactly what will run:
+
+![The agent asks to run the PR's tests; the full command is shown; allow once](docs/demo/permission.gif)
+
+These are real recordings of LGTMe with Claude Code and GitHub (sped up). More
+screenshots are in [`docs/demo/`](docs/demo/).
 
 ## Install
 

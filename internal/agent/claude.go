@@ -1,0 +1,255 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/akshaysangma/lgtme/internal/claude"
+)
+
+// Claude drives Claude Code through `claude -p` stream-json.
+type Claude struct {
+	Binary string // default "claude"
+	Log    *slog.Logger
+	// AlwaysAsk makes LGTMe ask before actions even if the user's Claude Code
+	// is set to a mode that doesn't (LGTME_ALWAYS_ASK=1).
+	AlwaysAsk bool
+}
+
+// UserPermissionMode is the default permission mode the user set for Claude
+// Code (settings defaultMode), as it applies in dir: local project settings
+// override project settings, which override user settings. "" if unset.
+// Managed (enterprise) settings aren't read; Claude Code still enforces them.
+func UserPermissionMode(dir string) string {
+	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	if cfg == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg = filepath.Join(home, ".claude")
+		}
+	}
+	mode := ""
+	for _, p := range []string{
+		filepath.Join(cfg, "settings.json"),
+		filepath.Join(dir, ".claude", "settings.json"),
+		filepath.Join(dir, ".claude", "settings.local.json"),
+	} {
+		b, err := os.ReadFile(p) // #nosec G304 G703 -- Claude Code's own settings files, fixed names
+		if err != nil {
+			continue
+		}
+		var s struct {
+			Permissions struct {
+				DefaultMode string `json:"defaultMode"`
+			} `json:"permissions"`
+		}
+		if json.Unmarshal(b, &s) == nil && s.Permissions.DefaultMode != "" {
+			mode = s.Permissions.DefaultMode
+		}
+	}
+	return mode
+}
+
+func (c *Claude) Name() string { return "Claude Code" }
+func (c *Claude) ID() string   { return "claude-code" }
+
+// The LGTMe MCP tools are pre-allowed; everything else goes through the
+// approve tool (LGTMe's policy engine, then the user).
+var lgtmeTools = []string{"mcp__lgtme__propose_comment", "mcp__lgtme__pr_diff", "mcp__lgtme__pr_file"}
+
+func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
+	id := spec.ResumeID
+	resume := id != ""
+	if !resume {
+		id = claude.NewSessionID()
+	}
+	settings, err := json.Marshal(map[string]any{
+		// Attach the PR worktree as a file-access permission, not --add-dir:
+		// --add-dir also loads the folder's skills, commands and agents (tested).
+		"permissions": map[string]any{"additionalDirectories": []string{spec.Worktree}},
+		// --strict-mcp-config isn't documented to cover the user's claude.ai
+		// connectors; this turns them off without touching --mcp-config servers
+		// (https://code.claude.com/docs/en/settings-reference#disableclaudeaiconnectors).
+		"disableClaudeAiConnectors": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	user := UserPermissionMode(spec.Cwd)
+	mode := ""
+	if c.AlwaysAsk || user == "" || user == "default" {
+		mode = "default"
+	}
+	server := map[string]any{
+		"command": spec.Bridge[0],
+		"args":    spec.Bridge[1:],
+		// Load LGTMe's tools upfront instead of deferring them behind
+		// ToolSearch, which costs a round trip before each first use
+		// (https://code.claude.com/docs/en/mcp#exempt-a-server-from-deferral).
+		"alwaysLoad": true,
+	}
+	mcpCfg, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"lgtme": server}})
+	if err != nil {
+		return nil, err
+	}
+	s, err := claude.Start(claude.Options{
+		Binary:             c.Binary,
+		Dir:                spec.Cwd,
+		SessionID:          id,
+		Resume:             resume,
+		AppendSystemPrompt: spec.Instructions,
+		PermissionPrompts:  "host",
+		// The user's own permission mode applies: if they chose a mode that
+		// doesn't ask (acceptEdits, bypassPermissions, auto…), LGTMe doesn't
+		// either. Otherwise (or with AlwaysAsk) pin "default", so every action
+		// Claude would ask about goes through LGTMe's approve tool
+		// (https://code.claude.com/docs/en/cli-reference#cli-flags).
+		PermissionMode: mode,
+		AllowedTools:   lgtmeTools,
+		Model:          spec.Model,
+		Logger:         c.Log,
+		// Setting sources are left alone on purpose: the repo's CLAUDE.md and
+		// skills and the user's auth and model settings should apply. That
+		// also means the user's own skills and sub-agents still load.
+		ExtraArgs: []string{
+			"--settings", string(settings),
+			"--mcp-config", string(mcpCfg),
+			// Only LGTMe's server: skip the user's and the repo's MCP servers
+			// (https://code.claude.com/docs/en/mcp, --strict-mcp-config).
+			"--strict-mcp-config",
+			"--permission-prompt-tool", "mcp__lgtme__approve",
+		},
+	})
+	if errors.Is(err, claude.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", ErrAgentNotFound, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	shown := mode
+	if shown == "" {
+		shown = user
+	}
+	return &claudeSession{s: s, mode: shown}, nil
+}
+
+type claudeSession struct {
+	s    *claude.Session
+	mode string
+}
+
+// PermissionMode is the permission mode the session runs in.
+func (cs *claudeSession) PermissionMode() string { return cs.mode }
+
+func (cs *claudeSession) ID() string   { return cs.s.ID() }
+func (cs *claudeSession) Close() error { return cs.s.Close() }
+
+func (cs *claudeSession) Ask(ctx context.Context, prompt string, on func(Event)) (Result, error) {
+	var text strings.Builder
+	var lastErrKind string
+	res, err := cs.s.Turn(ctx, prompt, func(ev claude.Event) {
+		if !ev.IsTopLevel() {
+			return // subagent internals stay hidden in the thin slice
+		}
+		if d, ok := ev.TextDelta(); ok {
+			text.WriteString(d)
+			on(Event{Kind: TextDelta, Text: d})
+			return
+		}
+		for _, tu := range ev.ToolUses() {
+			on(Event{Kind: ToolStart, ToolID: tu.ID, ToolName: tu.Name, Summary: ToolSummary(tu.Name, tu.Input)})
+		}
+		for _, tr := range ev.ToolResults() {
+			on(Event{Kind: ToolEnd, ToolID: tr.ToolUseID, Failed: tr.IsError})
+		}
+		if ev.Type == "assistant" {
+			if k := ev.ErrorString(); k != "" {
+				lastErrKind = k
+			}
+		}
+		if ev.Type == "system" && ev.Subtype == "api_retry" {
+			on(Event{Kind: Notice, Text: fmt.Sprintf("The model API is busy; retrying (attempt %d)…", ev.Attempt)})
+		}
+	})
+	switch {
+	case errors.Is(err, claude.ErrSessionNotFound):
+		return Result{IsError: true, ErrorKind: "session_lost"}, ErrSessionLost
+	case errors.Is(err, claude.ErrBusy):
+		return Result{}, ErrBusy
+	case errors.Is(err, claude.ErrClosed):
+		return Result{Text: text.String(), IsError: true, ErrorKind: "session_dead", Error: err.Error()}, fmt.Errorf("%w: %w", ErrSessionDead, err)
+	case errors.Is(err, context.Canceled):
+		return Result{Text: text.String(), CostUSD: res.TotalCostUSD, IsError: true, ErrorKind: "cancelled", Error: "Stopped"}, nil
+	case err != nil:
+		return Result{Text: text.String(), IsError: true, ErrorKind: "other", Error: err.Error()}, err
+	}
+	out := Result{Text: text.String(), CostUSD: res.TotalCostUSD}
+	if out.Text == "" {
+		out.Text = res.Result
+	}
+	if res.IsError {
+		out.IsError = true
+		out.Error = res.Result
+		out.ErrorKind = classify(lastErrKind)
+	}
+	return out, nil
+}
+
+func classify(k string) string {
+	switch k {
+	case "authentication_failed", "oauth_org_not_allowed":
+		return "auth"
+	case "rate_limit", "billing_error":
+		return "rate_limit"
+	case "overloaded", "server_error":
+		return "overloaded"
+	}
+	return "other"
+}
+
+// ToolSummary renders a tool call as one line for the UI.
+func ToolSummary(name string, input json.RawMessage) string {
+	var in map[string]any
+	_ = json.Unmarshal(input, &in)
+	str := func(k string) string { s, _ := in[k].(string); return s }
+	short := func(s string, n int) string {
+		s = strings.Join(strings.Fields(s), " ")
+		if len(s) <= n {
+			return s
+		}
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		return s[:n] + "…"
+	}
+	switch name {
+	case "Bash":
+		return short(str("command"), 160)
+	case "Read":
+		return str("file_path")
+	case "Grep":
+		return short(str("pattern"), 80) + " " + str("path")
+	case "Glob":
+		return str("pattern")
+	case "WebFetch":
+		return str("url")
+	case "WebSearch":
+		return short(str("query"), 80)
+	case "mcp__lgtme__pr_diff":
+		if p := str("path"); p != "" {
+			return "PR diff of " + p
+		}
+		return "PR diff"
+	case "mcp__lgtme__pr_file":
+		return "PR file " + str("path")
+	case "mcp__lgtme__propose_comment":
+		return fmt.Sprintf("Proposed a comment on %s:%v", str("path"), in["end_line"])
+	}
+	return ""
+}

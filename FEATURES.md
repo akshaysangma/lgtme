@@ -39,6 +39,13 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Reply to or resolve existing threads | MVP (re-review loop) |
 | Keyboard shortcuts: `j`/`k` files, `n`/`p` hunks, `a` ask, `c` comment, `Esc` clear, `?` help | MVP |
 
+### Next (planned for the PR after the thin slice)
+
+| Feature | Priority |
+|---|---|
+| **Split view:** old and new side by side (toggle, remembered); select on either side to ask or comment on removed or added lines | Next |
+| **Rendered Markdown:** a "Rendered" toggle for `.md` files showing the document formatted, with changed blocks marked; select a paragraph to ask or comment (anchored to its source lines) | Next |
+
 ## 4. Asking Claude (the core)
 | Feature | Priority |
 |---|---|
@@ -99,6 +106,22 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Usage-limit display with reset time and queued questions | Phase 2 |
 | **Why did CI fail?** Claude reads the failing job's log on your PRs | Phase 2 |
 | Runs on both Mac and WSL/Linux; **each machine keeps its own state** (no sync) | MVP |
+
+## 6c. Understanding the design, not just the lines (phase 2 candidates)
+
+**How this relates to LGTMe.** Dex Horthy's talk [Why Software Factories
+Fail](https://youtu.be/Ib5GBkD555M) lands where LGTMe starts: humans must keep
+reading the code, and review is the bottleneck. LGTMe works on the cost of
+review. Your own agent helps you understand the exact lines you're reading, and
+nothing gets posted unless you agree. LGTMe is not another review bot.
+(See also PLAN.md, "Why LGTMe exists".)
+
+| Feature | Priority |
+|---|---|
+| **Design view of a PR:** ask the agent for the "program design" of the change (new types, signatures, the call flow it touches), so the reviewer sees the shape before the lines | Phase 2 |
+| **Check against intent:** compare the PR with its linked issue or plan, and flag where the code does more, less or something different | Phase 2 |
+| **Test sanity check:** with your permission, check that the new tests actually fail on the base commit. A test that passes either way proves nothing | Phase 2 |
+| Turn an agent's side remark ("not part of your question…") into a finding with one click | Phase 2 |
 
 ## 7. Learning your review style (phase 2)
 

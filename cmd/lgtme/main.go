@@ -25,6 +25,8 @@ Usage:
   lgtme <command> [flags]
 
 Commands:
+  open       Open a pull request for review (starts LGTMe if needed)
+  serve      Run the LGTMe server in the foreground
   version    Print version information
   update     Update lgtme to the latest release
   doctor     Check that the tools lgtme needs are available
@@ -40,9 +42,12 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"version": {run: runVersion, noNotice: true},
-	"update":  {run: runUpdate, noNotice: true},
-	"doctor":  {run: runDoctor},
+	"open":       {run: runOpen},
+	"serve":      {run: runServe},
+	"mcp-bridge": {run: runBridge, noNotice: true},
+	"version":    {run: runVersion, noNotice: true},
+	"update":     {run: runUpdate, noNotice: true},
+	"doctor":     {run: runDoctor},
 }
 
 func main() {

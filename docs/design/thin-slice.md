@@ -1,0 +1,240 @@
+# Thin slice: contracts
+
+Goal: one end-to-end path on a real PR (`akshaysangma/lgtme-sandbox#1`):
+open PR → select lines → ask the AI → streamed answer inline → the agent's
+`propose_comment` becomes a proposal → accept into a draft → submit one GitHub review.
+Deliberately bare: no dashboard, no syntax highlighting, no virtualization (M2–M3).
+
+Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
+**interfaces between packages** so they can be built in parallel.
+
+## Process and files
+
+- `lgtme serve` runs the server; `lgtme open <owner/repo#N | URL>` starts it if needed and
+  opens the browser. State lives under `~/.lgtme/` (no spaces in paths):
+  `state/lgtme.db` (SQLite), `state/server.json` (port, pid; 0600), `state/cli.token` (0600),
+  `state/bridge.token` (0600), `state/bridge.sock` (unix socket, 0600), `repos/<o>/<r>.git`,
+  `wt/<o>/<r>/<n>`, `home/<o>/<r>`, `logs/`.
+- Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT_MODEL`,
+  `LGTME_AGENT_BIN` (path of `claude`), `LGTME_NO_BROWSER=1`.
+
+## Package interfaces (Go)
+
+### `internal/diff` (helper C)
+```go
+type Side string            // "LEFT" | "RIGHT"
+type LineKind string        // "ctx" | "add" | "del"
+type Line struct {
+    Kind      LineKind `json:"k"`
+    Old       int      `json:"o,omitempty"` // 0 for added lines
+    New       int      `json:"n,omitempty"` // 0 for deleted lines
+    Text      string   `json:"t"`
+    NoNewline bool     `json:"nn,omitempty"`
+}
+type Hunk struct {
+    Header                                 string `json:"header"`
+    OldStart, OldLines, NewStart, NewLines int    `json:"-"`
+    Lines                                  []Line `json:"lines"`
+}
+type File struct {
+    Path      string `json:"path"`
+    PrevPath  string `json:"prevPath,omitempty"`
+    Status    string `json:"status"`   // added, modified, removed, renamed, …
+    Additions int    `json:"additions"`
+    Deletions int    `json:"deletions"`
+    Binary    bool   `json:"binary,omitempty"`
+    TooLarge  bool   `json:"tooLarge,omitempty"` // GitHub sent no patch
+    Hunks     []Hunk `json:"hunks"`
+}
+// Anchor mirrors GitHub's review-thread fields. Line/Side is the END of the range.
+type Anchor struct {
+    Path      string `json:"path"`
+    FileLevel bool   `json:"fileLevel,omitempty"`
+    StartSide Side   `json:"startSide,omitempty"`
+    StartLine int    `json:"startLine,omitempty"`
+    Side      Side   `json:"side,omitempty"`
+    Line      int    `json:"line,omitempty"`
+}
+func ParsePatch(patch string) ([]Hunk, error)
+func (f File) LineText(side Side, line int) (string, bool)
+// Validate checks: path in files; side lines exist (RIGHT = add/ctx by New, LEFT = del/ctx by Old);
+// start and end in the SAME hunk; start before end; quoted (if non-empty) equals the end line's
+// text ignoring leading/trailing whitespace. On a quoted mismatch it searches the file's hunks for
+// the quoted text and returns *AnchorError with Suggest set. FileLevel anchors need only the path.
+func Validate(files []File, a Anchor, quoted string) error
+type AnchorError struct { Reason string; Suggest *Anchor }
+```
+
+### `internal/github` additions (helper C)
+- `PR` gains `NodeID string` (GraphQL `id`) and `ViewerLogin` is available via `Client.Viewer`.
+- `func (c *Client) PRFiles(ctx, ref PRRef) ([]diff.File, error)`: REST `GET /repos/{o}/{r}/pulls/{n}/files`,
+  `per_page=100`, all pages (max 3000 files), patches parsed with `diff.ParsePatch`.
+- `func NewWithBaseURL(token, baseURL string) *Client` for tests.
+- GraphQL errors become a structured `*GraphQLError{Errors []struct{Type, Message string; Path []any}}`
+  and partial `data` is still decoded.
+
+### `internal/review/submit` (helper C)
+```go
+type Draft struct { ID int64; Anchor diff.Anchor; Body string; CommitSHA string }
+type Request struct {
+    PR           github.PRRef
+    PRNodeID     string
+    Event        string // COMMENT | APPROVE | REQUEST_CHANGES
+    Body         string
+    Drafts       []Draft
+    ExpectedHead string // head SHA the drafts were made against
+    OwnPR        bool
+    IncludeForeign bool // publish comments in the pending review not written in LGTMe
+}
+type ItemResult struct {
+    DraftID       int64
+    ThreadID      string
+    Inline        bool   // false: in a review body (GitHub couldn't place it on the diff)
+    AlreadyPosted bool   // found in an already-submitted review; not posted again
+    Error         string // the thread was anchored on another commit than ExpectedHead
+}
+type Result struct { ReviewID, URL, State string; Items []ItemResult; BodyNotes int } // BodyNotes: items not inline
+type Journal interface {                       // persisted by the caller, so a crash can resume
+    ReviewStarted(reviewID string) error
+    ItemDone(r ItemResult) error
+}
+var ErrHeadMoved = errors.New("the PR has new commits since these drafts were written")
+var ErrOwnPRVerdict = errors.New("GitHub doesn't allow approving or requesting changes on your own PR")
+type ForeignComment struct { Path string; Line int; Body string } // Body shortened; Line 0 = file-level
+type ForeignPendingError struct { ReviewURL string; Count int; Comments []ForeignComment } // first 20
+func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error)
+```
+Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are serialised in-process.
+1. Re-read the PR head; if it ≠ `ExpectedHead` → `ErrHeadMoved` (mapping comes in M5).
+2. Own PR and Event ≠ COMMENT → `ErrOwnPRVerdict`.
+3. **Reconcile** before writing anything. Every posted draft carries `<!-- lgtme:draft:<id> -->`
+   (thread body, or its note in the review body). Read **all** of the viewer's reviews
+   (`pullRequest.reviews`, every page) and threads (`pullRequest.reviewThreads`, every page):
+   - A draft whose marker **and text** are in a submitted review (a submit whose response was
+     lost) is not posted again: its item has `AlreadyPosted`. The text must match because
+     draft IDs can be reused after a posted draft is deleted. If **every** draft is already
+     posted, return that review (URL, state) without writing anything.
+   - Reuse the viewer's PENDING review (`reviews(states:[PENDING])`). A thread carrying a
+     requested draft's marker is kept: `updatePullRequestReviewComment` if the draft's text
+     changed; deleted and re-added if its anchor or commit no longer match. Threads for drafts
+     not in the request (deselected, deleted, already posted) or duplicates are deleted with
+     `deletePullRequestReviewComment` (`NOT_FOUND` counts as deleted).
+   - Pending comments **without** a marker (threads or replies written on github.com) →
+     `*ForeignPendingError`, before any write, unless `IncludeForeign`.
+   - No pending review → `addPullRequestReview{pullRequestId, commitOID}`; if that fails because
+     one appeared meanwhile, read again and adopt it.
+4. Each remaining draft: `addPullRequestReviewThread{pullRequestReviewId, path, line, side,
+   startLine?, startSide?, subjectType LINE|FILE, body + "\n\n<!-- lgtme:draft:<id> -->"}`.
+   `thread == null` (no error) → not inline: add `path:Lx–Ly` + body to the review body notes.
+   Call `Journal.ItemDone` after every item (already-posted ones too).
+5. If a new thread's `commit.oid` ≠ head (the head moved while posting) → `ErrHeadMoved` with the
+   partial result; the review stays pending and the next call reconciles it.
+6. `submitPullRequestReview{pullRequestReviewId, event, body (+ notes)}`; return URL. If it fails,
+   read the review back: not PENDING any more means it went through (lost response) → success.
+All writes use `Client.Mutate` (never retried); every failed or lost write is reconciled by the
+next call. A body-only review (no drafts) has nothing to reconcile, so a lost submit of one can be
+posted twice.
+
+### `internal/policy` (helper B)
+```go
+type Decision string // "allow" | "ask" | "deny"
+type Request struct {
+    Tool     string         // Claude tool name: Bash, Read, Grep, Glob, LS, Edit, Write, MultiEdit,
+                            // NotebookEdit, WebFetch, WebSearch, mcp__<server>__<tool>, …
+    Input    map[string]any // the tool's input as sent by the agent
+    Worktree string         // absolute path of the PR worktree (read-only inspection allowed)
+    Home     string         // agent working folder (reads allowed, writes ask)
+}
+type Verdict struct {
+    Decision Decision; Reason string
+    Summary  string // one line for the UI
+    Detail   string // full command / path + content preview / URL / query / input JSON, for approval
+    RunsCode bool   // shell command that isn't read-only: may run code from the PR
+}
+func Evaluate(r Request) Verdict
+```
+Rules: `mcp__lgtme__propose_comment|pr_diff|pr_file` allow, `mcp__lgtme__approve` deny (it's only
+the permission prompt tool) · Read/Grep/Glob/LS allow when paths resolve inside Worktree or
+Home, else ask · Bash: parse with `mvdan.cc/sh/v3/syntax`; **allow** only when every simple
+command is on the read-only list (git `show|diff|log|blame|status|ls-files|rev-parse|merge-base|cat-file|grep`,
+`cat`, `head`, `tail`, `wc`, `nl`, `grep`, `rg`, `ls`, `find` without `-exec/-execdir/-ok/-delete/-fprint*`,
+`sed -n` without `w`/`e`), `cd` targets and absolute path arguments are inside Worktree/Home, git
+runs in exactly the Worktree or Home root (a PR subfolder can be a bare repo), and there
+are no redirections to files (`2>&1`, `>/dev/null` allowed), command/process substitution,
+background jobs, subshell assignments or env-var prefixes · anything unparsable → ask ·
+Edit/Write/MultiEdit/NotebookEdit → ask (deny if the path is outside Worktree/Home) ·
+WebFetch/WebSearch/other MCP tools → ask. Paths are checked lexically; that is safe because the
+workspace checks PRs out with `core.symlinks=false` (links become files holding the target), and
+every git LGTMe or the agent runs gets `safe.bareRepository=explicit` (`internal/gitenv`).
+
+## HTTP API (as built)
+
+All under `http://127.0.0.1:<port>` (Host must be `127.0.0.1:<port>` or `localhost:<port>`;
+cross-site and cross-origin requests are refused). Every `/api/*` request except
+`POST /api/session`, `POST /api/cli/key` and `GET /api/health` needs header `X-LGTMe-Token`.
+Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx with
+`{"error": "...", "code": "...", "details"?: {...}}`. Owner and repo are lower-cased.
+
+| Method & path | Body → response |
+|---|---|
+| `POST /api/cli/key` | header `X-LGTMe-CLI-Token` (from `state/cli.token`); `{launchDir, pr}` → `{key}` (one-time, 2 min). Used by `lgtme open`; records the folder it ran in for that PR |
+| `POST /api/session` | `{key}` (from the URL fragment `#k=…`) → `{token}` |
+| `GET /api/prs/{o}/{r}/{n}` | → `PRView`; `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
+| `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
+| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
+| `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
+| `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
+| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`) |
+| `POST /api/proposals/{id}/accept` | `{body?}` → `Draft`; `409 state` if already handled |
+| `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
+| `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
+| `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?}` → `Draft` · `{}` |
+| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
+
+```ts
+PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headSha, isOwn, body, viewer},
+           files: diff.File[], threads: Thread[], proposals: Proposal[], drafts: Draft[],
+           permissions: Permission[],            // pending, and the most recent answered ones
+           agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?,
+                   permissionMode?},             // the user's own agent mode once a session is open:
+                                                 // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
+           workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
+           seq }                                 // last event included; apply only events with a higher seq
+diff.File = {path, prevPath?, status, additions, deletions, binary?, tooLarge?, parseError?, hunks}
+Thread   = {id, kind: "pr"|"lines", anchor: Anchor|null, messages: Message[]}
+Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streaming"|"done"|"error"|"stopped",
+            tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?}
+Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
+              state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
+Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
+            state: "proposed"|"accepted"|"dismissed"|"posted", draftId?}
+Draft    = {id, anchor, severity, body, source: "agent"|"you", unedited, outdated}
+```
+Ids are numbers except permission ids (strings). Event types (`data` is the full object unless
+noted): `thread.upserted`, `message.upserted`, `message.delta` (`{messageId, text}` to append),
+`permission.upserted`, `proposal.upserted`, `draft.upserted`, `draft.deleted` (`{id}`),
+`agent.state`, `workspace.state`, `pr.updated` (`{headSha, previousHeadSha}`: a refresh saw new
+commits), `ping`. HTTP replies can be older than events already received; clients should prefer the
+stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
+
+Permissions: read-only inspection inside the PR checkout and the agent's folder is allowed
+silently; writes outside them are denied; anything else asks (unless the user's own agent mode
+doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces asking.
+
+## Frontend (helper A)
+- Source `web/src/*.tsx`, Preact + `@preact/signals` vendored under `web/vendor/` (from the npm
+  registry tarballs, licences kept), bundled by `tools/webbuild` (esbuild Go API) into `web/dist/`
+  (committed). `web/embed.go`: `package web; //go:embed dist; var Dist embed.FS` and
+  `//go:generate go run ../tools/webbuild`.
+- Single page: `/#/pr/{o}/{r}/{n}`. Visual spec: `mockup/` (inline threads round): header, file tree,
+  unified diff, gutter click/shift-click/drag selection within one hunk, selection bar (Ask AI, quick
+  questions, Comment), inline AI threads under the selection (question, streaming text, tool steps,
+  permission card with Allow / Deny, proposals with Add to drafts / Edit first / Dismiss / Undo),
+  drafts drawer, submit dialog (verdict required; own PR → Comment only; unedited warning), toasts.
+- Neutral labels ("Ask AI", "AI finding"); agent name shown as plain text (PLAN §0.2).
+- Auth: read `#k=` from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
+  fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
+  `EventSource`), reconnecting with backoff.
+- No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
+  rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with
+  http/https only).

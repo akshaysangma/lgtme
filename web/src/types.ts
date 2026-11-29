@@ -1,0 +1,172 @@
+// Shapes of the HTTP API (docs/design/thin-slice.md, "HTTP API").
+
+export type ID = string | number;
+export type Side = "LEFT" | "RIGHT";
+export type LineKind = "ctx" | "add" | "del";
+export type Severity = "blocker" | "major" | "minor" | "nit";
+
+export interface Line {
+  k: LineKind;
+  o?: number;
+  n?: number;
+  t: string;
+  nn?: boolean;
+}
+
+export interface Hunk {
+  header: string;
+  lines: Line[];
+}
+
+export interface DiffFile {
+  path: string;
+  prevPath?: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+  tooLarge?: boolean;
+  hunks: Hunk[] | null;
+}
+
+export interface Anchor {
+  path: string;
+  fileLevel?: boolean;
+  startSide?: Side;
+  startLine?: number;
+  side?: Side;
+  line?: number;
+}
+
+export interface ToolStep {
+  id: ID;
+  name: string;
+  summary: string;
+  status: "running" | "done" | "error";
+}
+
+export interface Message {
+  id: ID;
+  threadId: ID;
+  role: "user" | "agent";
+  text: string;
+  status: "queued" | "streaming" | "done" | "error" | "stopped";
+  tools: ToolStep[] | null;
+  error?: string;
+  costUsd?: number;
+}
+
+export interface Thread {
+  id: ID;
+  kind: "pr" | "lines";
+  anchor: Anchor | null;
+  messages: Message[] | null;
+}
+
+export interface Permission {
+  id: ID;
+  threadId: ID;
+  messageId: ID;
+  tool: string;
+  summary: string;
+  reason: string;
+  /** Everything being approved: the full command, a file path and content, a URL or JSON. */
+  detail?: string;
+  /** True when allowing it runs code from the PR (tests, builds, scripts). */
+  runsCode?: boolean;
+  /** The card may offer "Allow for this PR" (decision "always"). */
+  canRemember: boolean;
+  /** Allowed for the rest of this PR. */
+  remembered?: boolean;
+  /** cancelled: the turn was stopped while the request was pending. */
+  state: "pending" | "allowed" | "denied" | "cancelled";
+}
+
+export interface Proposal {
+  id: ID;
+  threadId: ID;
+  messageId?: ID; // the agent message it was proposed in (absent only on very old proposals)
+  anchor: Anchor;
+  severity: Severity;
+  body: string;
+  evidence: string;
+  state: "proposed" | "accepted" | "dismissed" | "posted";
+  draftId?: ID;
+}
+
+export interface Draft {
+  id: ID;
+  anchor: Anchor;
+  severity: Severity;
+  body: string;
+  source: "agent" | "you";
+  unedited: boolean;
+  outdated: boolean;
+}
+
+export interface PRInfo {
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  baseRef: string;
+  headRef: string;
+  headSha: string;
+  isOwn: boolean;
+  body: string;
+}
+
+export interface AgentState {
+  name: string;
+  state: "idle" | "starting" | "busy" | "error";
+  error?: string;
+  sessionId?: string;
+  /** Once a session is open. "default": LGTMe asks before actions; anything else comes from the user's Claude Code settings. */
+  permissionMode?: string;
+}
+
+export interface WorkspaceState {
+  state: "preparing" | "ready" | "error";
+  message?: string;
+  worktree?: string; // absolute path of the PR checkout
+  home?: string; // the agent's working folder
+}
+
+export interface PRView {
+  pr: PRInfo;
+  files: DiffFile[] | null;
+  threads: Thread[] | null;
+  proposals: Proposal[] | null;
+  drafts: Draft[] | null;
+  permissions: Permission[] | null;
+  agent: AgentState;
+  workspace: WorkspaceState;
+  seq: number; // events with seq <= this are already in the view
+}
+
+/** Data of the `pr.updated` event: the server saw new commits. */
+export interface PRUpdated {
+  headSha: string;
+  previousHeadSha: string;
+}
+
+export interface StreamEvent {
+  seq?: number;
+  type: string;
+  data?: unknown;
+}
+
+/** `details` of a 409 foreign_pending: comments you wrote on github.com in your pending review. */
+export interface ForeignPending {
+  reviewUrl: string;
+  count: number;
+  comments: { path: string; line: number; body: string }[] | null;
+}
+
+export interface SubmitResult {
+  url: string;
+  inline: number;
+  bodyNotes: number;
+}

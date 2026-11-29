@@ -1,0 +1,565 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/akshaysangma/lgtme/internal/agent"
+	"github.com/akshaysangma/lgtme/internal/bridge"
+	"github.com/akshaysangma/lgtme/internal/github"
+	"github.com/akshaysangma/lgtme/internal/paths"
+	"github.com/akshaysangma/lgtme/internal/store"
+	"github.com/akshaysangma/lgtme/internal/workspace"
+)
+
+// ---- fixtures
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// remote makes a repo whose PR #1 changes a.go line 2.
+func remote(t *testing.T) (dir, head string) {
+	dir = filepath.Join(t.TempDir(), "remote")
+	os.MkdirAll(dir, 0o755)
+	git(t, dir, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nfunc A() int { return 1 }\n"), 0o644)
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-qm", "base")
+	git(t, dir, "checkout", "-qb", "pr")
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nfunc A() int { return 2 }\n"), 0o644)
+	git(t, dir, "commit", "-qam", "change")
+	head = git(t, dir, "rev-parse", "HEAD")
+	git(t, dir, "update-ref", "refs/pull/1/head", head)
+	git(t, dir, "checkout", "-q", "main")
+	return dir, head
+}
+
+const patch = "@@ -1,3 +1,3 @@\n package a\n \n-func A() int { return 1 }\n+func A() int { return 2 }"
+
+func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/1/files") {
+			json.NewEncoder(w).Encode([]map[string]any{{"filename": "a.go", "status": "modified", "additions": 1, "deletions": 1, "patch": patch}})
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		q := string(body)
+		switch {
+		case strings.Contains(q, "viewer { login }"):
+			io.WriteString(w, `{"data":{"viewer":{"login":"me"}}}`)
+		case strings.Contains(q, "defaultBranchRef"):
+			io.WriteString(w, `{"data":{"repository":{"defaultBranchRef":{"name":"main"}}}}`)
+		case strings.Contains(q, "pullRequest("):
+			pr := map[string]any{"id": "PR_1", "number": 1, "title": "Change A", "url": "https://github.com/o/r/pull/1", "state": "OPEN",
+				"updatedAt": time.Now().Format(time.RFC3339), "body": "desc", "headRefOid": head.Load().(string), "headRefName": "pr", "baseRefName": "main",
+				"author": map[string]any{"login": author}, "repository": map[string]any{"name": "r", "owner": map[string]any{"login": "o"}},
+				"latestOpinionatedReviews": map[string]any{"nodes": []any{}}, "reviewRequests": map[string]any{"nodes": []any{}}, "commits": map[string]any{"nodes": []any{}}}
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
+		default:
+			http.Error(w, "unexpected request: "+q, http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// ---- fake agent
+
+type fakeHarness struct {
+	app    *App
+	opens  atomic.Int32
+	lostOn atomic.Bool // first Ask of a resumed session reports session lost
+	dieOn  atomic.Bool // next Ask reports the process died
+	block  bool        // Ask blocks until cancelled
+	mu     sync.Mutex
+	specs  []agent.Spec
+	asked  []string
+}
+
+func (f *fakeHarness) Name() string { return "Fake Agent" }
+func (f *fakeHarness) ID() string   { return "fake" }
+func (f *fakeHarness) Open(ctx context.Context, spec agent.Spec) (agent.Session, error) {
+	f.opens.Add(1)
+	f.mu.Lock()
+	f.specs = append(f.specs, spec)
+	f.mu.Unlock()
+	id := spec.ResumeID
+	if id == "" {
+		id = "sess-" + time.Now().Format("150405.000000000")
+	}
+	return &fakeSession{f: f, id: id, resumed: spec.ResumeID != "", key: spec.Key}, nil
+}
+
+type fakeSession struct {
+	f       *fakeHarness
+	id, key string
+	resumed bool
+}
+
+func (s *fakeSession) ID() string   { return s.id }
+func (s *fakeSession) Close() error { return nil }
+func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Event)) (agent.Result, error) {
+	s.f.mu.Lock()
+	s.f.asked = append(s.f.asked, prompt)
+	s.f.mu.Unlock()
+	if s.resumed && s.f.lostOn.CompareAndSwap(true, false) {
+		return agent.Result{}, agent.ErrSessionLost
+	}
+	if s.f.dieOn.CompareAndSwap(true, false) {
+		return agent.Result{IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
+	}
+	if s.f.block {
+		<-ctx.Done()
+		return agent.Result{IsError: true, ErrorKind: "cancelled"}, nil
+	}
+	on(agent.Event{Kind: agent.TextDelta, Text: "Looking at it. "})
+	on(agent.Event{Kind: agent.ToolStart, ToolID: "t1", ToolName: "mcp__lgtme__pr_diff", Summary: "PR diff"})
+	h := s.f.app.Bridge()
+	d, err := h.PRDiff(ctx, s.key, bridge.PRDiffArgs{Path: "a.go"})
+	if err != nil || !strings.Contains(d, "+func A() int { return 2 }") {
+		return agent.Result{}, errors.New("pr_diff: " + d)
+	}
+	on(agent.Event{Kind: agent.ToolEnd, ToolID: "t1"})
+	if _, err := h.Propose(ctx, s.key, bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3, QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Why 2?", Evidence: "magic number"}); err != nil {
+		return agent.Result{}, err
+	}
+	// A wrong anchor is reported back to the agent with a suggestion.
+	if _, err := h.Propose(ctx, s.key, bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 1, EndLine: 1, QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "x", Evidence: "y"}); err == nil {
+		return agent.Result{}, errors.New("expected an anchor error")
+	}
+	dec, _ := h.Approve(ctx, s.key, bridge.ApproveArgs{ToolName: "WebFetch", Input: map[string]any{"url": "https://example.com"}})
+	on(agent.Event{Kind: agent.TextDelta, Text: "Done: " + dec})
+	return agent.Result{Text: "", CostUSD: 0.01}, nil
+}
+
+// ---- harness
+
+// The test harness denies permission prompts automatically unless manualPerms is set.
+var autoAllow, manualPerms atomic.Bool
+
+type env struct {
+	app    *App
+	h      *fakeHarness
+	ref    github.PRRef
+	head   string
+	ghHead *atomic.Value // the head the fake GitHub reports
+}
+
+func newEnv(t *testing.T, author string) *env {
+	t.Helper()
+	dir, head := remote(t)
+	var ghHead atomic.Value
+	ghHead.Store(head)
+	gh := fakeGitHub(t, &ghHead, author)
+	l := paths.Layout{Root: filepath.Join(t.TempDir(), "lgtme")}
+	if err := l.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(l.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := &fakeHarness{}
+	a, err := New(context.Background(), Config{
+		Store: st, GitHub: github.NewWithBaseURL("tok", gh.URL),
+		Workspace:     &workspace.Workspace{Layout: l, RemoteURL: func(string, string) string { return dir }},
+		Harness:       h,
+		BridgeCommand: func(s string) []string { return []string{"lgtme", "mcp-bridge", "--session", s} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	h.app = a
+	// The fake agent's WebFetch needs approval: deny it when it appears.
+	go func() {
+		for {
+			a.permMu.Lock()
+			for id := range a.perms {
+				if manualPerms.Load() {
+					break
+				}
+				select {
+				case a.perms[id].answer <- autoAllow.Load():
+				default:
+				}
+			}
+			a.permMu.Unlock()
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	return &env{app: a, h: h, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head, ghHead: &ghHead}
+}
+
+// waitFor polls cond until it's true or the deadline passes.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func (e *env) view(t *testing.T) *View {
+	t.Helper()
+	v, err := e.app.View(context.Background(), e.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// ---- tests
+
+func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	v := e.view(t)
+	if v.PR.Title != "Change A" || len(v.Files) != 1 || v.PR.IsOwn {
+		t.Fatalf("view = %+v", v.PR)
+	}
+	events, cancel, err := e.app.Subscribe(e.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	var seen []string
+	var seenMu sync.Mutex
+	go func() {
+		for ev := range events {
+			seenMu.Lock()
+			seen = append(seen, ev.Type)
+			seenMu.Unlock()
+		}
+	}()
+	th, err := e.app.CreateThread(ctx, e.ref, &store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}, "Is this right?", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agentMsg store.Message
+	waitFor(t, "agent answer", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		if got != nil && len(got.Messages) == 2 && got.Messages[1].Status != "queued" && got.Messages[1].Status != "streaming" {
+			agentMsg = got.Messages[1]
+			return true
+		}
+		return false
+	})
+	if agentMsg.Status != "done" || !strings.Contains(agentMsg.Text, "Looking at it.") || !strings.Contains(agentMsg.Text, `"deny"`) {
+		t.Fatalf("agent message = %+v", agentMsg)
+	}
+	if len(agentMsg.Tools) != 1 || agentMsg.Tools[0].Status != "done" || agentMsg.Tools[0].Name != "pr_diff" {
+		t.Fatalf("tools = %+v", agentMsg.Tools)
+	}
+	// The first prompt carried the PR context and the selected code.
+	e.h.mu.Lock()
+	first := e.h.asked[0]
+	spec := e.h.specs[0]
+	e.h.mu.Unlock()
+	if !strings.Contains(first, "PR context") || !strings.Contains(first, "func A() int { return 2 }") || !strings.Contains(first, "Is this right?") {
+		t.Fatalf("first prompt:\n%s", first)
+	}
+	if spec.Cwd == spec.Worktree || !strings.Contains(spec.Worktree, filepath.Join("wt", "o", "r", "1")) {
+		t.Fatalf("the PR worktree must not be the agent's working folder: %+v", spec)
+	}
+
+	v = e.view(t)
+	if len(v.Proposals) != 1 || v.Proposals[0].State != "proposed" || v.Proposals[0].Anchor.Line != 3 {
+		t.Fatalf("proposals = %+v", v.Proposals)
+	}
+	if m := v.Proposals[0].MessageID; m == nil || *m != agentMsg.ID {
+		t.Fatalf("proposal messageId = %v, want %d", m, agentMsg.ID)
+	}
+	if v.Seq == 0 {
+		t.Fatal("view has no seq")
+	}
+	if len(v.Permissions) != 1 || v.Permissions[0].State != "denied" {
+		t.Fatalf("permissions = %+v", v.Permissions)
+	}
+	seenMu.Lock()
+	got := strings.Join(seen, " ")
+	seenMu.Unlock()
+	for _, want := range []string{"message.delta", "proposal.upserted", "permission.upserted", "agent.state"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("no %s event in %s", want, got)
+		}
+	}
+
+	// Accept with edits → draft; undo → back to proposed and no draft.
+	edited := "Why is this 2 now?"
+	d, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, &edited)
+	if err != nil || d.Body != edited || d.Unedited {
+		t.Fatalf("accept = %+v, %v", d, err)
+	}
+	if _, err := e.app.AcceptProposal(ctx, v.Proposals[0].ID, nil); err == nil {
+		t.Fatal("accepting twice should fail")
+	}
+	if p, err := e.app.UndoProposal(ctx, v.Proposals[0].ID); err != nil || p.State != "proposed" {
+		t.Fatalf("undo = %+v, %v", p, err)
+	}
+	if v = e.view(t); len(v.Drafts) != 0 {
+		t.Fatalf("drafts after undo = %+v", v.Drafts)
+	}
+
+	// A second question reuses the session and doesn't resend the PR context.
+	if _, err := e.app.Ask(ctx, th.ID, "And now?"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second answer", func() bool {
+		e.h.mu.Lock()
+		defer e.h.mu.Unlock()
+		return len(e.h.asked) == 2
+	})
+	e.h.mu.Lock()
+	second := e.h.asked[1]
+	e.h.mu.Unlock()
+	if strings.Contains(second, "PR context") || e.h.opens.Load() != 1 {
+		t.Fatalf("second prompt resent context or reopened (opens=%d):\n%s", e.h.opens.Load(), second)
+	}
+}
+
+func TestStopInterruptsAndDropsQueued(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.h.block = true
+	ctx := context.Background()
+	e.view(t)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Ask(ctx, th.ID, "second"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first question running", func() bool {
+		e.h.mu.Lock()
+		defer e.h.mu.Unlock()
+		return len(e.h.asked) == 1
+	})
+	if err := e.app.Stop(ctx, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "both stopped", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		n := 0
+		for _, m := range got.Messages {
+			if m.Role == "agent" && m.Status == "stopped" {
+				n++
+			}
+		}
+		return n == 2
+	})
+	time.Sleep(100 * time.Millisecond)
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if len(e.h.asked) != 1 {
+		t.Fatalf("the queued question still ran: %d asks", len(e.h.asked))
+	}
+}
+
+func TestLostSessionIsReplaced(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	// Pretend an earlier run left a session behind.
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	home := ps.workspaceInfo().Home
+	e.app.cfg.Store.PutAgentSession(ctx, store.AgentSession{PRKey: e.ref.Key(), Harness: "fake", SessionID: "old", Cwd: home, HeadSHA: e.head})
+	e.h.lostOn.Store(true)
+
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "answer", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && got.Messages[1].Status == "done"
+	})
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.opens.Load() != 2 || e.h.specs[0].ResumeID != "old" || e.h.specs[1].ResumeID != "" {
+		t.Fatalf("specs = %+v", e.h.specs)
+	}
+	if !strings.Contains(e.h.asked[len(e.h.asked)-1], "PR context") {
+		t.Fatal("the new session must get the PR context")
+	}
+}
+
+// The UI subscribes before it fetches the view; a subscriber alone must not
+// make the PR count as loaded.
+func TestSubscribeBeforeView(t *testing.T) {
+	e := newEnv(t, "someone")
+	ch, cancel, err := e.app.Subscribe(e.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if _, err := e.app.byKey(e.ref.Key()); err == nil {
+		t.Fatal("a subscribed but unloaded PR must not be usable")
+	}
+	e.view(t)
+	select {
+	case ev := <-ch:
+		if ev.Type != "workspace.state" {
+			t.Fatalf("first event %s", ev.Type)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the early subscriber got no events")
+	}
+}
+
+// Actions on what the user sees don't wait on GitHub, and are refused if the
+// user is looking at an older head; a refresh that sees a new head says so.
+func TestHeadMoved(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	ch, cancel, _ := e.app.Subscribe(e.ref)
+	defer cancel()
+	e.ghHead.Store(strings.Repeat("b", 40))
+	ps, _ := e.app.byKey(e.ref.Key())
+	ps.mu.Lock()
+	ps.loadedAt = time.Time{} // stale
+	ps.mu.Unlock()
+	// Uses the cached PR (old head) and refreshes in the background.
+	if _, err := e.app.CreateThread(ctx, e.ref, nil, "q", e.head); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for got := false; !got; {
+		select {
+		case ev := <-ch:
+			got = ev.Type == "pr.updated"
+		case <-deadline:
+			t.Fatal("no pr.updated event")
+		}
+	}
+	_, err := e.app.CreateDraft(ctx, e.ref, store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}, "x", "", e.head)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Code != "head_moved" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A crashed agent process is reopened with the same session and the question retried.
+func TestDeadSessionIsResumed(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	e.h.dieOn.Store(true)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "answer", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && got.Messages[1].Status == "done"
+	})
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if e.h.opens.Load() != 2 || e.h.specs[1].ResumeID == "" {
+		t.Fatalf("want a resume of the first session, got specs %+v", e.h.specs)
+	}
+}
+
+func TestAllowForThisPR(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	h := e.app.Bridge()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	cmd := map[string]any{"command": "go test ./...", "description": "run tests"}
+	manualPerms.Store(true)
+	defer manualPerms.Store(false)
+	done := make(chan string, 1)
+	go func() {
+		dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: cmd})
+		done <- dec
+	}()
+	var id string
+	waitFor(t, "prompt", func() bool {
+		e.app.permMu.Lock()
+		defer e.app.permMu.Unlock()
+		for k := range e.app.perms {
+			id = k
+		}
+		return id != ""
+	})
+	if p, err := e.app.AnswerPermission(ctx, id, "always"); err != nil || p.State != "allowed" || !p.Remembered {
+		t.Fatalf("answer = %+v, %v", p, err)
+	}
+	if dec := <-done; !strings.Contains(dec, `"allow"`) {
+		t.Fatalf("decision = %s", dec)
+	}
+	// The same command (with a different description) no longer asks.
+	cmd2 := map[string]any{"command": "go test ./...", "description": "again"}
+	if dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: cmd2}); !strings.Contains(dec, `"allow"`) {
+		t.Fatalf("remembered decision = %s", dec)
+	}
+	// File writes are never remembered.
+	if _, ok := rememberKey("Write", map[string]any{"file_path": "x"}); ok {
+		t.Fatal("writes must not be rememberable")
+	}
+}
+
+func TestIdlePRsAreForgotten(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	// A subscriber keeps it; an idle, unwatched PR is dropped.
+	_, cancel, _ := e.app.Subscribe(e.ref)
+	e.app.evictIdle(time.Now().Add(time.Hour))
+	if _, err := e.app.byKey(e.ref.Key()); err != nil {
+		t.Fatal("a watched PR was evicted")
+	}
+	cancel()
+	e.app.evictIdle(time.Now().Add(time.Hour))
+	if _, err := e.app.byKey(e.ref.Key()); err == nil {
+		t.Fatal("an idle PR was kept")
+	}
+	// Opening it again works.
+	e.view(t)
+}
+
+func TestOwnPRCanOnlyComment(t *testing.T) {
+	e := newEnv(t, "me")
+	e.view(t)
+	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Code != "own_pr" {
+		t.Fatalf("err = %v", err)
+	}
+}
