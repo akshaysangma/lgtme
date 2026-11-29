@@ -40,7 +40,7 @@ func UserPermissionMode(dir string) string {
 		filepath.Join(dir, ".claude", "settings.json"),
 		filepath.Join(dir, ".claude", "settings.local.json"),
 	} {
-		b, err := os.ReadFile(p) // #nosec G304 -- Claude Code's own settings files
+		b, err := os.ReadFile(p) // #nosec G304 G703 -- Claude Code's own settings files, fixed names
 		if err != nil {
 			continue
 		}
