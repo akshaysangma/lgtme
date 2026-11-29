@@ -48,7 +48,37 @@ rendered, with its images, added blocks marked and removed text one click away:
 
 ![A Markdown file shown rendered: an image from the PR, changed blocks, removed text; select a paragraph and ask](docs/demo/rendered.gif)
 
-These are real recordings of LGTMe with Claude Code and GitHub, sped up. There are
+`lgtme open` on its own opens the home page: the PRs waiting for my review, my
+own, and the ones I opened before. Press `/`, paste a PR, and it opens:
+
+![The home page: review requests, your PRs, recent ones; paste owner/repo#N and open it](docs/demo/home.gif)
+
+I can review several PRs at once. Each PR has its own conversation with the
+agent, so I can ask on one, move to another while it answers, and come back to
+pick up where I left off. A follow-up builds on the earlier answer:
+
+![Ask on one PR, open another and ask there, come back to the first: its answer is there, and a follow-up builds on it](docs/demo/concurrent.gif)
+
+"Explain the design" gives me the shape of a change before I read it line by
+line: the new and changed types, signatures and the call flow, each linked to
+its lines:
+
+![Explain the design: types, interfaces, functions and the call flow, each linked to its lines; jump to one](docs/demo/design.gif)
+
+The model is one click (or `m`) away. Switching keeps the conversation, and
+each answer says which model wrote it:
+
+![The model menu: switch from Haiku to Sonnet; the next answer in the same conversation is from Sonnet](docs/demo/model.gif)
+
+Tests, docs, config and generated files start hidden so the code comes first,
+but nothing in them gets buried: a finding or a permission request in a hidden
+file shows up in a banner, and the submit dialog tells me which hidden files I
+never opened (this one runs against LGTMe's fake API):
+
+![Hidden files: the Hidden group, a finding and a permission request in a hidden file, the submit dialog's note](docs/demo/hidden.gif)
+
+These are real recordings of LGTMe with Claude Code and GitHub, sped up (the
+hidden-files one uses the fake API the UI tests run against). There are
 more screenshots in [`docs/demo/`](docs/demo/).
 
 ## What it does
@@ -90,6 +120,9 @@ curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/instal
 lgtme doctor                       # checks git, your GitHub login and your agents
 lgtme open                         # opens LGTMe's home page in your browser
 ```
+
+LGTMe runs on Linux and macOS, on amd64 and arm64 (the releases ship a binary
+for each of the four).
 
 To follow release candidates instead, add `-s -- --channel rc` after `sh` (see
 [Install options](#install-options)).
