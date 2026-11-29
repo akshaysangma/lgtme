@@ -45,6 +45,11 @@ export function ThreadView({ id }: { id: string }) {
   const isPR = t.kind === "pr" || !t.anchor;
   const collapsed = threadCollapsed(id);
   const toggle = (v: boolean) => setThreadCollapsed(id, v);
+  const freshTag = t.fresh && (
+    <span class="fresh-tag" title="Answered in a new session that didn't see this PR's conversation">
+      fresh context
+    </span>
+  );
   const where = isPR ? (
     <span class="loc">{t.kind === "design" ? "Design of this PR" : "About this PR"}</span>
   ) : (
@@ -60,6 +65,7 @@ export function ThreadView({ id }: { id: string }) {
       <div class={`mini ai ${isPR ? "wide" : ""}`} id={`thread-${id}`} data-thread={id}>
         <Icon name="ai" />
         {where}
+        {freshTag}
         <button class="mini-open" onClick={() => toggle(false)} aria-expanded="false" aria-label={`Expand the thread${q ? `: ${q.text}` : ""}`}>
           <span class="t">
             {q ? q.text : "No questions yet"}
@@ -90,6 +96,7 @@ export function ThreadView({ id }: { id: string }) {
       <div class="at-h">
         <Icon name="ai" />
         {where}
+        {freshTag}
         {busy && (
           <span class="badge busy">
             <Spinner /> {waiting ? "waiting for you" : "answering"}
@@ -119,7 +126,11 @@ export function ThreadView({ id }: { id: string }) {
           key(m.id) === termAfter && termNote,
         ])}
       </div>
-      <ThreadComposer threadId={t.id} busy={busy} chips={!busy && lastDone && lastDone === agentMsgs[agentMsgs.length - 1] ? FOLLOW_UPS[isPR ? "pr" : "lines"] : undefined} />
+      {t.fresh ? (
+        <FreshFoot threadId={t.id} busy={busy} />
+      ) : (
+        <ThreadComposer threadId={t.id} busy={busy} chips={!busy && lastDone && lastDone === agentMsgs[agentMsgs.length - 1] ? FOLLOW_UPS[isPR ? "pr" : "lines"] : undefined} />
+      )}
     </div>
   );
 }
@@ -425,6 +436,11 @@ function ProposalCard({ p }: { p: Proposal }) {
       <div class="fh">
         <SevChip s={p.severity} />
         <span class="ftag">Finding</span>
+        {p.sideRemark && (
+          <span class="side-tag" title="Not part of your question: the agent noticed it on the way">
+            side remark
+          </span>
+        )}
         <button
           class="loc link"
           onClick={() => jumpTo(p.anchor)}
@@ -479,6 +495,22 @@ function ProposalCard({ p }: { p: Proposal }) {
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+/** A fresh-context thread takes one question: no reply box, a stop button while it runs. */
+function FreshFoot({ threadId, busy }: { threadId: ID; busy: boolean }) {
+  const stop = () => api.stop(threadId).catch(toastError("Couldn't stop the agent"));
+  return (
+    <div class="at-composer fresh-foot muted">
+      <span>One question in a new session. To follow up, ask AI on these lines: that uses this PR's conversation.</span>
+      {busy && (
+        <button class="btn sm" data-act="stop" onClick={stop} title="Stop the agent">
+          <Sr>Stop</Sr>
+          <span aria-hidden="true">■ Stop</span>
+        </button>
       )}
     </div>
   );

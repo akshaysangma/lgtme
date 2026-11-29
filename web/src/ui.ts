@@ -101,7 +101,8 @@ export const cursor = signal<{ fi: number; i: number } | null>(null);
 export const dragging = signal(false);
 
 export interface Composer {
-  mode: "ask" | "comment";
+  /** fresh: ask in a separate session without the PR's conversation. */
+  mode: "ask" | "fresh" | "comment";
   fi: number;
   lo: number;
   hi: number;
@@ -159,7 +160,7 @@ export function closeComposer(discard = false) {
   if (!c) return;
   const k = composerKey(c.mode, c.anchor);
   if (discard) composerTexts.delete(k);
-  else if (composerTexts.get(k)?.trim()) toast(`Your unsent ${c.mode === "ask" ? "question" : "comment"} on ${c.label} is kept. Select those lines again to continue.`);
+  else if (composerTexts.get(k)?.trim()) toast(`Your unsent ${c.mode === "comment" ? "comment" : "question"} on ${c.label} is kept. Select those lines again to continue.`);
   composer.value = null;
 }
 
@@ -219,12 +220,13 @@ export async function reloadLatest() {
 
 // ---------------------------------------------------------------- actions
 
-export async function askNew(anchor: Anchor | null, question: string): Promise<boolean> {
+/** Asks a question in a new thread; fresh asks it in a separate session without the PR's conversation. */
+export async function askNew(anchor: Anchor | null, question: string, fresh = false): Promise<boolean> {
   const ref = prRef.value;
   const info = pr.value;
   if (!ref || !info || !question.trim()) return false;
   try {
-    upsertThread(await api.createThread(ref, anchor, question.trim(), info.headSha), false);
+    upsertThread(await api.createThread(ref, anchor, question.trim(), info.headSha, fresh), false);
     return true;
   } catch (err) {
     if (!headMoved(err)) toastError("Couldn't ask")(err);

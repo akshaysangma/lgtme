@@ -397,11 +397,11 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/open` | `{input}` (pasted `owner/repo#N`, `owner/repo/pull/N` or a github.com PR link, tabs and fragments allowed) → `{owner, repo, number, title}` (owner and repo lower-cased). Loads the PR as opening its page does, so a typo (`400 bad_pr`) or a missing PR (`404 not_found`) is reported before leaving the home page |
 | `GET /api/prs/{o}/{r}/{n}` | → `PRView` (and records the visit for the home page's Recent list); `404 not_found` if the PR doesn't exist or isn't visible; cached data if GitHub is unreachable |
 | `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
-| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
+| `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?, fresh?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head. `fresh: true` asks in a separate session (see "Fresh context" below) |
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
 | `PUT /api/prs/{o}/{r}/{n}/model` | `{model: string\|null, setDefault?}` → `AgentInfo` (`agent` below): the PR's model (`null` follows the default, `""` is the agent's own default). `setDefault` also saves it as LGTMe's default for the agent and the PR then follows it (unless `LGTME_AGENT_MODEL` is set, which replaces the default: then the PR keeps it as its own). Names: letters, digits and `. _ - : / @ + [ ]`, ≤ 200, not starting with `-` (`400 bad_model`). Every loaded PR gets `agent.state` after a default change |
 | `POST /api/prs/{o}/{r}/{n}/terminal` | → `AgentInfo`: the user copied `agent.resumeCommand`. Stops the agent process if it's idle, so the next question resumes what the agent saved (terminal turns included) instead of the process's older copy; `409 busy` while an answer runs or questions wait |
-| `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
+| `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full`; `400 fresh` on a fresh-context thread |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
 | `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
 | `POST /api/proposals/{id}/accept` | `{body?, suggestion?}` → `Draft` (`suggestion: ""` drops the suggested change); `409 state` if already handled |
@@ -426,7 +426,8 @@ PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headS
            workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
            seq }                                 // last event included; apply only events with a higher seq
 diff.File = {path, prevPath?, status, additions, deletions, binary?, tooLarge?, parseError?, hunks}
-Thread   = {id, kind: "pr"|"lines"|"design", anchor: Anchor|null, messages: Message[]}  // design: a PR-level thread asking for the design overview
+Thread   = {id, kind: "pr"|"lines"|"design", anchor: Anchor|null, messages: Message[],  // design: a PR-level thread asking for the design overview
+            fresh?}                              // answered in a separate one-question session
 Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streaming"|"done"|"error"|"stopped",
             tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?,
             model?}                              // agent answers: the model that wrote it (as reported, else as asked)
@@ -441,7 +442,8 @@ Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runs
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
             state: "proposed"|"accepted"|"dismissed"|"posted", draftId?,
             agentAnchor?,                       // the anchor the agent gave, when LGTMe placed it by quoted_line
-            suggestion?}                        // the agent's replacement for the anchored RIGHT lines
+            suggestion?,                        // the agent's replacement for the anchored RIGHT lines
+            sideRemark?}                        // not part of the user's question: noticed on the way
 Draft    = {id, anchor, severity, body, suggestion?, source: "agent"|"you",
             unedited, outdated}                  // unedited: the comment or its suggestion is still the agent's
 DesignReport = {headSha, threadId?, createdAt, summary, outdated,   // outdated: headSha isn't the PR's head
@@ -473,7 +475,7 @@ commits), `ping`. HTTP replies can be older than events already received; client
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
 
 Findings: `mcp__lgtme__propose_comment` (`{path, side, start_line, end_line, quoted_line, severity,
-body, evidence, suggestion?}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
+body, evidence, suggestion?, side_remark?}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds
 the quoted line nearby, the proposal is placed there and keeps the agent's anchor in `agentAnchor`
 (store migration 7, `proposals.agent_anchor`); the tool's reply names both lines, and the UI only
 mentions it in the location's tooltip. Otherwise the agent gets the error, with a suggestion when the
@@ -493,6 +495,21 @@ comment *or* its suggestion is the agent's. When posting (`internal/review/submi
 on RIGHT lines gets a `` ```suggestion `` block after the body (the fence is longer than any backtick
 run in the code); a draft that goes into the review body gets the plain-text form, since GitHub
 applies suggestions only from comments on the diff.
+
+Side remarks (store migration 10, `proposals.side_remark`): when the agent notices something worth
+raising that isn't part of the user's question, the instructions and the tool's description ask it
+to propose it with `side_remark: true` and mention it in one line, instead of burying "not part of your
+question, but…" in the answer. It's a finding like any other (Add to drafts / Edit first / Dismiss),
+with a small neutral "side remark" label.
+
+Fresh context (store migration 10, `threads.fresh`): "Ask fresh" on the selection bar opens the Ask
+box in fresh mode; the question goes into a new thread marked `fresh` ("fresh context" in its
+header). Its job runs in the PR's queue like any other (so findings and permission requests from it
+land in its thread), but `App.freshTurn` answers it in a new agent session opened with the same
+`agent.Spec` as the PR's session (agent folder, worktree, instructions, model, bridge, approvals),
+never resumed or stored, sent the PR context and the question, and closed after the answer. The PR's
+own session, its stored id and the head it was told about are untouched. A fresh thread takes one
+question: it has no reply box, and asking in it is refused (`400 fresh`).
 
 Design view: the agent reports the overview with the MCP tool `mcp__lgtme__report_design`
 (`{summary, items: [{kind, name, change, path, line, side?, signature?, note?}],

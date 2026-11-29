@@ -166,6 +166,7 @@ export interface ThreadMeta {
   id: ID;
   kind: Thread["kind"];
   anchor: Anchor | null;
+  fresh?: boolean;
 }
 export const threads = signal<Map<string, ThreadMeta>>(new Map());
 const threadMsgs = new Map<string, Signal<Message[]>>();
@@ -208,7 +209,8 @@ export function latestMessage(): { thread: string; message: string } | null {
   // Server ids are increasing numbers; the dev server's are "m<n>".
   const order = (id: ID) => (typeof id === "number" ? id : Number(String(id).replace(/\D/g, "")) || 0);
   let best: { thread: string; message: string; n: number } | null = null;
-  for (const k of threads.value.keys()) {
+  for (const [k, t] of threads.value) {
+    if (t.fresh) continue; // answered in a separate session, not the PR's conversation
     const list = messagesOf(k).value;
     const m = list[list.length - 1];
     if (m && (!best || order(m.id) > best.n)) best = { thread: k, message: key(m.id), n: order(m.id) };
@@ -397,7 +399,7 @@ export function upsertMessage(m: Message, fresh = true) {
 export function upsertThread(t: Thread, fresh = true) {
   const tk = key(t.id);
   batch(() => {
-    if (fresh || !threads.value.has(tk)) setIn(threads, tk, { id: t.id, kind: t.kind, anchor: t.anchor });
+    if (fresh || !threads.value.has(tk)) setIn(threads, tk, { id: t.id, kind: t.kind, anchor: t.anchor, fresh: t.fresh });
     for (const m of t.messages || []) upsertMessage(m, fresh);
   });
 }

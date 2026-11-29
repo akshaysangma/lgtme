@@ -31,10 +31,13 @@ type Anchor struct {
 }
 
 type Thread struct {
-	ID        int64     `json:"id"`
-	PRKey     string    `json:"-"`
-	Kind      string    `json:"kind"` // pr | lines
-	Anchor    *Anchor   `json:"anchor"`
+	ID     int64   `json:"id"`
+	PRKey  string  `json:"-"`
+	Kind   string  `json:"kind"` // pr | lines
+	Anchor *Anchor `json:"anchor"`
+	// Fresh: a one-question thread answered in a separate agent session that
+	// doesn't see the PR's conversation.
+	Fresh     bool      `json:"fresh,omitempty"`
 	Messages  []Message `json:"messages"`
 	CreatedAt time.Time `json:"-"`
 }
@@ -79,6 +82,9 @@ type Proposal struct {
 	// Suggestion is the agent's replacement for the anchored lines, posted as
 	// a GitHub suggestion block ("" for none).
 	Suggestion string `json:"suggestion,omitempty"`
+	// SideRemark: the agent noticed it on the way; it isn't part of what the
+	// user asked.
+	SideRemark bool `json:"sideRemark,omitempty"`
 }
 
 type Draft struct {
@@ -181,6 +187,10 @@ var migrations = []string{
 	`ALTER TABLE proposals ADD COLUMN suggestion TEXT NOT NULL DEFAULT '';
 	ALTER TABLE drafts ADD COLUMN suggestion TEXT NOT NULL DEFAULT '';
 	ALTER TABLE drafts ADD COLUMN original_suggestion TEXT;`,
+	// 10: findings the agent noticed outside the question (side remarks), and
+	// threads answered in a fresh session.
+	`ALTER TABLE proposals ADD COLUMN side_remark INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE threads ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -366,16 +376,25 @@ func (s *Store) DeletePRModel(ctx context.Context, prKey, harness string) error 
 // ---- threads and messages
 
 func (s *Store) CreateThread(ctx context.Context, prKey, kind string, anchor *Anchor) (*Thread, error) {
+	return s.createThread(ctx, prKey, kind, anchor, false)
+}
+
+// CreateFreshThread starts a thread answered in a fresh session (Thread.Fresh).
+func (s *Store) CreateFreshThread(ctx context.Context, prKey, kind string, anchor *Anchor) (*Thread, error) {
+	return s.createThread(ctx, prKey, kind, anchor, true)
+}
+
+func (s *Store) createThread(ctx context.Context, prKey, kind string, anchor *Anchor, fresh bool) (*Thread, error) {
 	var a sql.NullString
 	if anchor != nil {
 		a = sql.NullString{String: toJSON(anchor), Valid: true}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO threads(pr_key, kind, anchor, created_at) VALUES(?, ?, ?, ?)`, prKey, kind, a, now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO threads(pr_key, kind, anchor, created_at, fresh) VALUES(?, ?, ?, ?, ?)`, prKey, kind, a, now(), fresh)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	return &Thread{ID: id, PRKey: prKey, Kind: kind, Anchor: anchor, Messages: []Message{}}, nil
+	return &Thread{ID: id, PRKey: prKey, Kind: kind, Anchor: anchor, Fresh: fresh, Messages: []Message{}}, nil
 }
 
 func (s *Store) Thread(ctx context.Context, id int64) (*Thread, error) {
@@ -396,7 +415,7 @@ func (s *Store) Threads(ctx context.Context, prKey string) ([]Thread, error) {
 
 func (s *Store) threads(ctx context.Context, where string, arg any) ([]Thread, error) {
 	// #nosec G202 -- where is one of two constant clauses; values are bound
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.pr_key, t.kind, t.anchor, t.created_at FROM threads t `+where+` ORDER BY t.id`, arg)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.pr_key, t.kind, t.anchor, t.created_at, t.fresh FROM threads t `+where+` ORDER BY t.id`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +425,7 @@ func (s *Store) threads(ctx context.Context, where string, arg any) ([]Thread, e
 		var t Thread
 		var a sql.NullString
 		var created int64
-		if err := rows.Scan(&t.ID, &t.PRKey, &t.Kind, &a, &created); err != nil {
+		if err := rows.Scan(&t.ID, &t.PRKey, &t.Kind, &a, &created, &t.Fresh); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -508,9 +527,9 @@ func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) 
 	if p.AgentAnchor != nil {
 		agent = sql.NullString{String: toJSON(*p.AgentAnchor), Valid: true}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id, agent_anchor, suggestion)
-		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)`,
-		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID, agent, p.Suggestion)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO proposals(thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, commit_sha, created_at, message_id, agent_anchor, suggestion, side_remark)
+		VALUES(?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?)`,
+		p.ThreadID, p.PRKey, toJSON(p.Anchor), p.Severity, p.Body, p.Evidence, p.QuotedLine, p.CommitSHA, now(), p.MessageID, agent, p.Suggestion, p.SideRemark)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +538,7 @@ func (s *Store) AddProposal(ctx context.Context, p Proposal) (*Proposal, error) 
 	return &p, nil
 }
 
-const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id, agent_anchor, suggestion`
+const proposalCols = `id, thread_id, pr_key, anchor, severity, body, evidence, quoted_line, state, draft_id, commit_sha, created_at, message_id, agent_anchor, suggestion, side_remark`
 
 func scanProposal(r scanner) (*Proposal, error) {
 	var p Proposal
@@ -527,7 +546,7 @@ func scanProposal(r scanner) (*Proposal, error) {
 	var draft, msg sql.NullInt64
 	var agent sql.NullString
 	var created int64
-	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg, &agent, &p.Suggestion); err != nil {
+	if err := r.Scan(&p.ID, &p.ThreadID, &p.PRKey, &anchor, &p.Severity, &p.Body, &p.Evidence, &p.QuotedLine, &p.State, &draft, &p.CommitSHA, &created, &msg, &agent, &p.Suggestion, &p.SideRemark); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(anchor), &p.Anchor); err != nil {

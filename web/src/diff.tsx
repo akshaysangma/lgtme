@@ -682,6 +682,9 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
       <button class="main" data-act="ask" onClick={() => openComposer("ask")} title="Ask AI about these lines (a)">
         <Icon name="ai" /> Ask AI <kbd>a</kbd>
       </button>
+      <button data-act="ask-fresh" onClick={() => openComposer("fresh")} title="Ask in a new session that doesn't see this PR's conversation, for a second opinion">
+        Ask fresh
+      </button>
       <button data-act="comment" onClick={() => openComposer("comment")} title="Write your own comment (c)">
         <Icon name="comment" /> Comment <kbd>c</kbd>
       </button>
@@ -695,7 +698,8 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
 /** Ask AI or write a comment about the selected lines. */
 export function LineComposer({ c }: { c: ComposerState }) {
   const [sev, setSev] = useState<Severity>("minor");
-  const ask = c.mode === "ask";
+  const ask = c.mode !== "comment";
+  const fresh = c.mode === "fresh";
   const done = (ok: boolean) => {
     if (ok) {
       composer.value = null;
@@ -708,15 +712,16 @@ export function LineComposer({ c }: { c: ComposerState }) {
       id={composerKey(c.mode, c.anchor)}
       class={`line-composer ${ask ? "ask" : "comment"}`}
       autoFocus
-      label={ask ? "Question for the AI" : "Comment"}
-      placeholder={ask ? "Ask about these lines…" : "Write a review comment (Markdown)"}
-      sendLabel={ask ? "Ask AI" : "Add to drafts"}
+      label={fresh ? "Question for a fresh session" : ask ? "Question for the AI" : "Comment"}
+      placeholder={fresh ? "Ask without this PR's conversation, for a second opinion…" : ask ? "Ask about these lines…" : "Write a review comment (Markdown)"}
+      sendLabel={fresh ? "Ask fresh" : ask ? "Ask AI" : "Add to drafts"}
       primary={!ask}
       head={
         <div class="cb-h">
           <Icon name={ask ? "ai" : "comment"} />
-          <b>{ask ? "Ask AI" : "New comment"}</b>
+          <b>{fresh ? "Ask fresh" : ask ? "Ask AI" : "New comment"}</b>
           <span class="loc">{c.label}</span>
+          {fresh && <span class="muted cb-note">A new session that doesn't see this PR's conversation</span>}
         </div>
       }
       chips={ask ? QUICK : undefined}
@@ -738,7 +743,7 @@ export function LineComposer({ c }: { c: ComposerState }) {
         closeComposer(discard);
         document.getElementById("diff")?.focus({ preventScroll: true });
       }}
-      onSend={async (text) => done(ask ? await askNew(c.anchor, text) : await addComment(c.anchor, text, sev))}
+      onSend={async (text) => done(ask ? await askNew(c.anchor, text, fresh) : await addComment(c.anchor, text, sev))}
     />
   );
 }

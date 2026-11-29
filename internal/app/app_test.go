@@ -90,6 +90,7 @@ func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Serve
 type fakeHarness struct {
 	app    *App
 	opens  atomic.Int32
+	closes atomic.Int32
 	lostOn atomic.Bool // first Ask of a resumed session reports session lost
 	dieOn  atomic.Bool // next Ask reports the process died
 	block  bool        // Ask blocks until cancelled
@@ -119,7 +120,7 @@ type fakeSession struct {
 }
 
 func (s *fakeSession) ID() string   { return s.id }
-func (s *fakeSession) Close() error { return nil }
+func (s *fakeSession) Close() error { s.f.closes.Add(1); return nil }
 func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Event)) (agent.Result, error) {
 	s.f.mu.Lock()
 	s.f.asked = append(s.f.asked, prompt)
@@ -351,6 +352,100 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	e.h.mu.Unlock()
 	if strings.Contains(second, "PR context") || e.h.opens.Load() != 1 {
 		t.Fatalf("second prompt resent context or reopened (opens=%d):\n%s", e.h.opens.Load(), second)
+	}
+}
+
+// "Ask fresh" answers in a new session opened like the PR's (same folders,
+// instructions, model and bridge) but not resumed, closed after the answer;
+// the PR's session and its stored id are untouched, and the thread takes no
+// follow-ups.
+func TestAskFresh(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	sel := &store.Anchor{Path: "a.go", Side: "RIGHT", Line: 3}
+	answered := func(id int64) bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, id)
+		return got != nil && len(got.Messages) == 2 && got.Messages[1].Status == "done"
+	}
+	main, err := e.app.CreateThread(ctx, e.ref, sel, "Is this right?", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "main answer", func() bool { return answered(main.ID) })
+	stored, err := e.app.cfg.Store.AgentSession(ctx, e.ref.Key(), "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Dismiss the main thread's finding, so the fresh session's identical one isn't a duplicate.
+	if _, err := e.app.DismissProposal(ctx, e.view(t).Proposals[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh, err := e.app.AskFresh(ctx, e.ref, sel, "Is this right?", "")
+	if err != nil || !fresh.Fresh || fresh.ID == main.ID {
+		t.Fatalf("fresh thread = %+v, %v", fresh, err)
+	}
+	waitFor(t, "fresh answer", func() bool { return answered(fresh.ID) })
+	e.h.mu.Lock()
+	specs, asked := append([]agent.Spec(nil), e.h.specs...), append([]string(nil), e.h.asked...)
+	e.h.mu.Unlock()
+	if len(specs) != 2 || specs[1].ResumeID != "" {
+		t.Fatalf("the fresh question must open a new session: %+v", specs)
+	}
+	m, f := specs[0], specs[1]
+	if f.Cwd != m.Cwd || f.Worktree != m.Worktree || f.Instructions != m.Instructions || f.Model != m.Model || strings.Join(f.Bridge, " ") != strings.Join(m.Bridge, " ") || f.Approve == nil {
+		t.Fatalf("fresh spec %+v differs from the PR's %+v", f, m)
+	}
+	if p := asked[1]; !strings.Contains(p, "PR context") || !strings.Contains(p, "func A() int { return 2 }") || !strings.Contains(p, "Is this right?") {
+		t.Fatalf("fresh prompt:\n%s", p)
+	}
+	if n := e.h.closes.Load(); n != 1 {
+		t.Fatalf("%d sessions closed, want the fresh one only", n)
+	}
+	if got, _ := e.app.cfg.Store.AgentSession(ctx, e.ref.Key(), "fake"); got.SessionID != stored.SessionID {
+		t.Fatalf("the PR's stored session changed: %q → %q", stored.SessionID, got.SessionID)
+	}
+	var inFresh bool
+	for _, p := range e.view(t).Proposals {
+		inFresh = inFresh || p.ThreadID == fresh.ID && p.State == "proposed"
+	}
+	if !inFresh {
+		t.Fatal("the fresh answer's finding isn't in its thread")
+	}
+	if _, err := e.app.Ask(ctx, fresh.ID, "And now?"); err == nil {
+		t.Fatal("a fresh thread should refuse follow-ups")
+	}
+
+	// The PR's session goes on: no reopen, no PR context again.
+	if _, err := e.app.Ask(ctx, main.ID, "And now?"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "follow-up", func() bool {
+		e.h.mu.Lock()
+		defer e.h.mu.Unlock()
+		return len(e.h.asked) == 3
+	})
+	e.h.mu.Lock()
+	third := e.h.asked[2]
+	e.h.mu.Unlock()
+	if strings.Contains(third, "PR context") || e.h.opens.Load() != 2 {
+		t.Fatalf("the PR's session was disturbed (opens=%d):\n%s", e.h.opens.Load(), third)
+	}
+}
+
+// A side remark is a finding like any other, marked as such.
+func TestProposeSideRemark(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	if _, err := e.app.Bridge().Propose(context.Background(), e.ref.Key(), bridge.ProposeArgs{Path: "a.go", Side: "RIGHT", StartLine: 3, EndLine: 3,
+		QuotedLine: "func A() int { return 2 }", Severity: "minor", Body: "Unrelated, but…", Evidence: "e", SideRemark: true}); err != nil {
+		t.Fatal(err)
+	}
+	if props := e.view(t).Proposals; len(props) != 1 || !props[0].SideRemark || props[0].State != "proposed" {
+		t.Fatalf("proposals = %+v", props)
 	}
 }
 

@@ -162,6 +162,28 @@ func TestSuggestions(t *testing.T) {
 	}
 }
 
+func TestSideRemarksAndFreshThreads(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	a := Anchor{Path: "a.go", Side: "RIGHT", Line: 5}
+	th, err := s.CreateFreshThread(ctx, "o/r/1", "lines", &a)
+	if err != nil || !th.Fresh {
+		t.Fatalf("fresh thread = %+v, %v", th, err)
+	}
+	plain, _ := s.CreateThread(ctx, "o/r/1", "pr", nil)
+	ts, err := s.Threads(ctx, "o/r/1")
+	if err != nil || len(ts) != 2 || !ts[0].Fresh || ts[1].Fresh || ts[1].ID != plain.ID {
+		t.Fatalf("threads = %+v, %v", ts, err)
+	}
+	p, err := s.AddProposal(ctx, Proposal{ThreadID: th.ID, PRKey: "o/r/1", Anchor: a, Severity: "minor", Body: "b", QuotedLine: "x", CommitSHA: "abc", SideRemark: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Proposal(ctx, p.ID); !got.SideRemark {
+		t.Fatalf("side remark lost: %+v", got)
+	}
+}
+
 func TestFailStaleMessages(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openTemp(t)
@@ -192,6 +214,7 @@ func TestMigrateDesignReports(t *testing.T) {
 	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`,
 		`DROP TABLE settings`, `DROP TABLE pr_models`, `ALTER TABLE messages DROP COLUMN model`,
 		`ALTER TABLE proposals DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN original_suggestion`,
+		`ALTER TABLE proposals DROP COLUMN side_remark`, `ALTER TABLE threads DROP COLUMN fresh`,
 		`UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -207,7 +230,7 @@ func TestMigrateDesignReports(t *testing.T) {
 		t.Fatalf("no backup before migrating: %v", err)
 	}
 	var v int
-	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 9 {
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 10 {
 		t.Fatalf("schema_version = %d, %v", v, err)
 	}
 	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {
@@ -280,6 +303,7 @@ func TestMigrateRecentPRs(t *testing.T) {
 	for _, q := range []string{`DROP TABLE recent_prs`, `ALTER TABLE proposals DROP COLUMN agent_anchor`,
 		`DROP TABLE settings`, `DROP TABLE pr_models`, `ALTER TABLE messages DROP COLUMN model`,
 		`ALTER TABLE proposals DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN suggestion`, `ALTER TABLE drafts DROP COLUMN original_suggestion`,
+		`ALTER TABLE proposals DROP COLUMN side_remark`, `ALTER TABLE threads DROP COLUMN fresh`,
 		`UPDATE meta SET value = '5' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)

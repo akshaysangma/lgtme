@@ -129,9 +129,9 @@ nothing gets posted unless you agree. LGTMe is not another review bot.
 | **Design view of a PR:** ask the agent for the "program design" of the change (new types, signatures, the call flow it touches), so the reviewer sees the shape before the lines. "Explain the design" in the PR header; the Design panel groups types, interfaces, functions and config with added/changed/removed badges, shows the call flow as numbered steps and design concerns with "Ask about this"; every item jumps to its lines; marked outdated after new commits, with Refresh | Done |
 | **Check against intent:** compare the PR with its linked issue or plan, and flag where the code does more, less or something different | Phase 2 |
 | **Test sanity check:** with your permission, check that the new tests actually fail on the base commit. A test that passes either way proves nothing | Phase 2 |
-| Turn an agent's side remark ("not part of your question…") into a finding with one click | Phase 2 |
+| Turn an agent's side remark ("not part of your question…") into a finding with one click: the agent proposes it as a finding labelled "side remark" | Done |
 | **Claim checking:** check the PR description's claims against the code; show existing GitHub review threads (reply, resolve) and **Verify** an author's "fixed in …"; **Double-check** the agent's own unverified statements | Phase 2 |
-| "Fresh context" second opinion (ask without the PR session's history) | Phase 2 |
+| "Fresh context" second opinion (ask without the PR session's history): "Ask fresh" on the selection bar asks in a new, one-question session; the answer is labelled "fresh context" | Done |
 
 ## 7. Learning your review style (phase 3)
 
