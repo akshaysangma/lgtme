@@ -18,7 +18,15 @@
 //	[crash]           stream, then exit 101 with a panic on stderr
 //	[unauthorized]    fail the turn with HTTP 401
 //	[limit]           fail the turn with usageLimitExceeded
+//	[model]           answer "model: <the thread's model>"
+//	[recall]          answer "history: <the thread's earlier prompts, joined by |>"
+//	[reroute]         reroute the turn to gpt-safe (model/rerouted)
 //	anything else     answer "echo: <text>"
+//
+// Models: model/list pages through gpt-default (the default), gpt-mini and
+// gpt-big. A thread starts on thread/start's model (else gpt-default) and
+// keeps it across resumes; turn/start's model switches it for this and later
+// turns. A model with "bogus" in its name fails the turn with modelNotFound.
 //
 // Settings:
 //
@@ -100,6 +108,7 @@ type fakeCodex struct {
 	replies map[string]chan json.RawMessage
 	seq     int
 	thread  string
+	history []string
 	// interrupt receives turn/interrupt requests for the running turn.
 	interrupt chan struct{}
 }
@@ -164,6 +173,9 @@ func (f *fakeCodex) request(id json.RawMessage, method string, raw json.RawMessa
 			}
 		}
 		f.thread = thread
+		if m := str("model"); m != "" {
+			setThreadModel(thread, m)
+		}
 		approval := p["approvalPolicy"]
 		if approval == nil {
 			approval = "on-request"
@@ -172,7 +184,18 @@ func (f *fakeCodex) request(id json.RawMessage, method string, raw json.RawMessa
 		if sandbox == "" {
 			sandbox = "readOnly"
 		}
-		f.reply(id, map[string]any{"thread": map[string]any{"id": thread}, "approvalPolicy": approval, "sandbox": map[string]any{"type": sandbox}, "instructionSources": []string{}})
+		f.reply(id, map[string]any{"thread": map[string]any{"id": thread}, "approvalPolicy": approval, "sandbox": map[string]any{"type": sandbox}, "instructionSources": []string{}, "model": threadModel(thread)})
+	case "model/list":
+		all := []map[string]any{
+			{"id": "gpt-default", "model": "gpt-default", "displayName": "GPT Default", "description": "Balanced", "hidden": false, "isDefault": true},
+			{"id": "gpt-mini", "model": "gpt-mini", "displayName": "GPT Mini", "description": "Fast", "hidden": false, "isDefault": false},
+			{"id": "gpt-big", "model": "gpt-big", "displayName": "GPT Big", "description": "", "hidden": false, "isDefault": false},
+		}
+		if str("cursor") == "p2" {
+			f.reply(id, map[string]any{"data": all[2:], "nextCursor": nil})
+			return
+		}
+		f.reply(id, map[string]any{"data": all[:2], "nextCursor": "p2"})
 	case "turn/start":
 		f.mu.Lock()
 		f.seq++
@@ -183,7 +206,22 @@ func (f *fakeCodex) request(id json.RawMessage, method string, raw json.RawMessa
 		input, _ := p["input"].([]any)
 		first, _ := input[0].(map[string]any)
 		text, _ := first["text"].(string)
-		go f.scenario(turn, text, f.interrupt)
+		model := str("model")
+		if model != "" && !strings.Contains(model, "bogus") {
+			setThreadModel(f.thread, model) // kept for later turns
+		}
+		f.mu.Lock()
+		history := strings.Join(f.history, "|")
+		f.history = append(f.history, text)
+		f.mu.Unlock()
+		if strings.Contains(model, "bogus") {
+			go func() {
+				f.notify("turn/started", map[string]any{"threadId": f.thread, "turn": map[string]any{"id": turn, "status": "inProgress"}})
+				f.done(turn, "failed", map[string]any{"message": "The model `" + model + "` does not exist or you do not have access to it.", "codexErrorInfo": "modelNotFound"})
+			}()
+			return
+		}
+		go f.scenario(turn, text, history, f.interrupt)
 	case "turn/interrupt":
 		f.reply(id, map[string]any{})
 		select {
@@ -221,13 +259,43 @@ func marker(text string) (verb, arg string) {
 		}
 		verb, arg, _ = strings.Cut(rest[:j], ":")
 		switch verb {
-		case "stream", "approve", "network", "edit", "permissions", "mcp", "hang", "stuck", "crash", "unauthorized", "limit":
+		case "stream", "approve", "network", "edit", "permissions", "mcp", "hang", "stuck", "crash", "unauthorized", "limit", "model", "recall", "reroute":
 			return verb, arg
 		}
 	}
 }
 
-func (f *fakeCodex) scenario(turn, prompt string, interrupt chan struct{}) {
+// Threads' models, kept in a file next to FAKE_CODEX_LOG so they survive a
+// restart (as Codex keeps them in the thread's rollout); in memory otherwise.
+var threadModels sync.Map
+
+func modelFile(thread string) string {
+	if p := os.Getenv("FAKE_CODEX_LOG"); p != "" {
+		return p + ".model-" + thread
+	}
+	return ""
+}
+
+func setThreadModel(thread, model string) {
+	threadModels.Store(thread, model)
+	if p := modelFile(thread); p != "" {
+		_ = os.WriteFile(p, []byte(model), 0o600) // #nosec G306 G703 -- a test's temp file
+	}
+}
+
+func threadModel(thread string) string {
+	if m, ok := threadModels.Load(thread); ok {
+		return m.(string)
+	}
+	if p := modelFile(thread); p != "" {
+		if b, err := os.ReadFile(p); err == nil { // #nosec G304 G703 -- a test's temp file
+			return string(b)
+		}
+	}
+	return "gpt-default"
+}
+
+func (f *fakeCodex) scenario(turn, prompt, history string, interrupt chan struct{}) {
 	verb, arg := marker(prompt)
 	f.notify("turn/started", map[string]any{"threadId": f.thread, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 	switch verb {
@@ -306,6 +374,18 @@ func (f *fakeCodex) scenario(turn, prompt string, interrupt chan struct{}) {
 		f.done(turn, "failed", map[string]any{"message": "unexpected status 401 Unauthorized", "codexErrorInfo": map[string]any{"httpConnectionFailed": map[string]any{"httpStatusCode": 401}}})
 	case "limit":
 		f.done(turn, "failed", map[string]any{"message": "You've hit your usage limit", "codexErrorInfo": "usageLimitExceeded"})
+	case "model":
+		f.delta(turn, "m1", "model: "+threadModel(f.thread))
+		f.done(turn, "completed", nil)
+	case "recall":
+		f.delta(turn, "m1", "history: "+history)
+		f.done(turn, "completed", nil)
+	case "reroute":
+		from := threadModel(f.thread)
+		setThreadModel(f.thread, "gpt-safe")
+		f.notify("model/rerouted", map[string]any{"threadId": f.thread, "turnId": turn, "fromModel": from, "toModel": "gpt-safe", "reason": "highRiskCyberActivity"})
+		f.delta(turn, "m1", "rerouted")
+		f.done(turn, "completed", nil)
 	default:
 		f.delta(turn, "m1", "echo: "+prompt)
 		f.done(turn, "completed", nil)

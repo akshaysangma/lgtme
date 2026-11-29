@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/prs/{owner}/{repo}/{number}/events", s.handleEvents)
 	api("POST /api/prs/{owner}/{repo}/{number}/threads", s.handleCreateThread)
 	api("POST /api/prs/{owner}/{repo}/{number}/design", s.handleDesign)
+	api("PUT /api/prs/{owner}/{repo}/{number}/model", s.handleModel)
 	api("POST /api/prs/{owner}/{repo}/{number}/drafts", s.handleCreateDraft)
 	api("POST /api/prs/{owner}/{repo}/{number}/submit", s.handleSubmit)
 	api("GET /api/prs/{owner}/{repo}/{number}/file", s.handleFile)
@@ -443,6 +444,30 @@ func (s *Server) handleDesign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, t)
+}
+
+// handleModel chooses the model for a PR (null: follow the default; "": the
+// agent's own default), optionally saving it as the default for the agent.
+func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req struct {
+		Model      *string `json:"model"`
+		SetDefault bool    `json:"setDefault"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	info, err := s.App.ChooseModel(r.Context(), ref, req.Model, req.SetDefault)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {

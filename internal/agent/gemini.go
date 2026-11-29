@@ -172,7 +172,6 @@ func (g *Gemini) Open(ctx context.Context, spec Spec) (Session, error) {
 	}
 	env := agentEnv(os.Environ(), geminiEnvKeep)
 	args := geminiArgs(g.help(ctx, env), spec, flag)
-	spec.Model = "" // passed as a flag
 	return openACP(ctx, acpAgent{
 		name:   g.Name(),
 		binary: bin,
@@ -182,5 +181,6 @@ func (g *Gemini) Open(ctx context.Context, spec Spec) (Session, error) {
 		mode:   mode,
 		// Gemini CLI lists MCP tools under their own names.
 		renameTools: true,
+		modelFlag:   true,
 	}, spec)
 }

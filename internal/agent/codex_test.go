@@ -549,6 +549,7 @@ func TestClassifyCodex(t *testing.T) {
 		`"serverOverloaded"`:                                       "overloaded",
 		`{"responseTooManyFailedAttempts":{"httpStatusCode":503}}`: "overloaded",
 		`"contextWindowExceeded"`:                                  "other",
+		`"modelNotFound"`:                                          "model",
 		`null`:                                                     "other",
 		`{"httpConnectionFailed":{"httpStatusCode":null}}`:         "other",
 	} {
@@ -572,5 +573,76 @@ func TestCodexEnv(t *testing.T) {
 		if strings.Contains(env, bad+"=") {
 			t.Errorf("env keeps %s: %s", bad, env)
 		}
+	}
+}
+
+// Codex lists its models (model/list, every page) and switches on the next
+// turn/start, in the same thread; the model sticks for later turns.
+func TestCodexModels(t *testing.T) {
+	bin, sent := fakeCodexEnv(t)
+	spec := codexSpec(t)
+	spec.Model = ""
+	c := &Codex{Binary: bin}
+	sess := openCodex(t, c, spec)
+	m := sess.(ModelLister).Models()
+	if len(m.Available) != 3 || m.Available[1] != (Model{ID: "gpt-mini", Name: "GPT Mini", Description: "Fast"}) ||
+		m.Default != "gpt-default" || m.Current != "gpt-default" || m.Switch != SwitchLive || !m.Custom {
+		t.Fatalf("models = %+v", m)
+	}
+	if res, _, err := codexAsk(t, sess, "first question"); err != nil || res.Model != "gpt-default" {
+		t.Fatalf("first = %+v, %v", res, err)
+	}
+	if err := sess.(ModelSetter).SetModel(context.Background(), "gpt-mini"); err != nil {
+		t.Fatal(err)
+	}
+	if res, _, err := codexAsk(t, sess, "[model]"); err != nil || res.Text != "model: gpt-mini" || res.Model != "gpt-mini" {
+		t.Fatalf("after switch = %+v, %v", res, err)
+	}
+	if res, _, _ := codexAsk(t, sess, "[recall]"); !strings.Contains(res.Text, "first question") || res.Model != "gpt-mini" {
+		t.Fatalf("thread lost: %+v", res)
+	}
+	turns := sentMessages(t, sent, "turn/start")
+	if len(turns) != 3 || turns[0]["model"] != nil || turns[1]["model"] != "gpt-mini" || turns[2]["model"] != nil {
+		t.Fatalf("turn/start models = %v, %v, %v", turns[0]["model"], turns[1]["model"], turns[2]["model"])
+	}
+	for _, tr := range turns {
+		if tr["threadId"] != "thr-new" {
+			t.Fatalf("a switch changed the thread: %v", tr["threadId"])
+		}
+	}
+	if n := len(sentMessages(t, sent, "initialize")); n != 1 {
+		t.Fatalf("Codex restarted for a switch (%d starts)", n)
+	}
+	// "" is Codex's default.
+	if err := sess.(ModelSetter).SetModel(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if res, _, _ := codexAsk(t, sess, "[model]"); res.Text != "model: gpt-default" {
+		t.Fatalf("back to default = %+v", res)
+	}
+	// An unknown model fails the turn as a model error; the session stays.
+	if err := sess.(ModelSetter).SetModel(context.Background(), "bogus-1"); err != nil {
+		t.Fatal(err)
+	}
+	if res, _, err := codexAsk(t, sess, "hello"); err != nil || res.ErrorKind != "model" || !strings.Contains(res.Error, "does not exist") {
+		t.Fatalf("unknown model = %+v, %v", res, err)
+	}
+	if cur := sess.(ModelLister).Models().Current; cur != "gpt-default" {
+		t.Fatalf("current after a refused model = %q", cur)
+	}
+	// Codex may reroute a turn to another model.
+	if err := sess.(ModelSetter).SetModel(context.Background(), "gpt-big"); err != nil {
+		t.Fatal(err)
+	}
+	if res, _, _ := codexAsk(t, sess, "[reroute]"); res.Model != "gpt-safe" {
+		t.Fatalf("rerouted = %+v", res)
+	}
+	sess.Close()
+
+	// A resumed thread reports the model it was left on.
+	spec.ResumeID = "thr-new"
+	sess = openCodex(t, c, spec)
+	if cur := sess.(ModelLister).Models().Current; cur != "gpt-safe" {
+		t.Fatalf("resumed on %q", cur)
 	}
 }

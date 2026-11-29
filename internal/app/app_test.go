@@ -194,7 +194,13 @@ func newEnv(t *testing.T, author string) *env {
 	}
 	t.Cleanup(a.Close)
 	h.app = a
-	// The fake agent's WebFetch needs approval: deny it when it appears.
+	autoAnswer(a)
+	return &env{app: a, h: h, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head, ghHead: &ghHead}
+}
+
+// autoAnswer answers the fake agent's permission prompts (its WebFetch needs
+// approval) with autoAllow, unless manualPerms is set.
+func autoAnswer(a *App) {
 	go func() {
 		for {
 			a.permMu.Lock()
@@ -215,7 +221,6 @@ func newEnv(t *testing.T, author string) *env {
 			}
 		}
 	}()
-	return &env{app: a, h: h, ref: github.PRRef{Owner: "o", Repo: "r", Number: 1}, head: head, ghHead: &ghHead}
 }
 
 // waitFor polls cond until it's true or the deadline passes.

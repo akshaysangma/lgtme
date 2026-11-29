@@ -289,7 +289,7 @@ func (a *App) finish(ps *prState, m *store.Message, status, errText string, res 
 	c := snapshot(m)
 	c.Status, c.Error = status, errText
 	if res != nil {
-		c.CostUSD = res.CostUSD
+		c.CostUSD, c.Model = res.CostUSD, res.Model
 		if strings.TrimSpace(c.Text) == "" && status == "done" {
 			c.Text = res.Text
 		}
@@ -340,6 +340,7 @@ func (a *App) run(ps *prState, j *job) {
 	}
 
 	res, err := a.turn(ctx, ps, j, m)
+	var modelErr *agent.ModelError
 	if errors.Is(err, agent.ErrSessionLost) {
 		// The agent no longer has the session: start a new one and retry once.
 		ps.closeSession()
@@ -353,12 +354,16 @@ func (a *App) run(ps *prState, j *job) {
 		ps.closeSession()
 		res, err = a.turn(ctx, ps, j, m)
 	}
-	if err != nil {
+	if err != nil && !errors.As(err, &modelErr) {
 		// Whatever failed, don't reuse this process: the next question opens
-		// (and resumes) a fresh one.
+		// (and resumes) a fresh one. A refused model leaves it usable.
 		ps.closeSession()
 	}
 	switch {
+	case modelErr != nil:
+		a.setModelErr(ps, modelErr.Msg)
+		a.setAgentState(ps, "idle", "")
+		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), "model", modelErr.Msg), nil)
 	case err != nil && ctx.Err() == nil:
 		kind := "other"
 		if errors.Is(err, agent.ErrAgentNotFound) {
@@ -370,9 +375,13 @@ func (a *App) run(ps *prState, j *job) {
 		a.setAgentState(ps, "idle", "")
 		a.finish(ps, m, "stopped", "Stopped", &res)
 	case res.IsError:
+		if res.ErrorKind == "model" {
+			a.setModelErr(ps, res.Error)
+		}
 		a.setAgentState(ps, "idle", "")
 		a.finish(ps, m, "error", friendlyAgentError(a.cfg.Harness.Name(), res.ErrorKind, res.Error), &res)
 	default:
+		a.setModelErr(ps, "")
 		a.setAgentState(ps, "idle", "")
 		a.finish(ps, m, "done", "", &res)
 	}
@@ -426,6 +435,13 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 			a.log.Info("agent notice", "pr", ps.key, "text", ev.Text)
 		}
 	})
+	if res.Model == "" {
+		// The agent didn't say: record the model LGTMe asked for.
+		ps.mu.Lock()
+		res.Model = ps.sessModel
+		ps.mu.Unlock()
+	}
+	a.noteModels(sess)
 	if err == nil && !res.IsError && toldHead != "" {
 		// Record the head the agent was told about, not the current one: if the
 		// head moved during the turn, the next question announces it.
@@ -444,10 +460,39 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, string, error) {
 	ps.sessMu.Lock()
 	defer ps.sessMu.Unlock()
+	if err := a.ensurePRModel(ctx, ps); err != nil {
+		return nil, "", "", err
+	}
+	want := a.wantedModel(ps)
 	ps.mu.Lock()
-	sess, home, co, meta, files, sessHead := ps.sess, ps.home, ps.checkout, ps.meta, ps.files, ps.sessHead
+	sess, home, co, meta, files, sessHead, sessModel := ps.sess, ps.home, ps.checkout, ps.meta, ps.files, ps.sessHead, ps.sessModel
 	ps.mu.Unlock()
 
+	if sess != nil && sessModel != want {
+		// The model changed since the session opened: switch the running
+		// session, or reopen it (resuming the conversation) with the new one.
+		err := agent.ErrModelRestart
+		if ms, ok := sess.(agent.ModelSetter); ok {
+			err = ms.SetModel(ctx, want)
+		}
+		switch {
+		case err == nil:
+			a.log.Info("agent model switched", "pr", ps.key, "model", want)
+			ps.mu.Lock()
+			ps.sessModel, ps.modelErr = want, ""
+			ps.mu.Unlock()
+			a.noteModels(sess)
+		case errors.Is(err, agent.ErrModelRestart):
+			a.log.Info("reopening the agent session for another model", "pr", ps.key, "model", want)
+			ps.mu.Lock()
+			ps.sess = nil
+			ps.mu.Unlock()
+			_ = sess.Close()
+			sess = nil
+		default:
+			return nil, "", "", err
+		}
+	}
 	if sess == nil {
 		a.setAgentState(ps, "starting", "")
 		stored, err := a.cfg.Store.AgentSession(ctx, ps.key, a.cfg.Harness.ID())
@@ -462,12 +507,16 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 			Cwd:          home.Dir,
 			Worktree:     co.Dir,
 			Instructions: prompt.Instructions(ps.ref.Owner, ps.ref.Repo, ps.ref.Number, co.Dir),
-			Model:        a.cfg.Model,
+			Model:        want,
 			Bridge:       a.cfg.BridgeCommand(ps.key),
 			Approve: func(ctx context.Context, tool string, input map[string]any) (bool, string) {
 				return a.approve(ctx, ps.key, tool, input)
 			},
 		})
+		var me *agent.ModelError
+		if errors.As(err, &me) {
+			return nil, "", "", err
+		}
 		if err != nil {
 			a.setAgentState(ps, "error", err.Error())
 			return nil, "", "", err
@@ -476,8 +525,9 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		// before the first answer completes.
 		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.cfg.Harness.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: sessHead})
 		ps.mu.Lock()
-		ps.sess, ps.sessHead = sess, sessHead
+		ps.sess, ps.sessHead, ps.sessModel = sess, sessHead, want
 		ps.mu.Unlock()
+		a.noteModels(sess)
 	}
 	if sessHead == meta.HeadSHA {
 		return sess, "", "", nil
@@ -550,6 +600,8 @@ func friendlyAgentError(agentName, kind, detail string) string {
 		return agentName + " hit a usage or rate limit. Your drafts are safe; try again later. Details: " + detail
 	case "overloaded":
 		return agentName + "'s model service is overloaded right now. Try again in a moment."
+	case "model":
+		return agentName + " couldn't use that model. Pick another one in the model menu at the top, then ask again. Details: " + detail
 	}
 	if kind == "not_found" || strings.Contains(detail, "executable file not found") {
 		return agentName + " isn't installed or isn't on PATH."

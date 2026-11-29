@@ -133,6 +133,10 @@ type codexSession struct {
 	stale bool
 
 	mu        sync.Mutex
+	model     string                        // the thread's model, as Codex last reported it
+	want      string                        // the model to send with the next turn/start ("" = keep)
+	models    []Model                       // from model/list
+	defModel  string                        // model/list's default
 	turnCtx   context.Context               // running turn, for approvals; nil between turns
 	files     map[string][]codexChange      // proposed file changes by item id
 	approvals map[string]context.CancelFunc // pending approvals by request id
@@ -250,6 +254,7 @@ func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) err
 		ApprovalPolicy     json.RawMessage       `json:"approvalPolicy"`
 		Sandbox            struct{ Type string } `json:"sandbox"`
 		InstructionSources []string              `json:"instructionSources"`
+		Model              string                `json:"model"`
 	}
 	if err := s.conn.Call(ctx, method, params, &resp); err != nil {
 		var rerr *codexapp.RPCError
@@ -265,6 +270,8 @@ func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) err
 		return fmt.Errorf("codex %s returned no thread id", method)
 	}
 	s.threadID = resp.Thread.ID
+	s.model = resp.Model
+	s.listModels(ctx)
 	s.mode = "default"
 	if respect {
 		var approval string
@@ -276,9 +283,88 @@ func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) err
 			s.mode = "dontAsk"
 		}
 	}
-	s.log.Info("codex thread ready", "thread", s.threadID, "resumed", spec.ResumeID != "",
+	s.log.Info("codex thread ready", "thread", s.threadID, "resumed", spec.ResumeID != "", "model", s.model,
 		"mode", s.mode, "approval", string(resp.ApprovalPolicy), "sandbox", resp.Sandbox.Type,
 		"instructions", resp.InstructionSources, "loggedIn", s.loggedIn)
+	return nil
+}
+
+// listModels reads Codex's model picker list (model/list, every page). A
+// failure leaves the list empty: any name can still be typed.
+func (s *codexSession) listModels(ctx context.Context) {
+	var models []Model
+	def, cursor := "", ""
+	for page := 0; page < 10; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var resp struct {
+			Data []struct {
+				ID          string `json:"id"`
+				Model       string `json:"model"`
+				DisplayName string `json:"displayName"`
+				Description string `json:"description"`
+				Hidden      bool   `json:"hidden"`
+				IsDefault   bool   `json:"isDefault"`
+			} `json:"data"`
+			NextCursor *string `json:"nextCursor"`
+		}
+		if err := s.conn.Call(ctx, "model/list", params, &resp); err != nil {
+			s.log.Info("couldn't list Codex's models; names can still be typed", "err", err)
+			return
+		}
+		for _, m := range resp.Data {
+			id := m.Model
+			if id == "" {
+				id = m.ID
+			}
+			if m.Hidden || id == "" {
+				continue
+			}
+			models = append(models, Model{ID: id, Name: m.DisplayName, Description: m.Description})
+			if m.IsDefault {
+				def = id
+			}
+		}
+		if resp.NextCursor == nil || *resp.NextCursor == "" {
+			break
+		}
+		cursor = *resp.NextCursor
+	}
+	s.mu.Lock()
+	s.models, s.defModel = models, def
+	s.mu.Unlock()
+}
+
+// Models lists Codex's models. A switch is live: turn/start takes the model
+// for that turn and the ones after it, in the same thread.
+func (s *codexSession) Models() Models {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Models{Available: s.models, Current: s.model, Default: s.defModel, Custom: true, Switch: SwitchLive}
+}
+
+// SetModel makes the next turn (and the ones after it) use model. "" is
+// Codex's default from model/list; if that isn't known, the thread must be
+// reopened without a model.
+func (s *codexSession) SetModel(_ context.Context, model string) error {
+	if !s.turnMu.TryLock() {
+		return ErrBusy
+	}
+	defer s.turnMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if model == "" {
+		model = s.defModel
+	}
+	if model == "" {
+		return ErrModelRestart
+	}
+	s.want = model
+	if model == s.model {
+		s.want = ""
+	}
 	return nil
 }
 
@@ -330,14 +416,37 @@ func (s *codexSession) Ask(ctx context.Context, prompt string, on func(Event)) (
 		} `json:"turn"`
 	}
 	input := []map[string]any{{"type": "text", "text": prompt}}
-	if err := s.conn.Call(sctx, "turn/start", map[string]any{"threadId": s.threadID, "input": input}, &start); err != nil {
+	params := map[string]any{"threadId": s.threadID, "input": input}
+	s.mu.Lock()
+	want := s.want
+	s.mu.Unlock()
+	if want != "" {
+		// Kept by Codex for later turns too.
+		params["model"] = want
+	}
+	if err := s.conn.Call(sctx, "turn/start", params, &start); err != nil {
 		if e := s.conn.Err(); e != nil {
 			return deadResult("", e)
+		}
+		var rerr *codexapp.RPCError
+		if want != "" && errors.As(err, &rerr) && (rerr.Code == codexapp.CodeInvalidRequest || rerr.Code == codexapp.CodeInvalidParams) {
+			return Result{IsError: true, ErrorKind: "model", Error: rerr.Message}, nil
 		}
 		return Result{IsError: true, ErrorKind: "other", Error: err.Error()}, fmt.Errorf("codex turn/start: %w", err)
 	}
 	t := &codexTurn{s: s, id: start.Turn.ID, on: on, streamed: map[string]bool{}, tools: map[string]bool{}}
-	return t.run(ctx)
+	res, err := t.run(ctx)
+	s.mu.Lock()
+	if want != "" && s.want == want && err == nil && res.ErrorKind != "model" {
+		s.model, s.want = want, ""
+	}
+	res.Model = s.model
+	if t.rerouted != "" {
+		// Codex answered this turn with another model.
+		res.Model = t.rerouted
+	}
+	s.mu.Unlock()
+	return res, err
 }
 
 // deadResult reports that the process is gone; reopening resumes the thread.
@@ -365,6 +474,7 @@ type codexTurn struct {
 	lastItem string          // agent message item the text came from last
 	streamed map[string]bool // agent message items that sent deltas
 	tools    map[string]bool // tool items announced with ToolStart
+	rerouted string          // the model Codex rerouted this turn to (model/rerouted)
 }
 
 func (t *codexTurn) run(ctx context.Context) (Result, error) {
@@ -481,6 +591,14 @@ func (t *codexTurn) note(n codexapp.Notification) (res Result, fin bool) {
 		if p.WillRetry && json.Unmarshal(p.Error, &e) == nil {
 			t.on(Event{Kind: Notice, Text: "The model API had a problem; retrying (" + e.Message + ")…"})
 		}
+	case "model/rerouted":
+		var r struct {
+			ToModel string `json:"toModel"`
+		}
+		if json.Unmarshal(n.Params, &r) == nil && r.ToModel != "" {
+			t.rerouted = r.ToModel
+			t.on(Event{Kind: Notice, Text: "Codex answered with " + r.ToModel + " instead"})
+		}
 	case "turn/completed":
 		if p.Turn.ID != t.id {
 			return Result{}, false
@@ -587,6 +705,8 @@ func classifyCodex(info json.RawMessage) string {
 			return "rate_limit"
 		case "serverOverloaded", "internalServerError":
 			return "overloaded"
+		case "modelNotFound":
+			return "model"
 		}
 		return "other"
 	}

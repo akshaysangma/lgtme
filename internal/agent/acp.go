@@ -30,6 +30,10 @@ type acpAgent struct {
 	// cancelGrace is how long a cancelled turn may take to end before the
 	// process is killed.
 	cancelGrace time.Duration
+	// modelFlag: args already carry spec.Model (Gemini CLI's --model), so the
+	// model isn't set over ACP when the session opens, and a session that
+	// can't switch live is restarted with the new flag instead.
+	modelFlag bool
 }
 
 const (
@@ -95,20 +99,23 @@ func (s *acpSession) open(ctx context.Context) error {
 	}
 	sctx, cancel2 := context.WithTimeout(ctx, acpSessionTimeout)
 	defer cancel2()
+	var info acp.SessionInfo
+	s.canResume = init.Supports("resume") || init.AgentCapabilities.LoadSession
 	if s.spec.ResumeID == "" {
-		s.id, err = s.c.NewSession(sctx, p)
+		info, err = s.c.NewSession(sctx, p)
 		if err != nil {
 			return s.openErr("session/new", err)
 		}
+		s.id = info.SessionID
 	} else {
 		p.SessionID = s.spec.ResumeID
 		switch {
 		case init.Supports("resume"):
-			err = s.c.ResumeSession(sctx, p, false)
+			info, err = s.c.ResumeSession(sctx, p, false)
 		case init.AgentCapabilities.LoadSession:
 			// session/load replays the history first; nobody is subscribed
 			// yet, so the replay is dropped.
-			err = s.c.ResumeSession(sctx, p, true)
+			info, err = s.c.ResumeSession(sctx, p, true)
 		default:
 			return ErrSessionLost
 		}
@@ -123,17 +130,138 @@ func (s *acpSession) open(ctx context.Context) error {
 		}
 		s.id = s.spec.ResumeID
 	}
-	if s.spec.Model != "" {
-		err := s.c.Call(sctx, "session/set_config_option", map[string]any{"sessionId": s.id, "configId": "model", "value": s.spec.Model}, nil)
-		var re *acp.RPCError
-		if errors.As(err, &re) && re.Code == acp.CodeMethodNotFound {
-			err = s.c.Call(sctx, "session/set_model", map[string]any{"sessionId": s.id, "modelId": s.spec.Model}, nil)
+	if m, ok := info.Model(); ok {
+		s.models, s.haveModels = m, true
+		// A new session starts on the agent's own default, unless a --model
+		// flag chose another.
+		if s.spec.ResumeID == "" && (s.spec.Model == "" || !s.cfg.modelFlag) {
+			s.defaultModel = m.Current
 		}
-		if err != nil {
-			return fmt.Errorf("%s couldn't switch to model %q: %w", s.cfg.name, s.spec.Model, err)
+	}
+	if s.spec.Model != "" && !s.cfg.modelFlag && (!s.haveModels || s.models.Current != s.spec.Model) {
+		if err := s.setModel(sctx, s.spec.Model); err != nil {
+			return s.modelErr(s.spec.Model, err)
 		}
 	}
 	return nil
+}
+
+// errNoLiveSwitch: the agent has no way to change a running session's model.
+var errNoLiveSwitch = errors.New("the agent can't change the model of a running session")
+
+func methodNotFound(err error) bool {
+	var re *acp.RPCError
+	return errors.As(err, &re) && re.Code == acp.CodeMethodNotFound
+}
+
+// setModel switches the session's model over ACP: session/set_config_option
+// when the agent reports a model config option (or nothing), else the
+// unstable session/set_model.
+func (s *acpSession) setModel(ctx context.Context, model string) error {
+	s.mu.Lock()
+	ms, have := s.models, s.haveModels
+	s.mu.Unlock()
+	if !have || ms.ConfigID != "" {
+		id := ms.ConfigID
+		if id == "" {
+			id = "model"
+		}
+		opts, err := s.c.SetConfigOption(ctx, s.id, id, model)
+		if err == nil {
+			s.mu.Lock()
+			if m, ok := acp.ModelOption(opts); ok {
+				s.models, s.haveModels = m, true
+			} else {
+				s.models.Current = model
+			}
+			s.mu.Unlock()
+			return nil
+		}
+		if !methodNotFound(err) {
+			return err
+		}
+	}
+	err := s.c.SetModel(ctx, s.id, model)
+	if methodNotFound(err) {
+		s.mu.Lock()
+		s.noLive = true
+		s.mu.Unlock()
+		return errNoLiveSwitch
+	}
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.models.Current = model
+	s.mu.Unlock()
+	return nil
+}
+
+// SetModel switches the model for the next questions. "" is the agent's own
+// default, when the agent reported it; otherwise (and when the agent can't
+// switch a running session but takes --model) the session must be reopened.
+func (s *acpSession) SetModel(ctx context.Context, model string) error {
+	if !s.turnMu.TryLock() {
+		return ErrBusy
+	}
+	defer s.turnMu.Unlock()
+	s.mu.Lock()
+	if model == "" {
+		model = s.defaultModel
+	}
+	s.mu.Unlock()
+	if model == "" {
+		return ErrModelRestart
+	}
+	ctx, cancel := context.WithTimeout(ctx, acpInitTimeout)
+	defer cancel()
+	err := s.setModel(ctx, model)
+	if errors.Is(err, errNoLiveSwitch) && s.cfg.modelFlag {
+		return ErrModelRestart
+	}
+	if err != nil {
+		return s.modelErr(model, err)
+	}
+	return nil
+}
+
+// modelErr explains a failed switch. Refusals become *ModelError; a dead
+// process or a timeout stays what it is.
+func (s *acpSession) modelErr(model string, err error) error {
+	var re *acp.RPCError
+	switch {
+	case errors.Is(err, errNoLiveSwitch):
+		return &ModelError{Model: model, Msg: s.cfg.name + " can't change models from LGTMe"}
+	case errors.As(err, &re):
+		return &ModelError{Model: model, Msg: fmt.Sprintf("%s refused the model %q: %s", s.cfg.name, model, re.Message)}
+	case errors.Is(err, acp.ErrExited):
+		return fmt.Errorf("%w: %w", ErrSessionDead, err)
+	}
+	return fmt.Errorf("%s couldn't switch to the model %q: %w", s.cfg.name, model, err)
+}
+
+// Models reports the models the agent listed for this session.
+func (s *acpSession) Models() Models {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := Models{Current: s.models.Current, Default: s.defaultModel}
+	for _, o := range s.models.Available {
+		out.Available = append(out.Available, Model{ID: o.Value, Name: o.Name, Description: o.Description})
+	}
+	switch {
+	case s.haveModels && !s.noLive:
+		out.Switch = SwitchLive
+	case s.cfg.modelFlag && s.canResume:
+		out.Switch = SwitchResume
+	case s.cfg.modelFlag:
+		out.Switch = SwitchNew
+	case s.noLive:
+		out.Switch = SwitchNone
+	}
+	// A select config option takes only its listed values; the unstable
+	// models object (Gemini CLI) takes any name the agent knows.
+	out.Custom = out.Switch != SwitchNone && (!s.haveModels || s.models.ConfigID == "")
+	return out
 }
 
 func (s *acpSession) openErr(step string, err error) error {
@@ -159,12 +287,18 @@ type acpSession struct {
 
 	turnMu       sync.Mutex
 	instructions string // sent with the first question, then cleared
+	canResume    bool   // the agent can resume or load sessions
 
 	mu        sync.Mutex
 	turnCtx   context.Context // the running turn's context, for permission prompts
 	denied    bool            // a permission was refused during this turn
 	cost      float64         // the session's total cost so far, as last reported
 	costKnown bool            // cost is a valid baseline (false for a resumed session until reported)
+
+	models       acp.ModelState // as the agent last reported them
+	haveModels   bool
+	defaultModel string // the agent's own default ("" unknown)
+	noLive       bool   // the agent has no session/set_config_option or session/set_model
 }
 
 func (s *acpSession) ID() string { return s.id }
@@ -311,6 +445,12 @@ func (s *acpSession) Ask(ctx context.Context, prompt string, on func(Event)) (Re
 		case "tool_call", "tool_call_update":
 			s.toolEvent(tools, *u.ToolCall, on)
 			toolSince = true
+		case "config_option_update":
+			if m, ok := acp.ModelOption(u.ConfigOptions); ok {
+				s.mu.Lock()
+				s.models, s.haveModels = m, true
+				s.mu.Unlock()
+			}
 		case "usage_update":
 			if u.Cost != nil {
 				s.mu.Lock()
@@ -396,7 +536,9 @@ func (s *acpSession) toolEvent(tools map[string]*toolState, u acp.ToolCall, on f
 }
 
 func (s *acpSession) result(ctx context.Context, pr acp.PromptResult, err error, text string, cost float64, denied bool, on func(Event)) (Result, error) {
-	out := Result{Text: text, CostUSD: cost}
+	s.mu.Lock()
+	out := Result{Text: text, CostUSD: cost, Model: s.models.Current}
+	s.mu.Unlock()
 	var re *acp.RPCError
 	switch {
 	case err == nil:

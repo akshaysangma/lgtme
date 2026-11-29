@@ -16,6 +16,7 @@ const KEYS: [string, string][] = [
   ["s", "Split view: old and new side by side (on or off)"],
   ["n / p", "Next / previous AI thread"],
   ["d", "Open or close drafts"],
+  ["m", "Choose the AI model for this PR"],
   [`${modKey()} + Enter`, "Send in a question, reply or comment box"],
   ["Esc", "Close · clear the selection"],
 ];

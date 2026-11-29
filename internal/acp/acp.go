@@ -5,7 +5,8 @@
 //
 // The client covers what LGTMe needs: initialize, session/new, session/load
 // and session/resume, session/prompt with streamed session/update
-// notifications, session/cancel, and session/request_permission. Other
+// notifications, session/cancel, session/request_permission, and switching
+// models (session/set_config_option, or the unstable session/set_model). Other
 // requests from the agent (file system, terminals) are refused: LGTMe doesn't
 // advertise them.
 package acp
@@ -435,27 +436,25 @@ type SessionParams struct {
 	MCPServers            []MCPServer `json:"mcpServers"`
 }
 
-// NewSession creates a session and returns its id.
-func (c *Client) NewSession(ctx context.Context, p SessionParams) (string, error) {
+// NewSession creates a session.
+func (c *Client) NewSession(ctx context.Context, p SessionParams) (SessionInfo, error) {
 	if p.MCPServers == nil {
 		p.MCPServers = []MCPServer{}
 	}
-	var r struct {
-		SessionID string `json:"sessionId"`
-	}
+	var r SessionInfo
 	if err := c.Call(ctx, "session/new", p, &r); err != nil {
-		return "", err
+		return SessionInfo{}, err
 	}
 	if r.SessionID == "" {
-		return "", errors.New("the agent returned no session id")
+		return SessionInfo{}, errors.New("the agent returned no session id")
 	}
-	return r.SessionID, nil
+	return r, nil
 }
 
 // ResumeSession reopens a session: session/resume (no history replay) or,
 // with load, session/load (the agent replays the history as updates, which
-// are dropped unless someone subscribed).
-func (c *Client) ResumeSession(ctx context.Context, p SessionParams, load bool) error {
+// are dropped unless someone subscribed). The result's SessionID is p's.
+func (c *Client) ResumeSession(ctx context.Context, p SessionParams, load bool) (SessionInfo, error) {
 	if p.MCPServers == nil {
 		p.MCPServers = []MCPServer{}
 	}
@@ -463,7 +462,28 @@ func (c *Client) ResumeSession(ctx context.Context, p SessionParams, load bool) 
 	if load {
 		method = "session/load"
 	}
-	return c.Call(ctx, method, p, nil)
+	var r SessionInfo
+	if err := c.Call(ctx, method, p, &r); err != nil {
+		return SessionInfo{}, err
+	}
+	r.SessionID = p.SessionID
+	return r, nil
+}
+
+// SetConfigOption changes a session config option
+// (session/set_config_option) and returns the complete new list.
+func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value string) ([]ConfigOption, error) {
+	var r struct {
+		ConfigOptions []ConfigOption `json:"configOptions"`
+	}
+	err := c.Call(ctx, "session/set_config_option", map[string]any{"sessionId": sessionID, "configId": configID, "value": value}, &r)
+	return r.ConfigOptions, err
+}
+
+// SetModel switches a session's model with the unstable session/set_model
+// (Gemini CLI; agents that offer configOptions use SetConfigOption).
+func (c *Client) SetModel(ctx context.Context, sessionID, modelID string) error {
+	return c.Call(ctx, "session/set_model", map[string]any{"sessionId": sessionID, "modelId": modelID}, nil)
 }
 
 // ContentBlock is a piece of a prompt.

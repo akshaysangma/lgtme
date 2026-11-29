@@ -39,6 +39,8 @@ type Config struct {
 	GitHub    *github.Client
 	Workspace *workspace.Workspace
 	Harness   agent.Harness
+	// Model is LGTME_AGENT_MODEL: while set, it replaces the saved default
+	// model (a model chosen for a PR still wins).
 	Model     string
 	LaunchDir string
 	// BridgeCommand returns the command the agent runs to start LGTMe's MCP
@@ -71,6 +73,10 @@ type App struct {
 	homeMu    sync.Mutex
 	home      *HomeLists // GitHub's lists for the home page, last fetched
 	homeFetch sync.Mutex // held while fetching them
+
+	modelMu  sync.Mutex
+	defModel string  // LGTMe's saved default model for the harness ("" = the agent's own)
+	catalog  catalog // what the agent last reported about its models
 
 	wg sync.WaitGroup // workers and workspace preparation
 }
@@ -119,6 +125,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	actx, cancel := context.WithCancel(context.Background())
 	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, allowed: map[string]bool{}, launchDirs: map[string]string{}}
+	if err := a.loadModelSettings(ctx); err != nil {
+		cancel()
+		return nil, err
+	}
 	a.wg.Add(1)
 	go a.janitor()
 	return a, nil
@@ -218,6 +228,11 @@ type prState struct {
 	sessMu     sync.Mutex // held while opening or closing the agent process
 	sess       agent.Session
 	sessHead   string // head the session was last told about
+	sessModel  string // the model sess was opened with or last switched to
+
+	modelLoaded bool
+	prModel     *string // the PR's own model choice (nil: follow the default; "": the agent's own default)
+	modelErr    string  // why the model was last refused
 
 	jobs     chan *job
 	worker   bool
@@ -449,6 +464,8 @@ type AgentInfo struct {
 	// "default" asks before actions; others (from the user's own agent
 	// settings) ask less or never.
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// Model is the model picker's state.
+	Model *ModelState `json:"model,omitempty"`
 }
 
 func (a *App) agentInfo(ps *prState) AgentInfo {
@@ -461,6 +478,7 @@ func (a *App) agentInfo(ps *prState) AgentInfo {
 			info.PermissionMode = mr.PermissionMode()
 		}
 	}
+	info.Model = a.modelStateLocked(ps)
 	return info
 }
 
@@ -506,6 +524,9 @@ type View struct {
 func (a *App) View(ctx context.Context, ref github.PRRef) (*View, error) {
 	ps, err := a.load(ctx, ref, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.ensurePRModel(ctx, ps); err != nil {
 		return nil, err
 	}
 	// Take seq and the streaming message (whose text is saved only

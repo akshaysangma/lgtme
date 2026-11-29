@@ -16,9 +16,9 @@ Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
   `state/bridge.token` (0600), `state/bridge.sock` (unix socket, 0600), `repos/<o>/<r>.git`,
   `wt/<o>/<r>/<n>`, `home/<o>/<r>`, `logs/`.
 - Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT`
-  (`claude` default, `opencode`, `gemini`, `codex`), `LGTME_AGENT_MODEL`, `LGTME_AGENT_BIN`
-  (path of `claude`), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_CODEX_BIN`,
-  `LGTME_NO_BROWSER=1`.
+  (`claude` default, `opencode`, `gemini`, `codex`), `LGTME_AGENT_MODEL` (replaces the saved
+  default model while set; see "Models"), `LGTME_AGENT_BIN` (path of `claude`),
+  `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_CODEX_BIN`, `LGTME_NO_BROWSER=1`.
 
 ## Agents (`internal/agent`, `internal/acp`, `internal/codexapp`)
 
@@ -92,11 +92,62 @@ type Spec struct {
   servers), `--model`. **Live verification pending:** Gemini CLI isn't installed where this was
   built; the adapter is tested against the fake agent only (`go test -tags live -run
   TestLiveGemini ./internal/agent/` runs it when `gemini` is on PATH).
+- **Models** (`agent.Models`, `ModelLister`, `ModelSetter`, `ModelError`, `ErrModelRestart`).
+  What each agent offers, checked against the real CLIs (Claude Code 2.1, OpenCode 2.4.2; Gemini
+  CLI from its source; Codex from its app-server JSON schema, 0.172.0):
+  - *Claude Code:* the harness lists the aliases `sonnet`, `opus`, `haiku` and takes any other
+    name (`Custom`). The model is fixed per process, so a switch reopens the session with
+    `--resume <session> --model <m>` (`SwitchResume`); the conversation is kept (live test:
+    haiku → sonnet, the second answer still knows the first). Each turn's `system/init` event
+    names the model (`Result.Model`). An unknown name starts fine and fails the turn with
+    `error: "model_not_found"` → `ErrorKind "model"`.
+    `--resume` without `--model` keeps the model the session last used (tested: haiku stays
+    haiku), so for "the agent's own default" a resume passes the configured default explicitly:
+    `ANTHROPIC_MODEL`, else `model` from the user's, project's or local project settings
+    (`UserModel`, also reported as `Models.Default`). When none is set, `ResumeKeepsModel` makes
+    the menu say that "Agent default" keeps the conversation's last model.
+  - *OpenCode:* `session/new`, `session/resume` and `session/load` return `configOptions` with a
+    `select` option `{id: "model", category: "model", currentValue, options}` (also `effort` and
+    `mode`, unused). `session/set_config_option {configId: "model", value}` switches the running
+    session and returns the full list; an unlisted value is refused (`-32602 model not found`).
+    `session/set_model` doesn't exist. The model is stored with the session (a resume keeps it).
+  - *Gemini CLI:* `session/new` and `session/load` return the unstable
+    `models: {availableModels: [{modelId, name, description}], currentModelId}` ("auto" by
+    default); `session/set_model` (unstable) switches with any name; `session/set_config_option`
+    doesn't exist. `--model` sets it per process; a version without `session/set_model` is
+    restarted with the new `--model` and the session loaded (`SwitchResume`; `SwitchNew` when it
+    can't load sessions either, which the menu says).
+  - The ACP adapter reads either shape (`acp.SessionInfo.Model`, groups flattened), follows
+    `config_option_update`, and reports the agent's own default (the current model of a new
+    session). A session opened with `Spec.Model` switches right after `session/new`/resume when
+    the agent isn't already on it. Agents with neither method say `SwitchNone`.
+  - *Codex:* `thread/start` and `thread/resume` return the thread's `model`; `model/list`
+    (paged with `cursor`/`nextCursor`) lists `{id, model, displayName, description, hidden,
+    isDefault}`: hidden ones are skipped, `isDefault` is the agent's default, and names not listed
+    can still be typed. `turn/start` takes `model` "for this turn and subsequent turns", so
+    `SetModel` only records it and the next `turn/start` sends it, in the same thread and process
+    (`SwitchLive`); it's sent once, then Codex keeps it. `codexErrorInfo: "modelNotFound"` (or
+    `turn/start` refusing the params when a model was sent) is a model error; `model/rerouted`
+    sets that answer's model.
+  - **App:** each PR's model is resolved as: the PR's own choice (`pr_models`; `""` = the agent's
+    own default) → `LGTME_AGENT_MODEL` → LGTMe's saved default for the agent (`settings`
+    `model.default.<harness>`) → the agent's own default, which is named explicitly when the
+    agent reported it (a resumed session may be on another model). Before each question the
+    session is moved to that model: `SetModel` in place, else (`ErrModelRestart`, or a session
+    without `ModelSetter`) closed and reopened with `ResumeID`. A running answer keeps its model.
+    A refused model (`*ModelError`, or `ErrorKind "model"`) fails that answer with a message
+    pointing at the menu, keeps the session, and shows on the chip until the next success or
+    choice. The models an agent last listed are saved (`settings` `models.<harness>`), so the
+    menu has them after a restart before the first question. Each answer stores its model
+    (`messages.model`). Store migration 8 adds `settings`, `pr_models` and `messages.model` (7 is #27's).
 - **Tests:** `internal/acp/acptest` is a scripted fake ACP agent (the test binary re-executed),
   with OpenCode and Gemini flavours: streaming, tool calls, permissions allow/deny/cancel,
-  cancel, an agent ignoring cancel, crash, resume and load, error kinds, and the app's full
-  permission round trip (`internal/app/acp_test.go`). Live: `go test -tags live -run TestLive
-  ./internal/agent/` (real `opencode acp`, real `lgtme mcp-bridge`).
+  cancel, an agent ignoring cancel, crash, resume and load, error kinds, models (listed, switched,
+  refused, missing `set_model` or resume; a per-session history for `[recall]`), and the app's
+  full permission round trip (`internal/app/acp_test.go`) and model switches
+  (`internal/app/models_test.go`). Live: `go test -tags live -run TestLive
+  ./internal/agent/` (real `opencode acp`, real `lgtme mcp-bridge`); `-run
+  'TestLive(Claude|OpenCode)ModelSwitch'` switches models mid-conversation with the real CLIs.
 
 ### Codex harness (`internal/agent/codex.go`, `internal/codexapp`)
 
@@ -116,7 +167,8 @@ where `codex login` has been done.
 - **Flow:** `initialize` → `initialized` → `config/read {cwd}` (the user's approval and
   sandbox settings, as Codex resolves them) → `account/read` → `thread/start {cwd,
   approvalPolicy, sandbox, developerInstructions, model}` or `thread/resume {threadId,
-  excludeTurns: true, …}` → `turn/start` per question. A resume error (`no rollout found for
+  excludeTurns: true, …}` → `model/list` (every page) → `turn/start` per question (with
+  `model` after a switch; see "Models"). A resume error (`no rollout found for
   thread id …`, code -32600) → `ErrSessionLost`. `turn/interrupt` stops a turn.
 - **Instructions:** `Spec.Instructions` go in `developerInstructions`. Codex also loads
   `AGENTS.md` from the agent folder (the clean home's, or your trusted clone's), never from the
@@ -148,8 +200,8 @@ where `codex login` has been done.
 - **Errors:** no login (`account/read` → no account) → `auth` with "Run `codex login`", and the
   next question restarts Codex so it reads the new login. A failed turn's `codexErrorInfo`:
   `unauthorized` or HTTP 401 → `auth`; usage, rate and spend limits or HTTP 429 →
-  `rate_limit`; `serverOverloaded`, `internalServerError` or HTTP 5xx → `overloaded`.
-  Missing binary → `ErrAgentNotFound`. Codex reports no cost.
+  `rate_limit`; `serverOverloaded`, `internalServerError` or HTTP 5xx → `overloaded`;
+  `modelNotFound` → `model`. Missing binary → `ErrAgentNotFound`. Codex reports no cost.
 
 ## Package interfaces (Go)
 
@@ -327,6 +379,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `GET /api/prs/{o}/{r}/{n}/events` | NDJSON stream of `{seq, type, data}`; `{type:"ping"}` every 15 s. Subscribe before fetching the view |
 | `POST /api/prs/{o}/{r}/{n}/threads` | `{anchor\|null, question, headSha?}` → `Thread`; `409 head_moved` if `headSha` isn't the current head |
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
+| `PUT /api/prs/{o}/{r}/{n}/model` | `{model: string\|null, setDefault?}` → `AgentInfo` (`agent` below): the PR's model (`null` follows the default, `""` is the agent's own default). `setDefault` also saves it as LGTMe's default for the agent and the PR then follows it (unless `LGTME_AGENT_MODEL` is set, which replaces the default: then the PR keeps it as its own). Names: letters, digits and `. _ - : / @ + [ ]`, ≤ 200, not starting with `-` (`400 bad_model`). Every loaded PR gets `agent.state` after a default change |
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
 | `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
@@ -344,14 +397,22 @@ PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headS
            permissions: Permission[],            // pending, and the most recent answered ones
            design: DesignReport | null,          // the latest design overview (for this head if there is one)
            agent: {name, state: "idle"|"starting"|"busy"|"error", error?, sessionId?,
-                   permissionMode?},             // the user's own agent mode once a session is open:
+                   permissionMode?,              // the user's own agent mode once a session is open:
                                                  // "default" asks; others (acceptEdits, bypassPermissions, auto, plan…) ask less or never
+                   model?: ModelState},
            workspace: {state: "preparing"|"ready"|"error", message?, worktree?, home?, homeKind?: "clone"|"clean"},
            seq }                                 // last event included; apply only events with a higher seq
 diff.File = {path, prevPath?, status, additions, deletions, binary?, tooLarge?, parseError?, hunks}
 Thread   = {id, kind: "pr"|"lines"|"design", anchor: Anchor|null, messages: Message[]}  // design: a PR-level thread asking for the design overview
 Message  = {id, threadId, role: "user"|"agent", text, status: "queued"|"streaming"|"done"|"error"|"stopped",
-            tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?}
+            tools: {id, name, summary, status: "running"|"done"|"error"}[], error?, costUsd?,
+            model?}                              // agent answers: the model that wrote it (as reported, else as asked)
+ModelState = {model,                             // what the next question uses; "" = the agent's own default
+              source: "pr"|"env"|"default"|"agent", default, env?, agentDefault?,
+              active?,                           // the model the open session reports
+              available: {id, name?, description?}[], custom,   // custom: other names may be typed
+              switch?: "live"|"resume"|"new"|"none", error?,    // what a switch does; why a model was refused
+              resumeKeepsModel?}                 // a resume with no model keeps the last one (Claude Code)
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?, runsCode?, reason,
               state: "pending"|"allowed"|"denied"|"cancelled", canRemember, remembered?}
 Proposal = {id, threadId, messageId?, anchor, severity, body, evidence,
@@ -440,6 +501,15 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   permission card with Allow / Deny, proposals with Add to drafts / Edit first / Dismiss / Undo),
   drafts drawer, submit dialog (verdict required; own PR → Comment only; unedited warning), toasts.
 - Neutral labels ("Ask AI", "AI finding"); agent name shown as plain text (PLAN §0.2).
+- Model picker (`model.tsx`): a chip after the agent pill (`#model-chip`, `m` opens it) with a
+  non-modal popover (`role="dialog"`): a `listbox` of "Agent default" and the agent's models (a
+  filter combobox when there are more than 8; a typed-in model the list lacks is shown too),
+  ↑ ↓ Home End move, Enter/Space choose, Esc and outside clicks close and focus returns to the
+  chip; keys typed inside never reach the page shortcuts. Below: an Other field when `custom`, the
+  switch note (warning for `new` and `none`), "the answer being written keeps its model" while
+  busy, the last refusal, "Default: …" with "Use as default" and (for a PR's own choice) "Follow
+  default", and a note when `LGTME_AGENT_MODEL` replaces the default. Answers show their model in
+  the footer.
 - Auth: read `#k=` (and the optional `pr=`) from the URL, `POST /api/session`, keep the token in `sessionStorage`, remove the
   fragment; send `X-LGTMe-Token` on every request; the event stream uses `fetch` streaming (not
   `EventSource`), reconnecting with backoff.

@@ -156,6 +156,11 @@ function AgentMsg({ m, perms, props, last, anchor, findingsNote }: { m: Message;
             </button>
           )}
           <span class="spacer" />
+          {m.model && (
+            <span class="model-used" title="The model that wrote this answer">
+              {m.model}
+            </span>
+          )}
           {m.costUsd !== undefined && m.costUsd > 0 && <span class="cost">${m.costUsd.toFixed(2)}</span>}
         </div>
       )}

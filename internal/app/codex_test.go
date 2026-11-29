@@ -99,3 +99,40 @@ func TestFriendlyCodexLoginError(t *testing.T) {
 		t.Errorf("message = %q", got)
 	}
 }
+
+// Choosing a model for a Codex PR switches on the next turn, in the same
+// thread and process.
+func TestCodexModelSwitchKeepsThread(t *testing.T) {
+	e := newCodexEnv(t)
+	ctx := context.Background()
+	th, msg := answerIn(t, e, 0, "First question")
+	if msg.Status != "done" || msg.Model != "gpt-default" {
+		t.Fatalf("first answer = %+v", msg)
+	}
+	m := e.model(t)
+	if len(m.Available) != 3 || m.AgentDefault != "gpt-default" || m.Active != "gpt-default" || m.Switch != agent.SwitchLive || !m.Custom {
+		t.Fatalf("model state = %+v", m)
+	}
+	if _, err := e.app.ChooseModel(ctx, e.ref, strp("gpt-mini"), false); err != nil {
+		t.Fatal(err)
+	}
+	_, msg = answerIn(t, e, th, "[model]")
+	if !strings.Contains(msg.Text, "model: gpt-mini") || msg.Model != "gpt-mini" {
+		t.Fatalf("after switch = %+v", msg)
+	}
+	_, msg = answerIn(t, e, th, "[recall]")
+	if !strings.Contains(msg.Text, "First question") {
+		t.Fatalf("thread lost: %q", msg.Text)
+	}
+	// A model Codex doesn't have fails that answer and is shown on the chip.
+	if _, err := e.app.ChooseModel(ctx, e.ref, strp("bogus-2"), false); err != nil {
+		t.Fatal(err)
+	}
+	_, msg = answerIn(t, e, th, "hello")
+	if msg.Status != "error" || !strings.Contains(msg.Error, "couldn't use that model") {
+		t.Fatalf("refused model = %+v", msg)
+	}
+	if m := e.model(t); m.Error == "" {
+		t.Fatalf("no model error shown: %+v", m)
+	}
+}

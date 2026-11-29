@@ -74,6 +74,7 @@ type Message struct {
 	Tools    []Tool  `json:"tools"`
 	Error    string  `json:"error,omitempty"`
 	CostUSD  float64 `json:"costUsd,omitempty"`
+	Model    string  `json:"model,omitempty"`
 }
 
 type Thread struct {
@@ -140,10 +141,11 @@ type PRInfo struct {
 }
 
 type AgentState struct {
-	Name           string `json:"name"`
-	State          string `json:"state"`
-	Error          string `json:"error,omitempty"`
-	PermissionMode string `json:"permissionMode,omitempty"` // "default": LGTMe asks; else the user's Claude Code setting
+	Name           string      `json:"name"`
+	State          string      `json:"state"`
+	Error          string      `json:"error,omitempty"`
+	PermissionMode string      `json:"permissionMode,omitempty"` // "default": LGTMe asks; else the user's Claude Code setting
+	Model          *ModelState `json:"model,omitempty"`
 }
 
 type WorkspaceState struct {
@@ -230,6 +232,14 @@ type Options struct {
 	NoSeed       bool   // start without the earlier conversation and drafts
 	WithDoc      bool   // add a modified Markdown document (DocPath) to the diff
 	WithClutter  bool   // add linter settings (LintPath) and a changelog: config and docs files
+
+	// The model picker: Agent is "" (Claude Code: sonnet, opus, haiku and any
+	// name) or "opencode" (a long list, switched live). EnvModel acts as
+	// LGTME_AGENT_MODEL; ModelSwitch overrides what a switch does (live,
+	// resume, new, none). A model containing "bogus" is refused when asked.
+	Agent       string
+	EnvModel    string
+	ModelSwitch string
 }
 
 // Server is the fake API plus the static UI.
@@ -267,6 +277,12 @@ type Server struct {
 	foreign     []ForeignComment
 	design      map[string]*DesignReport // by PR
 	home        homeState
+	prModels    map[string]*string // by PR: nil follows the default
+	defModel    string
+	activeModel string
+	modelErr    map[string]string // by PR
+	modelReqs   []ModelRequest
+	lastPR      string // the PR last viewed, for agent.state events
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).
@@ -296,6 +312,11 @@ func New(dist fs.FS, opt Options) *Server {
 		files:     opt.Files,
 		prs:       map[string]*PRInfo{},
 		design:    map[string]*DesignReport{},
+		prModels:  map[string]*string{},
+		modelErr:  map[string]string{},
+	}
+	if opt.Agent == "opencode" {
+		s.agent.Name = "OpenCode"
 	}
 	for _, p := range []PRInfo{
 		{Owner: "acme", Repo: "payments", Number: 482, Title: "Add retrying HTTP client for upstream fetches", Author: "priya-k", BaseRef: "main", HeadRef: "priya/retrying-fetch", HeadSha: "9c41e7a2b8d4e6f0a13c5b7d9e1f2a3b4c5d6e7f", Body: prBody},
@@ -544,7 +565,7 @@ func (s *Server) SetPermissionMode(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.agent.PermissionMode = mode
-	s.emit("agent.state", s.agent)
+	s.emit("agent.state", s.agentFor(s.lastPR))
 }
 
 // SetAgentError puts the agent into the error state (or back to idle with "").
@@ -555,7 +576,7 @@ func (s *Server) SetAgentError(msg string) {
 	if msg != "" {
 		s.agent.State, s.agent.Error = "error", msg
 	}
-	s.emit("agent.state", s.agent)
+	s.emit("agent.state", s.agentFor(s.lastPR))
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
@@ -641,6 +662,7 @@ func (s *Server) routes() {
 	api("GET /api/prs/{o}/{r}/{n}/events", s.events)
 	api("POST /api/prs/{o}/{r}/{n}/threads", s.createThread)
 	api("POST /api/prs/{o}/{r}/{n}/design", s.requestDesign)
+	api("PUT /api/prs/{o}/{r}/{n}/model", s.chooseModel)
 	api("POST /api/threads/{id}/ask", s.ask)
 	api("POST /api/threads/{id}/stop", s.stop)
 	api("POST /api/permissions/{id}", s.decide)
@@ -731,7 +753,8 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 		s.failViews--
 		return nil, &apiErr{status: http.StatusBadGateway, code: "github", msg: fmt.Sprintf("Couldn't load %s from GitHub: dial tcp: i/o timeout", k)}
 	}
-	v := PRView{PR: *p, Files: s.files, Agent: s.agent, Workspace: s.workspace, Seq: s.seq,
+	s.lastPR = k
+	v := PRView{PR: *p, Files: s.files, Agent: s.agentFor(k), Workspace: s.workspace, Seq: s.seq,
 		Threads: []*Thread{}, Proposals: []*Proposal{}, Drafts: []*Draft{}, Permissions: []*Permission{}}
 	for _, id := range s.threadOrder {
 		if t := s.threads[id]; t.pr == k {
@@ -1242,7 +1265,9 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 	th.Messages = append(th.Messages, m)
 	s.emit("message.upserted", m)
 	s.agent.State = "busy"
-	s.emit("agent.state", s.agent)
+	s.emit("agent.state", s.agentFor(th.pr))
+	model := s.reportedModel(th.pr)
+	refused := strings.Contains(model, "bogus")
 	s.mu.Unlock()
 
 	finish := func(status string) {
@@ -1264,11 +1289,17 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		}
 		m.Status = status
 		if status == "done" {
-			m.CostUSD = 0.04
+			m.CostUSD, m.Model = 0.04, model
+			s.activeModel = model
+			delete(s.modelErr, th.pr)
+		}
+		if status == "error" {
+			m.Error = s.agent.Name + " couldn't use that model. Pick another one in the model menu at the top, then ask again. Details: There's an issue with the selected model (" + model + "). It may not exist or you may not have access to it."
+			s.modelErr[th.pr] = "There's an issue with the selected model (" + model + "). It may not exist or you may not have access to it."
 		}
 		s.emit("message.upserted", m)
 		s.agent.State = "idle"
-		s.emit("agent.state", s.agent)
+		s.emit("agent.state", s.agentFor(th.pr))
 	}
 
 	tool := func(name, summary string) int {
@@ -1310,6 +1341,10 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 	}
 	if !s.sleep(ctx, s.opt.Step) {
 		finish("stopped")
+		return
+	}
+	if refused {
+		finish("error")
 		return
 	}
 	switch {
