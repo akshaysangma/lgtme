@@ -1,15 +1,17 @@
 // Hidden files never bury what matters: a banner at the top of the diff names
 // the hidden files that hold threads or drafts (sticky while something there
 // waits for you), and a new AI finding or permission request in a hidden file
-// says so in a notice.
+// says so in a notice. Permission cards that run PR code and the submit
+// dialog name the hidden files you haven't opened.
 import { effect, untracked, type ReadonlySignal } from "@preact/signals";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./bits";
-import { hiddenFindings, hiddenPaths, hiddenThreadPath, reveal } from "./hiding";
+import { CATEGORIES } from "./filters";
+import { hiddenFindings, hiddenPaths, hiddenThreadPath, reveal, unopened } from "./hiding";
 import { fileIndex, key, permissions, pr, proposals, shortPath } from "./store";
 import { permissionTarget, proposalTarget, scrollToFile, showWaiting, toast, type Waiting } from "./ui";
 
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function HiddenBanner() {
   const list = hiddenFindings.value;
@@ -96,3 +98,58 @@ noticeNew(permissions, "pending", (k, p) => ({
   text: "The AI needs your permission in a thread on {file}, a file you hide.",
   target: permissionTarget(k),
 }));
+
+/** Shows hidden files and scrolls to the first one. */
+function showFiles(paths: string[]) {
+  reveal(...paths);
+  const fm = paths.length ? fileIndex.value.get(paths[0]) : undefined;
+  if (fm) setTimeout(() => scrollToFile(fm.idx), 0);
+}
+
+/** On a permission card that runs PR code: the hidden tests and generated code
+ * you haven't opened, which that run will use. */
+export function HiddenRunNote() {
+  const { runs } = unopened.value;
+  if (!runs.paths.length) return null;
+  const what = [runs.tests && plural(runs.tests, "hidden test file"), runs.generated && plural(runs.generated, "hidden generated code file")].filter(Boolean).join(" and ");
+  return (
+    <div class="hidden-run" data-note="hidden-run">
+      <Icon name="eye" />
+      <span>
+        {what} {runs.paths.length === 1 ? "isn't" : "aren't"} opened yet and will run.
+      </span>
+      <button class="link" data-act="show-hidden-run" onClick={() => showFiles(runs.paths)}>
+        Show
+      </button>
+    </div>
+  );
+}
+
+/** In the submit dialog: hidden files you never opened. */
+export function UnopenedNote() {
+  const u = unopened.value;
+  const [shown, setShown] = useState(0);
+  if (shown && !u.paths.length)
+    return (
+      <div class="alert quiet" data-note="unopened">
+        <Icon name="eye" /> {plural(shown, "file is", "files are")} now shown in the diff. Close this dialog to read {shown === 1 ? "it" : "them"}.
+      </div>
+    );
+  if (!u.paths.length) return null;
+  const parts = CATEGORIES.filter((c) => u.byCat[c]).map((c) => `${c} ${u.byCat[c]}`);
+  return (
+    <div class="alert quiet" data-note="unopened">
+      <Icon name="eye" /> {plural(u.paths.length, "hidden file wasn't", "hidden files weren't")} opened ({parts.join(", ")}).
+      <button
+        class="link"
+        data-act="show-unopened"
+        onClick={() => {
+          setShown(u.paths.length);
+          reveal(...u.paths);
+        }}
+      >
+        Show
+      </button>
+    </div>
+  );
+}

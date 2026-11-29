@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError } from "./api";
 import { Icon, SevChip, Spinner } from "./bits";
 import { Dialog } from "./dialog";
+import { UnopenedNote } from "./hidden";
 import { plain, safeHref } from "./markdown";
 import { anchorLabel, key, locate, pendingProposals, postedDrafts, pr, prRef, sortedDrafts, staleHead } from "./store";
 import type { ForeignPending, SubmitResult } from "./types";
@@ -270,6 +271,7 @@ export function SubmitDialog() {
             <Icon name="warn" /> {uneditedN} comment{uneditedN === 1 ? " uses" : "s use"} the AI's wording unedited and will be posted under your name.
           </div>
         )}
+        <UnopenedNote />
         {pend > 0 && (
           <div class="alert warning" data-warn="pending">
             <Icon name="warn" /> {pend} finding{pend === 1 ? " is" : "s are"} still waiting for a decision and won't be included.

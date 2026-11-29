@@ -53,6 +53,14 @@ func TestCategorize(t *testing.T) {
 		// never hidden: files that run commands on their own
 		".vscode/tasks.json": "", ".vscode/launch.json": "", ".devcontainer/devcontainer.json": "", ".devcontainer.json": "",
 		".pre-commit-config.yaml": "", ".husky/pre-commit": "", ".husky/commit-msg": "", "lefthook.yml": "", "lefthook.yaml": "",
+		// never hidden: config and build files that are code (they run when tests or builds run)
+		"eslint.config.js": "", "eslint.config.mjs": "", "vite.config.ts": "", "web/vitest.config.mts": "", "jest.config.cjs": "",
+		"playwright.config.ts": "", "tests/playwright.config.ts": "", "e2e/playwright.config.cts": "", ".eslintrc.js": "", ".eslintrc.cjs": "",
+		".prettierrc.js": "", ".lintstagedrc.mjs": "", "prettier.config.cjs": "", "commitlint.config.ts": "", "conftest.py": "",
+		"tests/conftest.py": "", "tests/unit/conftest.py": "", "Rakefile": "", "tests/Makefile": "", "GNUmakefile": "",
+		"build/rules.mk": "", "lib/build.gradle.kts": "", "packages/py/setup.py": "", "noxfile.py": "", "tasks.py": "", "Justfile": "", "justfile": "",
+		"Taskfile.yml": "", "CMakeLists.txt": "", "docs/CMakeLists.txt": "", "BUILD.bazel": "", "tools/defs.bzl": "", "build.rs": "",
+		"vendor/github.com/x/y/Makefile": "generated",
 		// never hidden: CI
 		".github/workflows/ci.yml": "", ".github/workflows/release.yaml": "", ".gitlab-ci.yml": "", ".circleci/config.yml": "",
 		// never hidden: CODEOWNERS and licences
@@ -87,8 +95,8 @@ func TestCategorize(t *testing.T) {
 		"docs/guide.md": "docs", "docs/img/flow.png": "docs", "docs/retry-flow.png": "docs", "CHANGELOG.md": "docs", "CHANGELOG": "docs",
 		"HISTORY.rst": "docs", ".github/pull_request_template.md": "docs",
 		// config: editor, lint, format and tooling settings only
-		".editorconfig": "config", ".prettierrc": "config", ".prettierrc.json": "config", ".eslintrc.json": "config", ".eslintrc.cjs": "config",
-		"eslint.config.js": "config", "tsconfig.json": "config", "web/tsconfig.base.json": "config", ".golangci.yml": "config",
+		".editorconfig": "config", ".prettierrc": "config", ".prettierrc.json": "config", ".eslintrc.json": "config", ".eslintrc.yml": "config",
+		".lintstagedrc.json": "config", "tsconfig.json": "config", "web/tsconfig.base.json": "config", ".golangci.yml": "config",
 		".vscode/settings.json": "config", ".github/ISSUE_TEMPLATE/bug.yml": "config",
 		".github/ISSUE_TEMPLATE/feature.md": "config", ".github/dependabot.yml": "config", "renovate.json": "config",
 		".gitignore": "config", ".vscode/extensions.json": "config", ".devcontainer/README.md": "config",
@@ -369,5 +377,57 @@ func TestDesignJumpRevealsHiddenFile(t *testing.T) {
 		const tr = document.querySelector('#diff tr.flash');
 		return tr && tr.closest('.file-card').dataset.path === "`+testFile+`" && tr.textContent.includes("func TestRetryOn5xx");
 	})()`)
+	h.noConsoleErrors()
+}
+
+// Hidden code that runs isn't skipped silently: a "runs code" permission card
+// names the hidden tests and generated code you haven't opened, and the submit
+// dialog names every hidden file you haven't opened.
+func TestHiddenFilesYouHaventOpened(t *testing.T) {
+	const pbPath = "api/v1/retry.pb.go"
+	h := filtersHarness(t, "filters-unopened", func(h *harness) {
+		h.srv.SetFiles(append(h.srv.Files(), devserver.File{Path: pbPath, Status: "added", Additions: 1, Hunks: []devserver.Hunk{
+			{Header: "@@ -0,0 +1,1 @@", Lines: []devserver.Line{{K: "add", N: 1, T: "package v1"}}},
+		}}))
+		thread := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/retry.go", Side: "RIGHT", Line: 64}, "Does Do retry 5xx?", "Yes, up to MaxAttempts.")
+		h.srv.AddPermission(thread, "go test ./internal/fetch/ -run Retry")
+	})
+	h.waitJS("permission card", `document.querySelector('.perm [data-flag="runs-code"]')`)
+	h.waitJS("hidden-run note", `document.querySelector('.perm [data-note="hidden-run"]')`)
+	if s := h.text(`.perm [data-note="hidden-run"]`); !strings.Contains(s, "1 hidden test file and 1 hidden generated code file aren't opened yet and will run") {
+		t.Errorf("note %q", s)
+	}
+	h.eval(`document.querySelector('.perm').scrollIntoView({block: "center"}), ""`, new(string))
+	h.shot("card")
+	h.click(`.perm [data-act="show-hidden-run"]`)
+	h.waitJS("both shown", `document.querySelector('`+card(testFile)+`') && document.querySelector('`+card(pbPath)+`')`)
+	h.waitJS("note gone", `!document.querySelector('.perm [data-note="hidden-run"]')`)
+
+	// The submit dialog: the rest weren't opened.
+	h.click(`[data-act="open-submit"]`)
+	h.waitJS("submit dialog", `document.activeElement && document.activeElement.closest('#submit-dialog')`)
+	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "4 hidden files weren't opened (docs 2, config 1, generated 1)") {
+		t.Errorf("submit note %q", s)
+	}
+	h.shot("submit")
+	h.click(`#submit-dialog [data-act="show-unopened"]`)
+	h.waitJS("all shown", `document.querySelectorAll('.file-card').length === 10`)
+	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "4 files are now shown in the diff") {
+		t.Errorf("submit note after Show %q", s)
+	}
+	h.key(kb.Escape)
+	h.waitJS("dialog closed", `!document.getElementById('submit-dialog')`)
+
+	// Marked viewed counts as opened: after a reload the files hide again,
+	// but the viewed one isn't listed.
+	h.click(card(testFile) + ` input[data-act="viewed"]`)
+	h.run(chromedp.Reload())
+	h.waitJS("hidden again", `document.querySelectorAll('.file-card').length === 4`)
+	h.click(`[data-act="open-submit"]`)
+	h.waitJS("submit dialog", `document.activeElement && document.activeElement.closest('#submit-dialog')`)
+	if s := h.text(`#submit-dialog [data-note="unopened"]`); !strings.Contains(s, "5 hidden files weren't opened (docs 2, config 1, generated 2)") {
+		t.Errorf("submit note after reload %q", s)
+	}
+	h.key(kb.Escape)
 	h.noConsoleErrors()
 }

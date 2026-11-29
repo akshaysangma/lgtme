@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError } from "./api";
 import { Icon, SevChip, Spinner, Sr } from "./bits";
 import { Composer } from "./composer";
+import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
 import { setThreadCollapsed } from "./prefs";
 import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
@@ -321,6 +322,7 @@ function PermissionCard({ p }: { p: Permission }) {
         </details>
       )}
       {p.reason && <div class="pd">{p.reason}</div>}
+      {p.runsCode && <HiddenRunNote />}
       <div class="pa">
         <button class="btn sm primary" data-act="allow" disabled={busy} onClick={() => decide("allow")}>
           Allow once
