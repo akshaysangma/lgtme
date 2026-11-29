@@ -236,7 +236,8 @@ tool's schema (`type|function|interface|flow|config|other`, `added|changed|remov
 refused with the list of valid ones. Items and flow steps are anchored by one rule: `side` defaults to
 RIGHT (LEFT for a removed item); a negative line, a bad side or a path outside the repository is refused;
 the place is **unanchored** if there is no line, the line isn't in the diff, the file isn't one the PR
-changes, or (items only) the line doesn't contain the last identifier of `name` as a whole word.
+changes, or (items only) the line doesn't contain any identifier of `name` as a whole word (a trailing
+`( … )` qualifier is ignored, so `main (cmd/sync)` looks for `main`).
 Unanchored places are kept as the agent wrote them, never moved. An item in a file the PR doesn't change
 is refused (put such code in `flow`). Refusals are listed together in one error, so the agent can fix
 them in one call; the tool's reply lists every unanchored item and step with the reason, so the agent can

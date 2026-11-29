@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -320,41 +319,56 @@ func TestBuildDesign(t *testing.T) {
 }
 
 // A line in the diff that doesn't contain the item's name stays where the
-// agent put it, marked unanchored; the name's last identifier must be on the
-// line as a whole word.
+// agent put it, marked unanchored. The line must contain one of the name's
+// identifiers as a whole word, after a trailing "( … )" qualifier is dropped.
 func TestBuildDesignChecksTheLineNamesTheItem(t *testing.T) {
 	src := []string{"package fetch", "", "// RetryingClient wraps a client.", "type RetryingClient struct {", "\thttp *http.Client", "}", "",
-		"// Do sends req.", "func (c *RetryingClient) Do(req *http.Request) error {", "\treturn nil", "}"}
+		"// Do sends req.", "func (c *RetryingClient) Do(req *http.Request) error {", "\treturn nil", "}",
+		"type Client struct {", "\tHTTP *RetryingClient", "}", "func main() {", "}"}
 	h := diff.Hunk{}
 	for i, l := range src {
 		h.Lines = append(h.Lines, diff.Line{Kind: diff.Add, New: i + 1, Text: l})
 	}
 	files := []diff.File{{Path: "retry.go", Status: "added", Hunks: []diff.Hunk{h}}}
-	item := func(name string, line int) bridge.DesignItem {
-		return bridge.DesignItem{Kind: "type", Name: name, Change: "added", Path: "retry.go", Line: line}
+	cases := []struct {
+		name       string
+		line       int
+		unanchored bool
+	}{
+		{"RetryingClient", 4, false},
+		{"RetryingClient", 5, true},                 // one off: not moved
+		{"(*RetryingClient).Do", 9, false},          // the last identifier, Do
+		{"(*RetryingClient).Do", 4, false},          // another identifier of the name, RetryingClient
+		{"Retrying", 4, true},                       // only part of a word
+		{"main (cmd/sync)", 15, false},              // the qualifier is dropped: main
+		{"main (cmd/sync)", 14, true},               // ... so "sync" or "cmd" elsewhere doesn't count
+		{"Do (retry.go)", 9, false},                 // Do, not "go"
+		{"Client.HTTP type change", 13, false},      // HTTP
+		{"Client.HTTP type change", 12, false},      // Client
+		{"(retry.go)", 9, true},                     // only a qualifier: its words are looked for
+		{"http.DefaultClient.Do in sync", 9, false}, // Do
+		{"Missing", 10, true},
 	}
-	body, unanchored, err := buildDesign(files, bridge.DesignArgs{Summary: "s", Items: []bridge.DesignItem{
-		item("RetryingClient", 4),       // right
-		item("RetryingClient", 5),       // one off: not moved
-		item("(*RetryingClient).Do", 9), // the last identifier, Do, is on the line
-		item("(*RetryingClient).Do", 4), // RetryingClient is, but Do isn't
-		item("Retrying", 4),             // only part of a word
-		item("http.DefaultClient.Do in sync", 9),
-	}}, "")
+	var items []bridge.DesignItem
+	for _, c := range cases {
+		items = append(items, bridge.DesignItem{Kind: "type", Name: c.name, Change: "added", Path: "retry.go", Line: c.line})
+	}
+	body, unanchored, err := buildDesign(files, bridge.DesignArgs{Summary: "s", Items: items}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []bool
-	for i, it := range body.Items {
-		if it.Line != []int{4, 5, 9, 4, 4, 9}[i] {
-			t.Errorf("item %d moved to line %d", i+1, it.Line)
+	n := 0
+	for i, c := range cases {
+		it := body.Items[i]
+		if it.Line != c.line || it.Unanchored != c.unanchored {
+			t.Errorf("%q at line %d: line %d, unanchored %v; want unanchored %v", c.name, c.line, it.Line, it.Unanchored, c.unanchored)
 		}
-		got = append(got, it.Unanchored)
+		if c.unanchored {
+			n++
+		}
 	}
-	if want := []bool{false, true, false, true, true, true}; !slices.Equal(got, want) {
-		t.Fatalf("unanchored = %v, want %v", got, want)
-	}
-	if len(unanchored) != 4 || !strings.Contains(unanchored[0], `item 2 (RetryingClient) at retry.go:5: RIGHT line 5 doesn't contain "RetryingClient"`) {
+	if len(unanchored) != n || !strings.Contains(unanchored[0], `item 2 (RetryingClient) at retry.go:5: RIGHT line 5 doesn't contain "RetryingClient"`) ||
+		!strings.Contains(strings.Join(unanchored, "\n"), `item 7 (main (cmd/sync)) at retry.go:14: RIGHT line 14 doesn't contain "main"`) {
 		t.Fatalf("unanchored = %q", unanchored)
 	}
 }

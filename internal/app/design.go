@@ -183,16 +183,22 @@ func plural(n int, what string) string {
 	return fmt.Sprintf("%d %ss", n, what)
 }
 
-var identRE = regexp.MustCompile(`[\pL_][\pL\pN_]*`)
+var (
+	identRE     = regexp.MustCompile(`[\pL_][\pL\pN_]*`)
+	qualifierRE = regexp.MustCompile(`\s*\([^()]*\)\s*$`)
+)
 
-// lastIdent is the identifier a name's line must contain: its last one, so
-// "(*RetryingClient).Do" must be on a line that says Do.
-func lastIdent(name string) string {
-	ids := identRE.FindAllString(name, -1)
-	if len(ids) == 0 {
-		return ""
+// nameIdents are the identifiers of an item's name that its line may
+// contain, the last one first: "(*RetryingClient).Do" → Do, RetryingClient.
+// A trailing qualifier is dropped first, so "main (cmd/sync)" → main and
+// "Do (retry.go)" → Do; a name that is only a qualifier is kept as it is.
+func nameIdents(name string) []string {
+	if n := qualifierRE.ReplaceAllString(name, ""); identRE.MatchString(n) {
+		name = n
 	}
-	return ids[len(ids)-1]
+	ids := identRE.FindAllString(name, -1)
+	slices.Reverse(ids)
+	return ids
 }
 
 // hasWord reports whether text contains word as a whole word.
@@ -224,7 +230,8 @@ func newDesignCheck(files []diff.File, worktree string) *designCheck {
 // (path, side, line) and checks it against the diff. problem is a mistake
 // the agent must fix (the overview is refused); why says why a valid place
 // isn't anchored to its line ("" if it is). inPR is false for a file the PR
-// doesn't change. name, when set, must appear on the line.
+// doesn't change. name, when set, must appear on the line: any of its
+// identifiers (nameIdents) as a whole word.
 func (c *designCheck) anchor(rawPath, rawSide string, line int, defSide diff.Side, name string) (path string, side diff.Side, inPR bool, why, problem string) {
 	path = repoPath(rawPath, c.worktree)
 	switch {
@@ -255,12 +262,13 @@ func (c *designCheck) anchor(rawPath, rawSide string, line int, defSide diff.Sid
 		return path, side, true, fmt.Sprintf("%s line %d isn't in the diff", side, line), ""
 	}
 	if name != "" {
-		id := lastIdent(name)
-		if id == "" {
+		ids := nameIdents(name)
+		if len(ids) == 0 {
 			return path, side, true, "the name has no identifier to look for on the line", ""
 		}
-		if text, _ := f.LineText(side, line); !hasWord(text, id) {
-			return path, side, true, fmt.Sprintf("%s line %d doesn't contain %q", side, line, id), ""
+		text, _ := f.LineText(side, line)
+		if !slices.ContainsFunc(ids, func(id string) bool { return hasWord(text, id) }) {
+			return path, side, true, fmt.Sprintf("%s line %d doesn't contain %q", side, line, strings.Join(ids, `" or "`)), ""
 		}
 	}
 	return path, side, true, "", ""
