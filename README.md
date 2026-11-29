@@ -19,6 +19,11 @@ under the code; anything worth raising comes back as a proposed comment, or a
 suggested change, that you can accept, edit or dismiss. Nothing reaches GitHub
 until you submit.
 
+Why not check out the PR and open your agent in a terminal? Here every question
+is tied to the lines you selected, answers become draft comments and suggested
+changes the author applies in one click, everything goes out as one review, and
+the PR's own agent config (`CLAUDE.md`, `.mcp.json`, hooks) never loads.
+
 ```sh
 curl -fsSL https://github.com/akshaysangma/lgtme/releases/latest/download/install.sh | sh
 lgtme doctor                       # checks git, your GitHub login and your agents
@@ -26,8 +31,8 @@ lgtme open                         # opens LGTMe's home page in your browser
 ```
 
 You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
-logged in: Claude Code (`claude`), OpenCode (`opencode auth login`), Gemini CLI
-or Codex (`codex login`; experimental). LGTMe runs on Linux and macOS, on amd64
+logged in: Claude Code (`claude`), OpenCode (`opencode auth login`) or Codex
+(`codex login`; experimental). LGTMe runs on Linux and macOS, on amd64
 and arm64. Other ways to install, updating and uninstalling:
 [docs/install.md](docs/install.md).
 
@@ -50,8 +55,8 @@ puts the problem better than I can.)
 
 ## What it does
 
-- **Asks your own agent, on your machine:** Claude Code, OpenCode, Gemini CLI
-  or Codex, with your own MCP servers, connectors and skills (the PR's own
+- **Asks your own agent, on your machine:** Claude Code, OpenCode or Codex,
+  with your own MCP servers, connectors and skills (the PR's own
   agent config never loads), and the model you pick per PR. It never proxies
   or resells AI usage.
 - **Works on the real checkout:** each PR gets its own worktree at the head
@@ -112,22 +117,25 @@ branch). From anywhere else, it gets a clean folder of its own.
 | `lgtme version` | Prints the version |
 
 Claude Code is the default agent; `LGTME_AGENT=opencode lgtme serve` (or
-`gemini`, `codex`) picks another. The model chip in the PR header (or `m`)
+`codex`) picks another. The model chip in the PR header (or `m`)
 switches the model and keeps the conversation. How each agent is set up, what
 asks for permission, and the environment variables:
 [docs/agents.md](docs/agents.md).
 
 LGTMe keeps its data (checkouts, drafts, conversations) in `~/.lgtme`, or in
 `$LGTME_HOME` if you set it. Each machine keeps its own; nothing is synced anywhere.
+There's no telemetry: LGTMe itself only talks to GitHub, and your agent talks to
+its own provider, as it does in your terminal.
 
 ## Status
 
 LGTMe is young: v0.2.0 is its second release, and I use it to review its own
 pull requests. Things will change, and I'd love to hear what gets in your way.
 
-OpenCode works as an agent now. Gemini CLI and OpenAI's Codex CLI are wired up
-and tested against fakes, but not yet tried against the real CLIs, so treat them
-as experimental.
+OpenCode works as an agent now. OpenAI's Codex CLI is wired up and tested
+against fakes, but not yet tried against the real CLI, so treat it as
+experimental. Gemini CLI is no longer supported: it's being replaced by
+Antigravity CLI.
 
 Next, still with you doing the reviewing:
 - checking a PR's claims against its code: what the description says, "fixed in
@@ -137,7 +145,7 @@ Next, still with you doing the reviewing:
   approve a plan before anything is changed.
 
 Further out, and only if you turn it on: learning your review style. See
-[FEATURES.md](FEATURES.md) and [PLAN.md](PLAN.md).
+[docs/features.md](docs/features.md) and [docs/plan.md](docs/plan.md).
 
 ## Contributing
 

@@ -11,8 +11,6 @@ import (
 	"strings"
 )
 
-// Fixture PR: the code from the design mockup (mockup/data.js).
-
 const retryGo = `package fetch
 
 import (

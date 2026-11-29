@@ -40,10 +40,6 @@ var agentCLIs = []agentCLI{
 		harness: func(bin string, log *slog.Logger, _ bool) agent.Harness {
 			return &agent.OpenCode{Binary: bin, Log: log}
 		}},
-	{id: "gemini", name: "Gemini CLI", binEnv: "LGTME_GEMINI_BIN", bin: "gemini",
-		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
-			return &agent.Gemini{Binary: bin, Log: log, AlwaysAsk: alwaysAsk}
-		}},
 	{id: "codex", name: "Codex", binEnv: "LGTME_CODEX_BIN", bin: "codex",
 		loginStatus: []string{"login", "status"}, login: "codex login",
 		harness: func(bin string, log *slog.Logger, alwaysAsk bool) agent.Harness {
@@ -71,6 +67,9 @@ func lookupAgent(id string) (agentCLI, error) {
 				return a, nil
 			}
 		}
+	}
+	if id == "gemini" {
+		return agentCLI{}, fmt.Errorf("LGTME_AGENT=gemini: LGTMe no longer supports Gemini CLI, which is being replaced by Antigravity CLI; use one of: %s", strings.Join(ids, ", "))
 	}
 	return agentCLI{}, fmt.Errorf("LGTME_AGENT=%s isn't supported; use one of: %s", id, strings.Join(ids, ", "))
 }

@@ -41,8 +41,6 @@ function switchNote(m: ModelState, agentName: string): { text: string; warn?: bo
       return { text: "Switching keeps the conversation: your next question uses the new model." };
     case "resume":
       return { text: `Switching restarts ${agentName} and resumes this conversation with the new model.` };
-    case "new":
-      return { text: `${agentName} can't change models mid-conversation: after a switch, the next question starts a new conversation.`, warn: true };
     case "none":
       return { text: `${agentName} doesn't let LGTMe choose its model here. Set it in ${agentName}'s own settings.`, warn: true };
   }

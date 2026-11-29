@@ -19,7 +19,7 @@ func answer(t *testing.T, s Session, prompt string) Result {
 // OpenCode reports its models as a config option and switches a running
 // session with session/set_config_option; the model stays with the session.
 func TestOpenCodeModels(t *testing.T) {
-	h, state := fakeFlavor(t, "opencode")
+	h, state := fakeOpenCode(t)
 	spec := acpSpec(t, nil)
 	s, err := h.Open(context.Background(), spec)
 	if err != nil {
@@ -96,78 +96,10 @@ func TestOpenCodeModels(t *testing.T) {
 	}
 }
 
-// Gemini CLI reports a "models" object and switches with session/set_model;
-// older versions without it are restarted with --model and resumed.
-func TestGeminiModels(t *testing.T) {
-	h, state := fakeFlavor(t, "gemini")
-	spec := acpSpec(t, nil)
-	s, err := h.Open(context.Background(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := s.(ModelLister).Models()
-	if len(m.Available) != 3 || m.Current != "auto" || m.Default != "auto" || m.Switch != SwitchLive || !m.Custom {
-		t.Fatalf("models = %+v", m)
-	}
-	answer(t, s, "first question")
-	if err := s.(ModelSetter).SetModel(context.Background(), "gemini-pro"); err != nil {
-		t.Fatal(err)
-	}
-	if res := answer(t, s, "[model]"); res.Text != "model: gemini-pro" || res.Model != "gemini-pro" {
-		t.Fatalf("after switch: %+v", res)
-	}
-	if set := method(received(t, state), "session/set_model"); len(set) != 1 || set[0]["modelId"] != "gemini-pro" {
-		t.Fatalf("set_model = %v", set)
-	}
-	id := s.ID()
-	s.Close()
-
-	// No session/set_model: the session must restart with --model.
-	t.Setenv("FAKE_ACP_NO_SET_MODEL", "1")
-	spec.ResumeID = id
-	s, err = h.Open(context.Background(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.(ModelSetter).SetModel(context.Background(), "gemini-flash"); !errors.Is(err, ErrModelRestart) {
-		t.Fatalf("SetModel without set_model = %v", err)
-	}
-	if sw := s.(ModelLister).Models().Switch; sw != SwitchResume {
-		t.Fatalf("switch = %q", sw)
-	}
-	s.Close()
-	spec.Model = "gemini-flash"
-	s, err = h.Open(context.Background(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if res := answer(t, s, "[model]"); res.Model != "gemini-flash" {
-		t.Fatalf("restarted: %+v", res)
-	}
-	if res := answer(t, s, "[recall]"); !strings.Contains(res.Text, "first question") {
-		t.Fatalf("history lost: %q", res.Text)
-	}
-	msgs := received(t, state)
-	var last []string
-	for _, m := range msgs {
-		if m["start"] == true {
-			last = toStrings(m["args"])
-		}
-	}
-	if !strings.HasSuffix(strings.Join(last, " "), "--model gemini-flash") {
-		t.Fatalf("args = %q", last)
-	}
-	// The default of a resumed Gemini session isn't known: "" restarts it without --model.
-	if err := s.(ModelSetter).SetModel(context.Background(), ""); !errors.Is(err, ErrModelRestart) {
-		t.Fatalf("SetModel(\"\") = %v", err)
-	}
-}
-
 // Agents that can't switch say so instead of starting a new conversation silently.
 func TestACPModelSwitchLimits(t *testing.T) {
 	t.Run("no model support", func(t *testing.T) {
-		h, _ := fakeFlavor(t, "opencode")
+		h, _ := fakeOpenCode(t)
 		t.Setenv("FAKE_ACP_NO_MODELS", "1")
 		s, err := h.Open(context.Background(), acpSpec(t, nil))
 		if err != nil {
@@ -184,22 +116,6 @@ func TestACPModelSwitchLimits(t *testing.T) {
 		}
 		if m := s.(ModelLister).Models(); m.Switch != SwitchNone || m.Custom {
 			t.Fatalf("after trying: %+v", m)
-		}
-	})
-	t.Run("gemini without resume", func(t *testing.T) {
-		h, _ := fakeFlavor(t, "gemini")
-		t.Setenv("FAKE_ACP_NO_SET_MODEL", "1")
-		t.Setenv("FAKE_ACP_NO_RESUME", "1")
-		s, err := h.Open(context.Background(), acpSpec(t, nil))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.Close()
-		if err := s.(ModelSetter).SetModel(context.Background(), "gemini-pro"); !errors.Is(err, ErrModelRestart) {
-			t.Fatalf("SetModel = %v", err)
-		}
-		if sw := s.(ModelLister).Models().Switch; sw != SwitchNew {
-			t.Fatalf("switch = %q", sw)
 		}
 	})
 }

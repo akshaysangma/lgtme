@@ -64,7 +64,7 @@ func TestOpenCodeResumeCommand(t *testing.T) {
 
 // Only Claude Code and OpenCode can be continued in a terminal so far.
 func TestTerminalResumers(t *testing.T) {
-	for _, h := range []Harness{&Claude{}, &OpenCode{}, &Gemini{}, &Codex{}} {
+	for _, h := range []Harness{&Claude{}, &OpenCode{}, &Codex{}} {
 		_, ok := h.(TerminalResumer)
 		if want := h.ID() == "claude-code" || h.ID() == "opencode"; ok != want {
 			t.Errorf("%s: TerminalResumer = %v", h.Name(), ok)

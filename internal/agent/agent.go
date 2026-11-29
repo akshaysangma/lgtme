@@ -1,6 +1,6 @@
 // Package agent is LGTMe's tool-neutral interface to AI coding agent CLIs.
 // The review core only uses these types; each harness (Claude Code over its
-// stream-json protocol, OpenCode and Gemini CLI over ACP, Codex over its
+// stream-json protocol, OpenCode over ACP, Codex over its
 // app-server protocol) adapts its own protocol to them.
 package agent
 
@@ -70,9 +70,6 @@ const (
 	// SwitchResume: the agent restarts with the new model and resumes the
 	// conversation (Claude Code: --resume <session> --model <m>).
 	SwitchResume = "resume"
-	// SwitchNew: the agent can't keep the conversation; the next question
-	// starts a new one.
-	SwitchNew = "new"
 	// SwitchNone: the agent doesn't let LGTMe change its model.
 	SwitchNone = "none"
 )
@@ -83,7 +80,7 @@ type Models struct {
 	Current   string // the model the session uses, as the agent reports it ("" if unknown)
 	Default   string // the agent's own default model, if it says ("" if unknown)
 	Custom    bool   // other model names may be typed in
-	Switch    string // SwitchLive, SwitchResume, SwitchNew or SwitchNone ("" if unknown)
+	Switch    string // SwitchLive, SwitchResume or SwitchNone ("" if unknown)
 	// ResumeKeepsModel: a resumed session given no model keeps the one it
 	// last used, so "the agent's own default" only applies when Default is
 	// known (Claude Code).

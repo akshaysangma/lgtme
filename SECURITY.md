@@ -32,8 +32,8 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   agent's folder is allowed without asking (when that folder is your clone,
   that includes its ignored files, such as `.env`); writes outside them are
   denied; anything else asks you first, showing the full command or input when
-  the agent sends it. When it doesn't (some MCP calls from OpenCode and Gemini
-  CLI), the card says LGTMe can't see what the call will do, and it can only be
+  the agent sends it. When it doesn't (some MCP calls from OpenCode), the
+  card says LGTMe can't see what the call will do, and it can only be
   allowed once. A command you allow, such as running the PR's tests ("Runs code
   from this PR"), runs as you: it can use `gh auth token`, git credential
   helpers, `~/.ssh` and cloud credential files, whatever is stripped from its

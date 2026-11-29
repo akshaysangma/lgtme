@@ -254,7 +254,7 @@ type Options struct {
 	// name), "opencode" (a long list, switched live) or "codex" (no terminal
 	// resume command, otherwise like Claude Code). EnvModel acts as
 	// LGTME_AGENT_MODEL; ModelSwitch overrides what a switch does (live,
-	// resume, new, none). A model containing "bogus" is refused when asked.
+	// resume, none). A model containing "bogus" is refused when asked.
 	Agent       string
 	EnvModel    string
 	ModelSwitch string

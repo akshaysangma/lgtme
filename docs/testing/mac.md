@@ -52,9 +52,8 @@ If you have them installed and logged in:
 
 ```sh
 LGTME_AGENT=opencode lgtme serve     # in one terminal; then lgtme open … in another
-LGTME_AGENT=gemini   lgtme serve
 LGTME_AGENT=codex    lgtme serve
-go test -tags live -count=1 -run 'LiveGemini|LiveCodex' -v ./internal/agent/   # from a checkout
+go test -tags live -count=1 -run 'LiveCodex' -v ./internal/agent/   # from a checkout
 ```
 
 - [ ] Each one answers a question and asks before running a command.

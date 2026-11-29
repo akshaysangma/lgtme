@@ -281,7 +281,7 @@ func runDoctor(ctx context.Context, args []string) int {
 	}
 	if installed == 0 {
 		ok = false
-		fmt.Println("FAIL  no agent CLI found: install Claude Code, OpenCode, Gemini CLI or Codex")
+		fmt.Println("FAIL  no agent CLI found: install Claude Code, OpenCode or Codex")
 	}
 	if !ok {
 		return 1
