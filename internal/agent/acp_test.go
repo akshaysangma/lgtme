@@ -172,7 +172,7 @@ func TestACPStreamsTextAndTools(t *testing.T) {
 				}
 			}
 		case "gemini":
-			if args != "--acp --include-directories "+spec.Worktree+" --allowed-mcp-server-names lgtme --approval-mode default --skip-trust" {
+			if args != "--acp --include-directories "+spec.Worktree+" --approval-mode default --skip-trust" {
 				t.Fatalf("args = %q", args)
 			}
 			if _, ok := news[0]["additionalDirectories"]; ok {
@@ -426,7 +426,7 @@ func TestGeminiArgs(t *testing.T) {
 		t.Fatalf("old CLI: %q", old)
 	}
 	cur := strings.Join(geminiArgs("--acp\n--experimental-acp\n--allowed-mcp-server-names\n--approval-mode\n--skip-trust", spec, ""), " ")
-	if cur != "--acp --include-directories /wt --allowed-mcp-server-names lgtme --skip-trust --model flash" {
+	if cur != "--acp --include-directories /wt --skip-trust --model flash" {
 		t.Fatalf("current CLI: %q", cur)
 	}
 }

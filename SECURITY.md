@@ -18,7 +18,8 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   token that only `lgtme open` can mint, with a one-time key in the URL.
 - **PR code is untrusted.** The agent reads the PR from a separate worktree that
   is never its working folder, so the PR's own agent config (`CLAUDE.md`,
-  settings, skills) isn't loaded. Git runs with `safe.bareRepository=explicit`,
+  settings, skills, `.mcp.json`) isn't loaded. Your own MCP servers,
+  connectors and skills do load, as in your local session. Git runs with `safe.bareRepository=explicit`,
   and symlinks in a PR are checked out as plain files.
 - **Your clone only on the default branch.** If you run `lgtme open` inside your
   clone, the agent works there only when it's on the default branch with agent

@@ -37,7 +37,18 @@ type Spec struct {
   `policy.Evaluate`, then the PR's remembered "Allow for this PR" actions, then a pending
   `Permission` the UI answers. Claude Code reaches it through the bridge's `approve` tool
   (`--permission-prompt-tool`); ACP agents and Codex through `Spec.Approve`, which the app sets
-  on every session. The agent's own "always allow" is never chosen (it would save rules in the user's
+  on every session. A call with no input but a description (OpenCode or Gemini CLI calling
+  another MCP server's tool without arguments, or an ACP call LGTMe can't read, marked
+  `policy.InputUnseen`) is `Verdict.Unseen`: its card says LGTMe can't see what it sends, and it
+  is never remembered.
+- **Your own MCP servers, like a local session.** Every agent loads the user's own MCP servers
+  (and, for Claude Code, claude.ai connectors and skills) next to LGTMe's: Claude Code gets
+  LGTMe's server through `--mcp-config` without `--strict-mcp-config`, Gemini CLI runs without
+  `--allowed-mcp-server-names`, OpenCode and Codex keep their configured servers. The PR's
+  own agent config never loads: the worktree is only a file-access permission
+  (`--settings` `permissions.additionalDirectories`, ACP `additionalDirectories`,
+  `--include-directories`), never the working folder. `TestLiveClaudeMCPServers` checks this
+  against the real `claude` without a model (its stream's init event lists the servers). The agent's own "always allow" is never chosen (it would save rules in the user's
   project); LGTMe remembers instead.
 - **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
   override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
@@ -91,7 +102,7 @@ type Spec struct {
   `--acp`): no `additionalDirectories`, so the worktree is attached with
   `--include-directories` and LGTMe refuses to start when `context.loadMemoryFromIncludeDirectories`
   is on (in the user's or the working folder's settings), so the PR's `GEMINI.md` isn't loaded.
-  Flags (each only if `--help` lists it): `--allowed-mcp-server-names lgtme`, `--approval-mode
+  Flags (each only if `--help` lists it): `--approval-mode
   default` unless the user's own `~/.gemini/settings.json` sets `general.defaultApprovalMode`
   (reported as the permission mode), `--skip-trust` (an untrusted folder wouldn't connect MCP
   servers), `--model`. **Live verification pending:** Gemini CLI isn't installed where this was
@@ -183,7 +194,7 @@ where `codex login` has been done.
 - **MCP:** LGTMe's bridge is passed with `-c mcp_servers.lgtme.command=…`, `args=[…]`,
   `enabled_tools=["propose_comment","pr_diff","pr_file","report_design"]` (the bridge's `approve` tool is
   Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
-  servers still load (unlike Claude's `--strict-mcp-config`).
+  servers still load, as with every agent.
 - **Permissions:** unless your Codex config sets `approval_policy = "never"` or
   `sandbox_mode = "danger-full-access"` (then LGTMe passes your settings through and the UI
   shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (every command asks, unless one of the user's

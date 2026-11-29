@@ -207,7 +207,6 @@ func TestLiveGemini(t *testing.T) {
 	if _, err := exec.LookPath("gemini"); err != nil {
 		t.Skip("gemini isn't installed")
 	}
-	// Gemini runs with --allowed-mcp-server-names lgtme: no user servers.
 	runLive(t, &Gemini{}, os.Getenv("LGTME_LIVE_GEMINI_MODEL"), false)
 }
 

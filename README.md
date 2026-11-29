@@ -131,9 +131,12 @@ choice sticks to the PR, and "Use as default" makes it the default for that
 agent. Switching keeps the conversation, and each answer shows which model wrote
 it. `LGTME_AGENT_MODEL` replaces the default while it's set.
 
-Whichever agent you use, it works in its own folder
-with the PR attached for reading, gets only LGTMe's tools on top of its own,
-and goes through the same approvals:
+Whichever agent you use, it works in its own folder with the PR attached for
+reading, and goes through the same approvals. It feels like your own local
+session: your own MCP servers, connectors and skills load, with LGTMe's tools
+added; the PR's own agent config (`CLAUDE.md`, `.mcp.json`, skills, hooks)
+never does. Your MCP servers' tools ask before they run; with OpenCode and
+Gemini CLI, a call whose input LGTMe can't see says so and asks every time.
 
 - **Claude Code:** your own permission mode applies.
 - **OpenCode:** it allows everything by default, so LGTMe adds rules for its
