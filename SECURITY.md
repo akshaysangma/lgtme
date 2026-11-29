@@ -67,9 +67,11 @@ tag. Workflow tokens are read-only except `contents: write` in the release job a
 weekly grouped updates. Each release ships an SPDX SBOM per archive, listed in the
 signed `checksums.txt`.
 
-## Before the repository goes public
+## Repository settings
 
-Turn on GitHub secret scanning with push protection, CodeQL, Dependabot alerts,
-private vulnerability reporting, and branch protection (or rulesets) for `main`
-and `develop` that require the CI checks. Consider moving `LGTME_SIGNING_KEY`
-into a protected `release` environment.
+The repository is public. GitHub secret scanning with push protection, CodeQL,
+Dependabot alerts and security updates, and private vulnerability reporting are
+on. A ruleset protects `main` and `develop`: no force-pushes or deletion,
+changes only through pull requests, and the CI checks must pass. Workflows from
+first-time contributors' forks wait for approval. The release signing key is a
+secret of the `release` environment, which only `main` and `develop` can use.

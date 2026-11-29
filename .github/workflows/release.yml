@@ -24,6 +24,9 @@ jobs:
     name: release
     needs: test
     runs-on: ubuntu-latest
+    # The signing key lives in the protected "release" environment, which only
+    # main and develop can use.
+    environment: release
     permissions:
       contents: write # push the tag and create the release
     outputs:
@@ -36,7 +39,7 @@ jobs:
           LGTME_SIGNING_KEY: ${{ secrets.LGTME_SIGNING_KEY }}
         run: |
           if [ -z "$LGTME_SIGNING_KEY" ]; then
-            echo "::error title=Missing secret::LGTME_SIGNING_KEY is empty. Generate a key with 'go run ./tools/keygen <file>' and add the seed as the LGTME_SIGNING_KEY repository secret."
+            echo "::error title=Missing secret::LGTME_SIGNING_KEY is empty. Generate a key with 'go run ./tools/keygen <file>' and add the seed as the LGTME_SIGNING_KEY secret of the release environment."
             exit 1
           fi
 

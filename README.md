@@ -241,3 +241,7 @@ make lint     # staticcheck, gosec, govulncheck
 Apache 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are
 accepted under the same licence with a [DCO](https://developercertificate.org/)
 sign-off (`git commit -s`).
+
+LGTMe is an independent project. It isn't affiliated with or endorsed by GitHub,
+Inc., Anthropic, OpenAI, Google or the OpenCode project, nor with the former
+LGTM.com service.
