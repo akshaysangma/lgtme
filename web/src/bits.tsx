@@ -86,5 +86,3 @@ export const Spinner = () => <span class="spin" aria-hidden="true" />;
 /** Text for screen readers only. */
 export const Sr = ({ children }: { children: string }) => <span class="sr">{children}</span>;
 
-/** The modifier for "send" shortcuts on this platform. */
-export const modKey = () => (navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl");

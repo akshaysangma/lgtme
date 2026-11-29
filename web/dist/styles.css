@@ -319,7 +319,7 @@ button.pill.agent[aria-expanded="true"] { border-color: var(--accent-border); co
 .mode { font-size: var(--fs-xs); color: var(--warning); border: 1px dashed var(--warning); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; cursor: help; }
 
 /* the model picker: a chip beside the agent pill, and its menu */
-.model-wrap { position: relative; display: inline-flex; min-width: 0; }
+.model-wrap { position: relative; display: inline-flex; flex: none; }
 .model-chip {
   display: inline-flex; align-items: center; gap: 4px; max-width: 220px; white-space: nowrap;
   padding: 2px 6px 2px 10px; font-size: var(--fs-sm); color: var(--text-muted);
