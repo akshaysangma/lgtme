@@ -46,7 +46,7 @@ func (a *App) AcceptProposal(ctx context.Context, id int64, body, suggestion *st
 			return nil, errf(http.StatusBadRequest, "empty", "The comment can't be empty")
 		}
 	}
-	sug, err := editedSuggestion(p.Anchor, p.Suggestion, suggestion)
+	sug, err := a.editedSuggestion(ps, p.Anchor, p.Suggestion, suggestion)
 	if err != nil {
 		return nil, err
 	}
@@ -147,17 +147,25 @@ func (a *App) CreateDraft(ctx context.Context, ref github.PRRef, anchor store.An
 }
 
 // editedSuggestion returns the suggested change after an edit (nil keeps
-// cur; "" removes it). Only lines GitHub can apply a suggestion to take one.
-func editedSuggestion(an store.Anchor, cur string, edit *string) (string, error) {
+// cur; "" removes it), cleaned and capped like the agent's (cleanSuggestion).
+// Only lines GitHub can apply a suggestion to take one. ps may be nil (the PR
+// isn't loaded): then a wrapping fence is removed without checking the lines.
+func (a *App) editedSuggestion(ps *prState, an store.Anchor, cur string, edit *string) (string, error) {
 	if edit == nil {
 		return cur, nil
 	}
-	s := strings.TrimRight(strings.ReplaceAll(*edit, "\r\n", "\n"), "\n")
-	if strings.TrimSpace(s) == "" {
-		return "", nil
+	var files []diff.File
+	if ps != nil {
+		ps.mu.Lock()
+		files = ps.files
+		ps.mu.Unlock()
 	}
-	if len(s) > 20000 {
-		return "", errf(http.StatusBadRequest, "too_long", "A suggested change is limited to 20,000 characters")
+	s, err := cleanSuggestion(*edit, anchoredLines(files, toDiffAnchor(an)))
+	if errors.Is(err, errSuggestionTooLong) {
+		return "", errf(http.StatusBadRequest, "too_long", "A suggested change is limited to %d lines and 20,000 characters", maxSuggestionLines)
+	}
+	if s == "" {
+		return "", nil
 	}
 	if !submit.Suggestible(toDiffAnchor(an)) {
 		return "", errf(http.StatusBadRequest, "not_suggestible", "GitHub can only apply suggested changes to lines in the PR's new version")
@@ -186,7 +194,8 @@ func (a *App) UpdateDraft(ctx context.Context, id int64, body, severity, suggest
 		}
 		ns = *severity
 	}
-	sug, err := editedSuggestion(d.Anchor, d.Suggestion, suggestion)
+	ps, _ := a.byKey(d.PRKey)
+	sug, err := a.editedSuggestion(ps, d.Anchor, d.Suggestion, suggestion)
 	if err != nil {
 		return nil, err
 	}

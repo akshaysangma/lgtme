@@ -479,8 +479,9 @@ quoted text is elsewhere in the file, or the file's commentable line ranges on t
 Suggested changes (store migration 9: `proposals.suggestion`, `drafts.suggestion`,
 `drafts.original_suggestion`): `suggestion` is the exact code that replaces the anchored lines. The
 tool's description and the instructions ask for one only when the agent is sure of the exact, small
-replacement; more than 50 lines is refused. A fence the agent wrapped it in, `\r\n` and trailing
-newlines are removed. GitHub applies suggestions only to lines of the PR's new version, so on an
+replacement; more than 50 lines is refused. `\r\n`, trailing newlines and a fence wrapped around the
+whole suggestion are removed, unless the lines it replaces start or end with a fence line themselves
+(a code block in a Markdown file). The user's edits are cleaned and capped the same way. GitHub applies suggestions only to lines of the PR's new version, so on an
 anchor with a LEFT side the fix is appended to the body as plain text ("Suggested change:" and a code
 block) and the agent is told. The proposal and the draft show it as a small diff (the anchored lines,
 then the new ones) labelled "Suggested change"; Edit first and the drafts drawer edit it like the

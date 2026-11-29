@@ -679,6 +679,15 @@ func TestProposeSuggestion(t *testing.T) {
 	if d, err = e.app.UpdateDraft(ctx, d.ID, nil, nil, &sug); err != nil || d.Suggestion != "func A() int { return theAnswer }" || d.Unedited {
 		t.Fatalf("edit suggestion = %+v, %v", d, err)
 	}
+	// Edits are cleaned and capped like the agent's suggestions.
+	long := strings.Repeat("x\n", 60)
+	if _, err := e.app.UpdateDraft(ctx, d.ID, nil, nil, &long); err == nil || !strings.Contains(err.Error(), "50 lines") {
+		t.Fatalf("a 60-line suggestion edit should be refused: %v", err)
+	}
+	fenced := "```go\nfunc A() int { return 42 }\n```"
+	if d, err = e.app.UpdateDraft(ctx, d.ID, nil, nil, &fenced); err != nil || d.Suggestion != "func A() int { return 42 }" {
+		t.Fatalf("fenced edit = %+v, %v", d, err)
+	}
 	// A draft on removed lines can't take one.
 	left, err := e.app.AcceptProposal(ctx, props[1].ID, nil, nil)
 	if err != nil {
@@ -748,5 +757,33 @@ func TestFileTextAndImages(t *testing.T) {
 	os.WriteFile(filepath.Join(wt, "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644)
 	if b, typ, err := e.app.FileImage(e.ref, "pic.png"); err != nil || typ != "image/png" || len(b) != 8 {
 		t.Errorf("png = %d bytes, %q, %v", len(b), typ, err)
+	}
+}
+
+// A fence wrapped around the whole suggestion is removed, unless the lines
+// it replaces are fence lines themselves (a code block in a Markdown file).
+func TestCleanSuggestion(t *testing.T) {
+	md := []string{"```go", "x := 1", "```"}
+	for _, tc := range []struct {
+		name, in string
+		anchored []string
+		want     string
+	}{
+		{"plain", "x := 2\r\n\n", []string{"x := 1"}, "x := 2"},
+		{"wrapped", "```go\nx := 2\n```\n", []string{"x := 1"}, "x := 2"},
+		{"wrapped, lines unknown", "~~~\nx := 2\n~~~", nil, "x := 2"},
+		{"markdown code block", "```go\nx := 2\n```", md, "```go\nx := 2\n```"},
+		{"ends with a fence line", "y\n```", []string{"y", "```"}, "y\n```"},
+		{"two blocks", "```\na\n```\ntext\n```\nb\n```", []string{"x"}, "```\na\n```\ntext\n```\nb\n```"},
+		{"longer outer fence", "````md\n```\ncode\n```\n````", []string{"x"}, "```\ncode\n```"},
+		{"inline backticks", "`a` + `b`", []string{"x"}, "`a` + `b`"},
+	} {
+		got, err := cleanSuggestion(tc.in, tc.anchored)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := cleanSuggestion(strings.Repeat("x\n", maxSuggestionLines+1), nil); !errors.Is(err, errSuggestionTooLong) {
+		t.Errorf("too long: %v", err)
 	}
 }
