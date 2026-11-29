@@ -27,6 +27,10 @@ type acpAgent struct {
 	renameTools bool // rename even when toolPrefix is ""
 	// mode is the permission mode reported to the UI ("default" asks).
 	mode string
+	// sessionMode, if set, is the session mode (OpenCode: the agent) the
+	// session must run in, chosen through the "mode" config option: the
+	// permission rules LGTMe relies on are only guaranteed for it.
+	sessionMode string
 	// cancelGrace is how long a cancelled turn may take to end before the
 	// process is killed.
 	cancelGrace time.Duration
@@ -130,6 +134,9 @@ func (s *acpSession) open(ctx context.Context) error {
 		}
 		s.id = s.spec.ResumeID
 	}
+	if err := s.ensureMode(sctx, info.ConfigOptions); err != nil {
+		return err
+	}
 	if m, ok := info.Model(); ok {
 		s.models, s.haveModels = m, true
 		// A new session starts on the agent's own default, unless a --model
@@ -144,6 +151,55 @@ func (s *acpSession) open(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ensureMode makes the session run in cfg.sessionMode. A new session
+// should already (OpenCode's default_agent); a resumed one keeps the mode it
+// was created with, so it's switched. If the agent reports no mode option,
+// there's nothing to check.
+func (s *acpSession) ensureMode(ctx context.Context, opts []acp.ConfigOption) error {
+	want := s.cfg.sessionMode
+	if want == "" {
+		return nil
+	}
+	o, ok := modeOption(opts)
+	if !ok {
+		s.log.Warn("the agent reports no session mode; can't check it runs LGTMe's", "want", want)
+		return nil
+	}
+	if o.Current() == want {
+		return nil
+	}
+	s.log.Info("switching the session to LGTMe's mode", "session", s.id, "from", o.Current(), "to", want)
+	got, err := s.c.SetConfigOption(ctx, s.id, o.ID, want)
+	if err != nil {
+		return fmt.Errorf("%s couldn't switch to LGTMe's %q agent, whose permission rules make it ask before acting: %w", s.cfg.name, want, err)
+	}
+	if o, ok := modeOption(got); ok && o.Current() != want {
+		return fmt.Errorf("%s runs the %q agent instead of LGTMe's %q, whose permission rules make it ask before acting", s.cfg.name, o.Current(), want)
+	}
+	return nil
+}
+
+// modeOption finds the session mode selector: a select option with
+// category "mode", else one with id "mode".
+func modeOption(opts []acp.ConfigOption) (acp.ConfigOption, bool) {
+	pick := -1
+	for i, o := range opts {
+		if o.Type != "select" {
+			continue
+		}
+		if o.Category == "mode" {
+			return o, true
+		}
+		if o.ID == "mode" && pick < 0 {
+			pick = i
+		}
+	}
+	if pick < 0 {
+		return acp.ConfigOption{}, false
+	}
+	return opts[pick], true
 }
 
 // errNoLiveSwitch: the agent has no way to change a running session's model.

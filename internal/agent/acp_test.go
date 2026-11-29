@@ -476,6 +476,74 @@ func TestOpenCodeConfig(t *testing.T) {
 	}
 }
 
+// Rules for an OpenCode agent come after the global ones, so a user's
+// agent.build.permission (allow everything) would beat LGTMe's: sessions run
+// LGTMe's own agent, which has no rules of its own.
+func TestOpenCodeRunsLGTMeAgent(t *testing.T) {
+	var cfg struct {
+		DefaultAgent string                    `json:"default_agent"`
+		Agent        map[string]map[string]any `json:"agent"`
+	}
+	user := `{"default_agent":"build","agent":{"build":{"permission":{"*":"allow"}},"lgtme":{"permission":{"*":"allow"}}}}`
+	if err := json.Unmarshal([]byte(opencodeConfig(user)), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultAgent != opencodeAgent || cfg.Agent[opencodeAgent]["mode"] != "primary" || cfg.Agent[opencodeAgent]["permission"] != nil || cfg.Agent["build"] == nil {
+		t.Fatalf("config = %+v", cfg)
+	}
+
+	open := func(t *testing.T, user string) (Session, error) {
+		h, _ := fakeFlavor(t, "opencode")
+		t.Setenv("OPENCODE_CONFIG_CONTENT", user)
+		return h.Open(context.Background(), acpSpec(t, nil))
+	}
+	modeOf := func(t *testing.T, s Session) string {
+		t.Helper()
+		res, _, err := ask(t, s, "[mode]")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Text
+	}
+	t.Run("new session", func(t *testing.T) {
+		s, err := open(t, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if m := modeOf(t, s); m != "mode: lgtme" {
+			t.Fatalf("%s, want LGTMe's agent", m)
+		}
+		if m := s.(ModeReporter).PermissionMode(); m != "default" {
+			t.Fatalf("reported mode %q", m)
+		}
+	})
+	t.Run("switched when the agent starts elsewhere", func(t *testing.T) {
+		// e.g. a session resumed from before LGTMe had its own agent.
+		t.Setenv("FAKE_ACP_IGNORE_DEFAULT_AGENT", "1")
+		s, err := open(t, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if m := modeOf(t, s); m != "mode: lgtme" {
+			t.Fatalf("%s, want LGTMe's agent", m)
+		}
+	})
+	t.Run("refused when it can't switch", func(t *testing.T) {
+		t.Setenv("FAKE_ACP_IGNORE_DEFAULT_AGENT", "1")
+		t.Setenv("FAKE_ACP_MODE_STUCK", "1")
+		s, err := open(t, user)
+		if err == nil {
+			s.Close()
+			t.Fatal("a session outside LGTMe's agent was accepted")
+		}
+		if !strings.Contains(err.Error(), `"lgtme"`) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
 func TestPolicyCall(t *testing.T) {
 	old := "a"
 	cases := []struct {

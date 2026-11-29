@@ -19,7 +19,10 @@ import (
 //   - OpenCode's default policy allows everything, so LGTMe injects rules with
 //     OPENCODE_CONFIG_CONTENT (opencodeRules), which OpenCode applies after the
 //     global and project config files: everything asks except reads inside
-//     the working folder and the worktree and LGTMe's own tools. Each request
+//     the working folder and the worktree and LGTMe's own tools. An agent's
+//     own rules (agent.<name>.permission) come after those, so the session
+//     runs LGTMe's own agent, "lgtme" (opencodeAgent), which has none: your
+//     rules for build or your default agent don't loosen LGTMe's. Each request
 //     (shell, edits, web access, other MCP servers' tools, sub-agents,
 //     skills…) then goes through LGTMe's policy (spec.Approve), which allows
 //     read-only inspection silently and asks the user for the rest.
@@ -58,8 +61,15 @@ var opencodeRules = []map[string]string{
 	{"action": "lgtme_approve", "resource": "*", "effect": "deny"},
 }
 
+// opencodeAgent is the agent LGTMe's sessions run: a primary agent with no
+// rules of its own, so the global rules (LGTMe's last) decide. Agent rules
+// override global ones, so the user's rules for build (or another agent)
+// would otherwise allow what LGTMe's ask about.
+const opencodeAgent = "lgtme"
+
 // opencodeConfig returns OPENCODE_CONFIG_CONTENT: the user's own inline
-// config, if any, with LGTMe's rules appended.
+// config, if any, with LGTMe's rules appended and LGTMe's agent as the
+// default.
 func opencodeConfig(user string) string {
 	cfg := map[string]any{}
 	if user != "" && json.Unmarshal([]byte(user), &cfg) != nil {
@@ -73,6 +83,13 @@ func opencodeConfig(user string) string {
 		rules = append(rules, r)
 	}
 	cfg["permissions"] = rules
+	agents, _ := cfg["agent"].(map[string]any)
+	if agents == nil {
+		agents = map[string]any{}
+	}
+	agents[opencodeAgent] = map[string]any{"mode": "primary", "description": "Helps you review a pull request in LGTMe; asks before acting"}
+	cfg["agent"] = agents
+	cfg["default_agent"] = opencodeAgent
 	b, _ := json.Marshal(cfg)
 	return string(b)
 }
@@ -112,6 +129,7 @@ func (o *OpenCode) Open(ctx context.Context, spec Spec) (Session, error) {
 		log:        o.Log,
 		toolPrefix: "lgtme_",
 		// LGTMe's rules ask for every action, so its policy decides.
-		mode: "default",
+		mode:        "default",
+		sessionMode: opencodeAgent,
 	}, spec)
 }

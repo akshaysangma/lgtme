@@ -138,7 +138,8 @@ and goes through the same approvals:
 - **Claude Code:** your own permission mode applies.
 - **OpenCode:** it allows everything by default, so LGTMe adds rules for its
   sessions only (your config files stay untouched): anything beyond reading
-  the PR and its own folder asks you first. When you deny something, OpenCode
+  the PR and its own folder asks you first. Sessions run LGTMe's own agent,
+  `lgtme`, so rules you gave `build` or another agent don't loosen LGTMe's. When you deny something, OpenCode
   ends that answer; ask again to carry on.
 - **Gemini CLI:** runs in its `default` approval mode unless your own
   `~/.gemini/settings.json` picks another. I haven't tried it against the real

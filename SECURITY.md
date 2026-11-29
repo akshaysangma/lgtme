@@ -35,7 +35,8 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   credentials, and the cloud credentials it needs when it's set up for Amazon
   Bedrock or Google Vertex). OpenCode allows everything by default, so LGTMe
   gives its sessions rules under which every action except reading the PR and
-  using LGTMe's own tools goes through the same approvals.
+  using LGTMe's own tools goes through the same approvals, and runs them in
+  its own OpenCode agent, so your per-agent rules can't override them.
   Codex runs with its read-only sandbox (it can read the PR but write nothing)
   and its `untrusted` approval policy, so every command, file change, network
   request and extra permission it asks for goes through the same approvals.
