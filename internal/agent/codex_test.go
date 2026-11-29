@@ -265,6 +265,42 @@ func TestCodexCommandApproval(t *testing.T) {
 	}
 }
 
+// Codex may report folders with symlinks resolved (on macOS, /var is
+// /private/var); LGTMe's policy must still see them as its own folders.
+func TestCodexSymlinkedFolders(t *testing.T) {
+	bin, _ := fakeCodexEnv(t)
+	real := t.TempDir()
+	for _, d := range []string{"home", "wt"} {
+		if err := os.Mkdir(filepath.Join(real, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	a := &approver{allow: true}
+	spec := codexSpec(t)
+	spec.Cwd, spec.Worktree, spec.Approve = filepath.Join(link, "home"), filepath.Join(link, "wt"), a.approve
+	sess := openCodex(t, &Codex{Binary: bin}, spec)
+
+	for _, prompt := range []string{"approve " + filepath.Join(real, "home"), "approve " + filepath.Join(real, "wt"), "edit " + filepath.Join(real, "wt", "new", "f.go")} {
+		if _, _, err := ask(t, sess, prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"go test ./...", "cd " + spec.Worktree + " && go test ./...", filepath.Join(spec.Worktree, "new", "f.go")}
+	for i, c := range a.calls {
+		got, _ := c.input["command"].(string)
+		if c.tool == "Edit" {
+			got, _ = c.input["file_path"].(string)
+		}
+		if got != want[i] {
+			t.Errorf("approval %d = %q, want %q", i, got, want[i])
+		}
+	}
+}
+
 func TestCodexNoApproverDeclines(t *testing.T) {
 	bin, _ := fakeCodexEnv(t)
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))

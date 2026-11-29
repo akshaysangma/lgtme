@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -119,6 +121,44 @@ cat > /dev/null
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// An error answering no request (id null) is logged once, not per line, and
+// doesn't disturb the connection.
+func TestStrayErrorsLoggedOnce(t *testing.T) {
+	var logs strings.Builder
+	var mu sync.Mutex
+	log := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return logs.Write(p)
+	}), nil))
+	c := start(t, `read line
+i=0
+while [ $i -lt 20 ]; do echo '{"error":{"code":-32601,"message":"unknown method initialized"},"id":null}'; i=$((i+1)); done
+echo 'not json'
+echo '{}'
+echo '{"id":1,"result":{}}'
+cat > /dev/null
+`, Options{Logger: log})
+	if err := c.Call(ctx(t), "x", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c.Err() != nil {
+		t.Errorf("Err = %v", c.Err())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if n := strings.Count(logs.String(), "level=WARN msg=\"codex reported a protocol error"); n != 1 {
+		t.Errorf("%d protocol warnings, want 1:\n%s", n, logs.String())
+	}
+	if strings.Contains(logs.String(), "without method or id") {
+		t.Errorf("later protocol errors logged as warnings:\n%s", logs.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestUnhandledRequestGetsError(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")

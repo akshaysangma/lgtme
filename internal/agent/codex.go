@@ -81,6 +81,7 @@ func (c *Codex) Open(ctx context.Context, spec Spec) (Session, error) {
 	s := &codexSession{
 		log:       log.With("agent", "codex"),
 		cwd:       spec.Cwd,
+		roots:     codexRoots(spec.Cwd, spec.Worktree),
 		approve:   spec.Approve,
 		files:     map[string][]codexChange{},
 		approvals: map[string]context.CancelFunc{},
@@ -115,6 +116,7 @@ type codexSession struct {
 	conn    *codexapp.Conn
 	log     *slog.Logger
 	cwd     string
+	roots   []codexRoot // the agent folder and the worktree, for mapping Codex's paths
 	approve func(ctx context.Context, tool string, input map[string]any) (bool, string)
 	grace   time.Duration
 
@@ -764,6 +766,10 @@ func (s *codexSession) policyCommand(cmd, cwd string) string {
 	if cwd == "" || filepath.Clean(cwd) == filepath.Clean(s.cwd) {
 		return script
 	}
+	cwd = s.local(cwd)
+	if cwd == filepath.Clean(s.cwd) {
+		return script
+	}
 	q, err := syntax.Quote(cwd, syntax.LangBash)
 	if err != nil {
 		return cmd // unquotable folder: the policy asks about the raw command
@@ -831,13 +837,67 @@ func plainWord(w *syntax.Word) (string, bool) {
 }
 
 func (s *codexSession) abs(base, p string) string {
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
+	if !filepath.IsAbs(p) {
+		if base == "" {
+			base = s.cwd
+		}
+		p = filepath.Join(base, p)
 	}
-	if base == "" {
-		base = s.cwd
+	return s.local(p)
+}
+
+// codexRoot is a folder as LGTMe names it and with symlinks resolved.
+type codexRoot struct{ given, real string }
+
+func codexRoots(dirs ...string) []codexRoot {
+	var roots []codexRoot
+	for _, d := range dirs {
+		if d != "" && filepath.IsAbs(d) {
+			roots = append(roots, codexRoot{filepath.Clean(d), resolvePath(filepath.Clean(d))})
+		}
 	}
-	return filepath.Join(base, p)
+	return roots
+}
+
+// local returns the absolute path p in LGTMe's spelling: Codex may report
+// paths with symlinks resolved (macOS's /var is /private/var), which LGTMe's
+// policy would otherwise see as outside the agent folder and the worktree.
+func (s *codexSession) local(p string) string {
+	p = filepath.Clean(p)
+	for _, r := range s.roots {
+		if within(r.given, p) {
+			return p
+		}
+	}
+	real := resolvePath(p)
+	for _, r := range s.roots {
+		if within(r.real, real) {
+			rel, _ := filepath.Rel(r.real, real)
+			return filepath.Join(r.given, rel)
+		}
+	}
+	return p
+}
+
+// within reports whether p is root or below it (whole path segments).
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolvePath resolves symlinks in the longest existing prefix of the
+// absolute path p (the rest may not exist yet, e.g. a file to create).
+func resolvePath(p string) string {
+	rest := ""
+	for q := p; ; q = filepath.Dir(q) {
+		if r, err := filepath.EvalSymlinks(q); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if filepath.Dir(q) == q {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(q), rest)
+	}
 }
 
 type codexCheck struct {

@@ -53,6 +53,9 @@ func fakeCodexMain() {
 			}
 			continue
 		}
+		if len(m.ID) == 0 || string(m.ID) == "null" {
+			continue // a notification (e.g. initialized): nothing to answer
+		}
 		f.request(m.ID, m.Method, m.Params)
 	}
 }

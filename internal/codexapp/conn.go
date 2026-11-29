@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -128,6 +129,8 @@ type Conn struct {
 	failErr error // why the connection was failed, before the process exited
 
 	writeMu sync.Mutex
+
+	protocolWarned atomic.Bool
 
 	mu      sync.Mutex
 	nextID  int64
@@ -284,7 +287,7 @@ func (c *Conn) readLoop(stdout io.Reader) {
 func (c *Conn) handleLine(line []byte) {
 	var m message
 	if err := json.Unmarshal(line, &m); err != nil {
-		c.log.Warn("unparseable codex output", "err", err, "line", truncate(string(line), 300))
+		c.protocolWarn("unparseable codex output", "err", err, "line", truncate(string(line), 300))
 		return
 	}
 	hasID := len(m.ID) > 0 && string(m.ID) != "null"
@@ -310,7 +313,7 @@ func (c *Conn) handleLine(line []byte) {
 	case hasID:
 		id, err := strconv.ParseInt(string(m.ID), 10, 64)
 		if err != nil {
-			c.log.Warn("codex response with an unknown id", "id", string(m.ID))
+			c.protocolWarn("codex response with an unknown id", "id", string(m.ID))
 			return
 		}
 		c.mu.Lock()
@@ -320,9 +323,23 @@ func (c *Conn) handleLine(line []byte) {
 		if ok {
 			ch <- m // buffered
 		}
+	case m.Error != nil:
+		// An error that answers no request: Codex couldn't parse or route
+		// something LGTMe sent. Nothing waits for it, so it's only logged.
+		c.protocolWarn("codex reported a protocol error", "code", m.Error.Code, "message", m.Error.Message)
 	default:
-		c.log.Warn("codex message without method or id", "line", truncate(string(line), 300))
+		c.protocolWarn("codex message without method or id", "line", truncate(string(line), 300))
 	}
+}
+
+// protocolWarn logs malformed traffic: the first time as a warning, then at
+// debug level, so a misbehaving server can't flood the log.
+func (c *Conn) protocolWarn(msg string, args ...any) {
+	if c.protocolWarned.CompareAndSwap(false, true) {
+		c.log.Warn(msg+" (further protocol errors are logged at debug level)", args...)
+		return
+	}
+	c.log.Debug(msg, args...)
 }
 
 func (c *Conn) signalReady() {
