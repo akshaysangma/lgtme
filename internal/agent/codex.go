@@ -747,7 +747,7 @@ func (s *codexSession) approveCommand(ctx context.Context, req codexapp.Request)
 	case p.Command != nil && strings.TrimSpace(*p.Command) != "":
 		tool, input = "Bash", map[string]any{"command": s.policyCommand(*p.Command, p.Cwd)}
 		if p.Cwd != "" {
-			input["cwd"] = p.Cwd
+			input["cwd"] = s.local(p.Cwd)
 		}
 		if p.Reason != "" {
 			input["description"] = p.Reason

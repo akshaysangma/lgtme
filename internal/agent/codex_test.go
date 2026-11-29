@@ -293,6 +293,9 @@ func TestCodexSymlinkedFolders(t *testing.T) {
 		if got != want[i] {
 			t.Errorf("approval %d = %q, want %q", i, got, want[i])
 		}
+		if cwd, ok := c.input["cwd"].(string); ok && cwd != spec.Cwd && cwd != spec.Worktree {
+			t.Errorf("approval %d cwd = %q, want LGTMe's spelling (%s or %s)", i, cwd, spec.Cwd, spec.Worktree)
+		}
 	}
 }
 
