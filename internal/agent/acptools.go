@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/akshaysangma/lgtme/internal/acp"
+	"github.com/akshaysangma/lgtme/internal/policy"
 )
 
 // policyCall translates an ACP tool call into LGTMe's policy vocabulary
@@ -190,6 +191,9 @@ func unknownCall(tc acp.ToolCall) (string, map[string]any) {
 	in := map[string]any{"title": tc.Title, "kind": tc.Kind}
 	if len(tc.RawInput) > 0 {
 		in["input"] = tc.RawInput
+	} else {
+		// The rest is only how the agent describes the call.
+		in[policy.InputUnseen] = true
 	}
 	var paths []string
 	for _, l := range tc.Locations {

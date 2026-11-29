@@ -58,7 +58,18 @@ type Verdict struct {
 	// RunsCode is set for shell commands that aren't read-only, which may
 	// run code from the PR (tests, builds, scripts).
 	RunsCode bool
+	// Unseen is set when LGTMe can't see what the call will do: the agent
+	// sent no input (OpenCode's and Gemini CLI's calls to MCP tools may
+	// come without arguments), or marked it with InputUnseen. Such a call
+	// may only be allowed once: allowing it "for the PR" would allow it
+	// with any input.
+	Unseen bool
 }
+
+// InputUnseen is an input key an agent harness sets (to true) when it passes
+// on a call whose real input it couldn't see; everything else in that input
+// is only the agent's description of the call.
+const InputUnseen = "lgtme_input_unseen"
 
 func verdict(d Decision, reason, summary string) Verdict {
 	return Verdict{Decision: d, Reason: reason, Summary: summary}
@@ -83,7 +94,30 @@ const (
 func Evaluate(r Request) Verdict {
 	v := evaluate(r)
 	v.Detail = detail(r)
+	v.Unseen = unseen(r)
 	return v
+}
+
+// unseen reports whether the call carries nothing that shows what it does:
+// no input besides a free-text description, or a harness's InputUnseen mark.
+func unseen(r Request) bool {
+	if b, _ := r.Input[InputUnseen].(bool); b {
+		return true
+	}
+	switch r.Tool {
+	case "Bash":
+		return strings.TrimSpace(str(r.Input, "command")) == ""
+	case "WebFetch":
+		return strings.TrimSpace(str(r.Input, "url")) == ""
+	case "WebSearch":
+		return strings.TrimSpace(str(r.Input, "query")) == ""
+	}
+	for k := range r.Input {
+		if k != "description" && k != InputUnseen {
+			return false
+		}
+	}
+	return true
 }
 
 func evaluate(r Request) Verdict {
@@ -483,6 +517,15 @@ func detail(r Request) string {
 			head += " [" + m + "]"
 		}
 		return head + "\n\n" + preview(str(in, "new_source"))
+	}
+	if _, ok := in[InputUnseen]; ok {
+		shown := make(map[string]any, len(in))
+		for k, v := range in {
+			if k != InputUnseen {
+				shown[k] = v
+			}
+		}
+		in = shown
 	}
 	if len(in) == 0 {
 		return ""

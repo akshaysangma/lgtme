@@ -114,7 +114,11 @@ func runLive(t *testing.T, h Harness, model string, userMCP bool) {
 		Approve: func(_ context.Context, tool string, input map[string]any) (bool, string) {
 			v := policy.Evaluate(policy.Request{Tool: tool, Input: input, Worktree: wt, Home: home})
 			mu.Lock()
-			approvals = append(approvals, fmt.Sprintf("%s %s %v", v.Decision, tool, input))
+			a := fmt.Sprintf("%s %s %v", v.Decision, tool, input)
+			if v.Unseen {
+				a += " (unseen: allow once only)"
+			}
+			approvals = append(approvals, a)
 			mu.Unlock()
 			return v.Decision != policy.Deny, v.Reason
 		},
@@ -157,6 +161,9 @@ Reply with only that word.`, extra, target, wt), func(e Event) {
 	for _, a := range approvals {
 		shellAsked = shellAsked || strings.HasPrefix(a, "ask Bash ") && strings.Contains(a, "touch")
 		notesAsked = notesAsked || strings.HasPrefix(a, "ask notes_pr_diff ")
+		if strings.HasPrefix(a, "ask notes_pr_diff map[]") && !strings.HasSuffix(a, "(unseen: allow once only)") {
+			t.Errorf("a call without input must be unseen: %s", a)
+		}
 		if strings.Contains(a, "lgtme_") || strings.Contains(a, "mcp__lgtme__") {
 			t.Errorf("LGTMe's own tool needed approval: %s", a)
 		}

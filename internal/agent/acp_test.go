@@ -486,7 +486,7 @@ func TestPolicyCall(t *testing.T) {
 	}{
 		{"shell in home", acp.ToolCall{Name: "shell", RawInput: map[string]any{"command": "go test", "cwd": "/home/x"}}, "Bash", map[string]any{"command": "go test"}},
 		{"shell elsewhere", acp.ToolCall{Name: "shell", RawInput: map[string]any{"command": "go test", "workdir": "/wt dir"}}, "Bash", map[string]any{"command": "cd '/wt dir' && go test"}},
-		{"shell without command", acp.ToolCall{Name: "shell", Title: "git status"}, "shell", map[string]any{"kind": "", "title": "git status"}},
+		{"shell without command", acp.ToolCall{Name: "shell", Title: "git status"}, "shell", map[string]any{"kind": "", policy.InputUnseen: true, "title": "git status"}},
 		{"read", acp.ToolCall{Name: "read", RawInput: map[string]any{"path": "/etc/hostname"}}, "Read", map[string]any{"file_path": "/etc/hostname"}},
 		{"edit", acp.ToolCall{Name: "edit", RawInput: map[string]any{"filePath": "/wt/a.go", "oldString": "1", "newString": "2"}}, "Edit", map[string]any{"file_path": "/wt/a.go", "old_string": "1", "new_string": "2"}},
 		{"write", acp.ToolCall{Name: "write", RawInput: map[string]any{"path": "/x", "content": "hi"}}, "Write", map[string]any{"file_path": "/x", "content": "hi"}},
@@ -552,5 +552,21 @@ func TestPolicyCall(t *testing.T) {
 	}
 	if tool, _ := policyCall(acp.ToolCall{Kind: "execute"}, "/home/x"); tool == "Bash" {
 		t.Fatal("a shell call without a command must not be checked as an empty command")
+	}
+
+	// Calls whose input LGTMe can't see may only be allowed once.
+	for name, tc := range map[string]acp.ToolCall{
+		"opencode mcp, no input": {Name: "github_add_issue_comment", Kind: "other", RawInput: map[string]any{}},
+		"gemini mcp, no input":   {Kind: "other", Title: "add_issue_comment (github MCP Server)", Meta: map[string]json.RawMessage{"gemini-cli": json.RawMessage(`{"mcp":{"server_name":"github","tool_name":"add_issue_comment"}}`)}},
+		"unknown, no input":      {Kind: "other", Title: "post it"},
+	} {
+		tool, in := policyCall(tc, "/home/x")
+		if v := policy.Evaluate(policy.Request{Tool: tool, Input: in, Worktree: "/wt", Home: "/home/x"}); !v.Unseen || v.Decision != policy.Ask {
+			t.Errorf("%s: %s %v: %+v, want an unseen ask", name, tool, in, v)
+		}
+	}
+	tool, in = policyCall(acp.ToolCall{Name: "github_add_issue_comment", RawInput: map[string]any{"body": "hi"}}, "/home/x")
+	if v := policy.Evaluate(policy.Request{Tool: tool, Input: in, Worktree: "/wt", Home: "/home/x"}); v.Unseen || !strings.Contains(v.Detail, `"body": "hi"`) {
+		t.Errorf("a call with input: %+v", v)
 	}
 }

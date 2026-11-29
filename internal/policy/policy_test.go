@@ -275,3 +275,30 @@ func TestManyFilesDetail(t *testing.T) {
 		}
 	}
 }
+
+// A call is Unseen when nothing in its input shows what it does.
+func TestUnseen(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		in   map[string]any
+		want bool
+	}{
+		{"notes_search", map[string]any{}, true},
+		{"notes_search", nil, true},
+		{"mcp__github__add_issue_comment", map[string]any{"description": "post a comment"}, true},
+		{"mcp__github__add_issue_comment", map[string]any{"body": "x"}, false},
+		{"a tool (other)", map[string]any{"title": "post", "kind": "other", InputUnseen: true}, true},
+		{"Bash", map[string]any{"command": "  "}, true},
+		{"Bash", map[string]any{"command": "go test ./..."}, false},
+		{"WebFetch", map[string]any{"url": ""}, true},
+		{"WebSearch", map[string]any{"query": "x"}, false},
+	} {
+		v := Evaluate(Request{Tool: tc.tool, Input: tc.in, Worktree: "/wt", Home: "/home"})
+		if v.Unseen != tc.want {
+			t.Errorf("%s %v: Unseen = %v, want %v", tc.tool, tc.in, v.Unseen, tc.want)
+		}
+		if strings.Contains(v.Detail, InputUnseen) {
+			t.Errorf("%s: Detail shows the internal mark: %q", tc.tool, v.Detail)
+		}
+	}
+}

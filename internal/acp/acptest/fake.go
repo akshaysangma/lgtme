@@ -13,7 +13,7 @@
 //	[mcpperm]       ask permission for LGTMe's propose_comment (Gemini style)
 //	[perm-tool:T]   ask permission for tool T (OpenCode style, empty input), as
 //	                OpenCode does for another MCP server's tool, and report
-//	                ALLOWED or DENIED
+//	                ALLOWED or DENIED; [perm-tool:T {JSON}] sends that input
 //	[authfail]      fail with ACP's auth_required error
 //	[ratelimit]     fail like a provider rate limit
 //	[model]         answer "model: <the session's model>"
@@ -435,8 +435,13 @@ func (f *fake) prompt(id json.RawMessage, session, text string) {
 		}
 	case strings.Contains(text, "[perm-tool:"):
 		tool := text[strings.Index(text, "[perm-tool:")+11:]
-		tool = tool[:strings.Index(tool, "]")]
-		call := map[string]any{"toolCallId": "call_t", "name": tool, "title": tool, "kind": "other", "status": "pending", "locations": []any{}, "rawInput": map[string]any{}}
+		tool = tool[:strings.LastIndex(tool, "]")]
+		input := map[string]any{}
+		if name, raw, ok := strings.Cut(tool, " "); ok {
+			tool = name
+			_ = json.Unmarshal([]byte(raw), &input)
+		}
+		call := map[string]any{"toolCallId": "call_t", "name": tool, "title": tool, "kind": "other", "status": "pending", "locations": []any{}, "rawInput": input}
 		opts := []map[string]any{{"optionId": "once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "always", "kind": "allow_always", "name": "Always allow"}, {"optionId": "reject", "kind": "reject_once", "name": "Reject"}}
 		res := f.request("session/request_permission", map[string]any{"sessionId": session, "toolCall": call, "options": opts})
 		if strings.Contains(string(res), `"once"`) {
