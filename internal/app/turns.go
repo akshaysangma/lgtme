@@ -281,6 +281,18 @@ func (a *App) work(ps *prState) {
 	}
 }
 
+// segmentBreak is what goes between an answer's text so far and text the
+// agent writes after a tool call, so the two don't run together.
+func segmentBreak(prev string) string {
+	switch {
+	case prev == "" || strings.HasSuffix(prev, "\n\n"):
+		return ""
+	case strings.HasSuffix(prev, "\n"):
+		return "\n"
+	}
+	return "\n\n"
+}
+
 // snapshot copies a message for publishing: the turn keeps mutating the
 // original while subscribers encode what they received.
 func snapshot(m *store.Message) store.Message {
@@ -486,12 +498,18 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 // streamer applies a turn's events to the message being answered.
 func (a *App) streamer(ps *prState, j *job, m *store.Message) func(agent.Event) {
 	lastSave := time.Now()
+	afterTool := false // a tool ran since the last text
 	j.text.Reset()
 	j.text.WriteString(m.Text)
 	return func(ev agent.Event) {
 		switch ev.Kind {
 		case agent.TextDelta:
 			ps.hub.update(func() (string, any) {
+				if afterTool {
+					// Text before and after a tool call are separate paragraphs.
+					ev.Text = segmentBreak(j.text.String()) + ev.Text
+					afterTool = false
+				}
 				j.text.WriteString(ev.Text)
 				m.Text = j.text.String()
 				return "message.delta", map[string]any{"messageId": m.ID, "text": ev.Text}
@@ -502,6 +520,7 @@ func (a *App) streamer(ps *prState, j *job, m *store.Message) func(agent.Event) 
 				_ = a.cfg.Store.UpdateMessage(context.Background(), snapshot(m))
 			}
 		case agent.ToolStart:
+			afterTool = true
 			c := ps.change(m, func() {
 				m.Tools = append(m.Tools, store.Tool{ID: ev.ToolID, Name: friendlyTool(ev.ToolName), Summary: ev.Summary, Status: "running"})
 			})

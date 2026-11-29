@@ -262,11 +262,15 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	}
 	defer cancel()
 	var seen []string
+	var streamed strings.Builder // the deltas, as the UI appends them
 	var seenMu sync.Mutex
 	go func() {
 		for ev := range events {
 			seenMu.Lock()
 			seen = append(seen, ev.Type)
+			if d, ok := ev.Data.(map[string]any); ok && ev.Type == "message.delta" {
+				streamed.WriteString(d["text"].(string))
+			}
 			seenMu.Unlock()
 		}
 	}()
@@ -286,6 +290,15 @@ func TestAskStreamsProposesAndAsksPermission(t *testing.T) {
 	if agentMsg.Status != "done" || !strings.Contains(agentMsg.Text, "Looking at it.") || !strings.Contains(agentMsg.Text, `"deny"`) {
 		t.Fatalf("agent message = %+v", agentMsg)
 	}
+	// Text before and after the tool call are separate paragraphs (#65).
+	if !strings.HasPrefix(agentMsg.Text, "Looking at it. \n\nDone: ") {
+		t.Fatalf("segments run together: %q", agentMsg.Text)
+	}
+	waitFor(t, "the deltas to add up to the saved text", func() bool {
+		seenMu.Lock()
+		defer seenMu.Unlock()
+		return streamed.String() == agentMsg.Text
+	})
 	if len(agentMsg.Tools) != 1 || agentMsg.Tools[0].Status != "done" || agentMsg.Tools[0].Name != "pr_diff" {
 		t.Fatalf("tools = %+v", agentMsg.Tools)
 	}
@@ -922,5 +935,13 @@ func TestCleanSuggestion(t *testing.T) {
 	}
 	if _, err := cleanSuggestion(strings.Repeat("x\n", maxSuggestionLines+1), nil); !errors.Is(err, errSuggestionTooLong) {
 		t.Errorf("too long: %v", err)
+	}
+}
+
+func TestSegmentBreak(t *testing.T) {
+	for prev, want := range map[string]string{"": "", "a.": "\n\n", "a.\n": "\n", "a.\n\n": ""} {
+		if got := segmentBreak(prev); got != want {
+			t.Errorf("segmentBreak(%q) = %q, want %q", prev, got, want)
+		}
 	}
 }

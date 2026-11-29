@@ -1381,8 +1381,10 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		s.emit("agent.state", s.agentFor(th.pr))
 	}
 
+	afterTool := false // like the app: text after a tool call starts a new paragraph
 	tool := func(name, summary string) int {
 		s.mu.Lock()
+		afterTool = true
 		m.Tools = append(m.Tools, Tool{ID: s.id("x"), Name: name, Summary: summary, Status: "running"})
 		i := len(m.Tools) - 1
 		s.emit("message.upserted", m)
@@ -1396,6 +1398,12 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		s.mu.Unlock()
 	}
 	stream := func(text string) bool {
+		s.mu.Lock()
+		if afterTool && m.Text != "" && !strings.HasSuffix(m.Text, "\n\n") {
+			text = strings.Repeat("\n", 2-min(1, len(m.Text)-len(strings.TrimRight(m.Text, "\n")))) + text
+		}
+		afterTool = false
+		s.mu.Unlock()
 		for len(text) > 0 {
 			n := min(len(text), 14)
 			for n < len(text) && text[n]&0xC0 == 0x80 { // keep UTF-8 sequences whole
@@ -1465,6 +1473,10 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 			return
 		}
 	case !first:
+		if !stream(followupIntro) {
+			finish("stopped")
+			return
+		}
 		i := tool("Read", path)
 		if !s.sleep(ctx, s.opt.Step) {
 			finish("stopped")
