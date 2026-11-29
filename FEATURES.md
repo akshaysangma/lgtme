@@ -68,6 +68,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Effort picker per PR | v1 |
 | On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |
 | "Review the whole PR first" button that asks Claude for a first pass of findings | v1 |
+| **Continue in terminal**: the agent pill opens the agent details (agent, permission mode, folder, session, model) with a command to copy that resumes the PR's conversation in your terminal from the agent's folder, with the PR checkout reachable (built: Claude Code and OpenCode; Codex and Gemini CLI after #50) | Phase 2 |
 | Channels mode (interactive Claude session) as an alternative to streaming mode | Later |
 
 ## 5. Findings and drafts
