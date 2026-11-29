@@ -1,7 +1,7 @@
 // Package agent is LGTMe's tool-neutral interface to AI coding agent CLIs.
 // The review core only uses these types; each harness (Claude Code over its
-// stream-json protocol, OpenCode and Gemini CLI over ACP) adapts its own
-// protocol to them.
+// stream-json protocol, OpenCode and Gemini CLI over ACP, Codex over its
+// app-server protocol) adapts its own protocol to them.
 package agent
 
 import (

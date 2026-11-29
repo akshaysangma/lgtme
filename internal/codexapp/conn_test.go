@@ -249,21 +249,3 @@ func TestNotFound(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
-
-func TestAgentEnv(t *testing.T) {
-	env := AgentEnv([]string{
-		"PATH=/bin", "HOME=/h", "GH_TOKEN=x", "GITHUB_TOKEN=x", "LGTME_PORT=1", "SSH_AUTH_SOCK=/s",
-		"OPENAI_API_KEY=k", "CODEX_HOME=/c", "AZURE_OPENAI_API_KEY=a", "AWS_PROFILE=p", "STRIPE_SECRET=s",
-	})
-	got := strings.Join(env, " ")
-	for _, want := range []string{"PATH=/bin", "HOME=/h", "OPENAI_API_KEY=k", "CODEX_HOME=/c", "AZURE_OPENAI_API_KEY=a", "AWS_PROFILE=p"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("env lacks %s: %s", want, got)
-		}
-	}
-	for _, bad := range []string{"GH_TOKEN", "GITHUB_TOKEN", "LGTME_PORT", "SSH_AUTH_SOCK", "STRIPE_SECRET"} {
-		if strings.Contains(got, bad+"=") {
-			t.Errorf("env keeps %s: %s", bad, got)
-		}
-	}
-}

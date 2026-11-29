@@ -124,7 +124,7 @@ where `codex login` has been done.
 - **PR access:** the read-only sandbox can read the whole disk, including the worktree, and
   write nothing (checked with `command/exec` on Linux). The worktree is never made writable.
 - **MCP:** LGTMe's bridge is passed with `-c mcp_servers.lgtme.command=…`, `args=[…]`,
-  `enabled_tools=["propose_comment","pr_diff","pr_file"]` (the bridge's `approve` tool is
+  `enabled_tools=["propose_comment","pr_diff","pr_file","report_design"]` (the bridge's `approve` tool is
   Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
   servers still load (unlike Claude's `--strict-mcp-config`).
 - **Permissions:** unless your Codex config sets `approval_policy = "never"` or

@@ -28,6 +28,9 @@ type Codex struct {
 	AlwaysAsk bool
 }
 
+// Codex's own variables and the model-provider credentials it may use.
+var codexEnvKeep = []string{"CODEX_", "OPENAI_", "AZURE_OPENAI_", "AWS_"}
+
 func (c *Codex) Name() string { return "Codex" }
 func (c *Codex) ID() string   { return "codex" }
 
@@ -44,7 +47,7 @@ const (
 )
 
 // codexArgs are the app-server arguments: LGTMe's MCP bridge as the server
-// "lgtme", whose three tools run without asking. The bridge's `approve` tool
+// "lgtme", whose tools run without asking. The bridge's `approve` tool
 // is Claude Code's permission hook and isn't exposed to Codex.
 func codexArgs(spec Spec) []string {
 	args := []string{"app-server"}
@@ -54,7 +57,7 @@ func codexArgs(spec Spec) []string {
 	return append(args,
 		"-c", "mcp_servers.lgtme.command="+tomlString(spec.Bridge[0]),
 		"-c", "mcp_servers.lgtme.args="+tomlStrings(spec.Bridge[1:]),
-		"-c", "mcp_servers.lgtme.enabled_tools="+tomlStrings([]string{"propose_comment", "pr_diff", "pr_file"}),
+		"-c", "mcp_servers.lgtme.enabled_tools="+tomlStrings([]string{"propose_comment", "pr_diff", "pr_file", "report_design"}),
 		"-c", `mcp_servers.lgtme.default_tools_approval_mode="approve"`,
 	)
 }
@@ -91,7 +94,7 @@ func (c *Codex) Open(ctx context.Context, spec Spec) (Session, error) {
 		Binary:  c.Binary,
 		Args:    codexArgs(spec),
 		Dir:     spec.Cwd,
-		Env:     codexapp.AgentEnv(os.Environ()),
+		Env:     agentEnv(os.Environ(), codexEnvKeep),
 		Handler: s.handle,
 		Observe: s.observe,
 		Logger:  s.log,

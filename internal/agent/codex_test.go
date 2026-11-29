@@ -12,16 +12,8 @@ import (
 	"time"
 )
 
-func TestMain(m *testing.M) {
-	if os.Getenv("FAKE_CODEX_APP_SERVER") != "" {
-		fakeCodexMain()
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
 // fakeCodexEnv points the Codex harness at the fake app-server in this test
-// binary and returns the file that logs what LGTMe sent it.
+// binary (see codextest) and returns the file that logs what LGTMe sent it.
 func fakeCodexEnv(t *testing.T) (bin, sent string) {
 	t.Helper()
 	exe, err := os.Executable()
@@ -52,11 +44,6 @@ func sentMessages(t *testing.T, path, method string) []map[string]any {
 		}
 	}
 	return out
-}
-
-type approval struct {
-	tool  string
-	input map[string]any
 }
 
 type approver struct {
@@ -92,7 +79,7 @@ func openCodex(t *testing.T, c *Codex, spec Spec) Session {
 	return sess
 }
 
-func ask(t *testing.T, sess Session, prompt string) (Result, []Event, error) {
+func codexAsk(t *testing.T, sess Session, prompt string) (Result, []Event, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -145,7 +132,7 @@ func TestCodexHandshakeAndStart(t *testing.T) {
 		"app-server",
 		"-c", `mcp_servers.lgtme.command="/opt/lgtme bin/lgtme"`,
 		"-c", `mcp_servers.lgtme.args=["mcp-bridge", "--socket", "/s.sock", "--session", "o/r#1 \"x\""]`,
-		"-c", `mcp_servers.lgtme.enabled_tools=["propose_comment", "pr_diff", "pr_file"]`,
+		"-c", `mcp_servers.lgtme.enabled_tools=["propose_comment", "pr_diff", "pr_file", "report_design"]`,
 		"-c", `mcp_servers.lgtme.default_tools_approval_mode="approve"`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -183,7 +170,7 @@ func TestCodexUnknownThreadIsLost(t *testing.T) {
 func TestCodexStreaming(t *testing.T) {
 	bin, sent := fakeCodexEnv(t)
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
-	res, evs, err := ask(t, sess, "stream")
+	res, evs, err := codexAsk(t, sess, "[stream]")
 	if err != nil || res.IsError {
 		t.Fatalf("Ask = %+v, %v", res, err)
 	}
@@ -211,11 +198,11 @@ func TestCodexStreaming(t *testing.T) {
 		t.Fatalf("turn/start = %v", turns)
 	}
 	in := turns[0]["input"].([]any)[0].(map[string]any)
-	if in["type"] != "text" || in["text"] != "stream" {
+	if in["type"] != "text" || in["text"] != "[stream]" {
 		t.Errorf("input = %v", in)
 	}
 	// A second turn works on the same process.
-	if res, _, err := ask(t, sess, "again"); err != nil || res.Text != "echo: again" {
+	if res, _, err := codexAsk(t, sess, "again"); err != nil || res.Text != "echo: again" {
 		t.Errorf("second Ask = %+v, %v", res, err)
 	}
 }
@@ -229,7 +216,7 @@ func TestCodexCommandApproval(t *testing.T) {
 			spec.Approve = a.approve
 			sess := openCodex(t, &Codex{Binary: bin}, spec)
 
-			res, evs, err := ask(t, sess, "approve")
+			res, evs, err := codexAsk(t, sess, "[approve]")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -254,7 +241,7 @@ func TestCodexCommandApproval(t *testing.T) {
 			}
 
 			// A command in another folder is checked as `cd <folder> && …`.
-			_, _, err = ask(t, sess, "approve "+spec.Worktree)
+			_, _, err = codexAsk(t, sess, "[approve:"+spec.Worktree+"]")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,8 +271,8 @@ func TestCodexSymlinkedFolders(t *testing.T) {
 	spec.Cwd, spec.Worktree, spec.Approve = filepath.Join(link, "home"), filepath.Join(link, "wt"), a.approve
 	sess := openCodex(t, &Codex{Binary: bin}, spec)
 
-	for _, prompt := range []string{"approve " + filepath.Join(real, "home"), "approve " + filepath.Join(real, "wt"), "edit " + filepath.Join(real, "wt", "new", "f.go")} {
-		if _, _, err := ask(t, sess, prompt); err != nil {
+	for _, prompt := range []string{"[approve:" + filepath.Join(real, "home") + "]", "[approve:" + filepath.Join(real, "wt") + "]", "[edit:" + filepath.Join(real, "wt", "new", "f.go") + "]"} {
+		if _, _, err := codexAsk(t, sess, prompt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -304,7 +291,7 @@ func TestCodexSymlinkedFolders(t *testing.T) {
 func TestCodexNoApproverDeclines(t *testing.T) {
 	bin, _ := fakeCodexEnv(t)
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
-	res, _, err := ask(t, sess, "approve")
+	res, _, err := codexAsk(t, sess, "[approve]")
 	if err != nil || res.Text != "decision: decline" {
 		t.Fatalf("Ask = %+v, %v", res, err)
 	}
@@ -317,7 +304,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 	spec.Approve = a.approve
 	sess := openCodex(t, &Codex{Binary: bin}, spec)
 
-	if res, _, err := ask(t, sess, "network"); err != nil || res.Text != "decision: accept" {
+	if res, _, err := codexAsk(t, sess, "[network]"); err != nil || res.Text != "decision: accept" {
 		t.Fatalf("network: %+v, %v", res, err)
 	}
 	if c := a.calls[0]; c.tool != "WebFetch" || c.input["url"] != "https://example.com" {
@@ -325,7 +312,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 	}
 
 	file := filepath.Join(spec.Worktree, "a.go")
-	res, evs, err := ask(t, sess, "edit "+file)
+	res, evs, err := codexAsk(t, sess, "[edit:"+file+"]")
 	if err != nil || res.Text != "decision: accept" {
 		t.Fatalf("edit: %+v, %v", res, err)
 	}
@@ -344,7 +331,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 		a.approve(ctx, tool, input)
 		return tool == "Read", ""
 	}
-	res, _, err = ask(t, sess, "permissions "+spec.Worktree)
+	res, _, err = codexAsk(t, sess, "[permissions:"+spec.Worktree+"]")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +361,7 @@ func TestCodexNetworkFileAndPermissionApprovals(t *testing.T) {
 func TestCodexMCPToolItems(t *testing.T) {
 	bin, _ := fakeCodexEnv(t)
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
-	res, evs, err := ask(t, sess, "mcp")
+	res, evs, err := codexAsk(t, sess, "[mcp]")
 	if err != nil || res.IsError {
 		t.Fatalf("Ask = %+v, %v", res, err)
 	}
@@ -403,7 +390,7 @@ func TestCodexInterrupt(t *testing.T) {
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	res, err := sess.Ask(ctx, "hang", func(ev Event) {
+	res, err := sess.Ask(ctx, "[hang]", func(ev Event) {
 		if ev.Kind == TextDelta {
 			cancel()
 		}
@@ -415,7 +402,7 @@ func TestCodexInterrupt(t *testing.T) {
 		t.Errorf("turn/interrupt = %v", got)
 	}
 	// The session is still usable.
-	if res, _, err := ask(t, sess, "after"); err != nil || res.Text != "echo: after" {
+	if res, _, err := codexAsk(t, sess, "after"); err != nil || res.Text != "echo: after" {
 		t.Errorf("next Ask = %+v, %v", res, err)
 	}
 }
@@ -426,7 +413,7 @@ func TestCodexIgnoredInterruptKills(t *testing.T) {
 	sess.(*codexSession).grace = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	res, err := sess.Ask(ctx, "stuck", func(ev Event) {
+	res, err := sess.Ask(ctx, "[stuck]", func(ev Event) {
 		if ev.Kind == TextDelta {
 			cancel()
 		}
@@ -439,14 +426,14 @@ func TestCodexIgnoredInterruptKills(t *testing.T) {
 func TestCodexCrashIsSessionDead(t *testing.T) {
 	bin, _ := fakeCodexEnv(t)
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
-	res, _, err := ask(t, sess, "crash")
+	res, _, err := codexAsk(t, sess, "[crash]")
 	if !errors.Is(err, ErrSessionDead) || res.ErrorKind != "session_dead" || res.Text != "partial" {
 		t.Fatalf("Ask = %+v, %v", res, err)
 	}
 	if !strings.Contains(err.Error(), "boom") {
 		t.Errorf("error lacks stderr: %v", err)
 	}
-	if _, _, err := ask(t, sess, "again"); !errors.Is(err, ErrSessionDead) {
+	if _, _, err := codexAsk(t, sess, "again"); !errors.Is(err, ErrSessionDead) {
 		t.Errorf("Ask after crash = %v", err)
 	}
 }
@@ -455,7 +442,7 @@ func TestCodexNotLoggedIn(t *testing.T) {
 	bin, sent := fakeCodexEnv(t)
 	t.Setenv("FAKE_CODEX_LOGGED_OUT", "1")
 	sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
-	res, _, err := ask(t, sess, "hello")
+	res, _, err := codexAsk(t, sess, "hello")
 	if err != nil || !res.IsError || res.ErrorKind != "auth" || !strings.Contains(res.Error, "codex login") {
 		t.Fatalf("Ask = %+v, %v", res, err)
 	}
@@ -463,7 +450,7 @@ func TestCodexNotLoggedIn(t *testing.T) {
 		t.Error("a turn was started without a login")
 	}
 	// The next question restarts Codex so it reads the new login.
-	if _, _, err := ask(t, sess, "hello"); !errors.Is(err, ErrSessionDead) {
+	if _, _, err := codexAsk(t, sess, "hello"); !errors.Is(err, ErrSessionDead) {
 		t.Errorf("second Ask = %v, want ErrSessionDead", err)
 	}
 }
@@ -473,7 +460,7 @@ func TestCodexTurnFailures(t *testing.T) {
 		t.Run(prompt, func(t *testing.T) {
 			bin, _ := fakeCodexEnv(t)
 			sess := openCodex(t, &Codex{Binary: bin}, codexSpec(t))
-			res, _, err := ask(t, sess, prompt)
+			res, _, err := codexAsk(t, sess, "["+prompt+"]")
 			if err != nil || !res.IsError || res.ErrorKind != kind {
 				t.Fatalf("Ask = %+v, %v", res, err)
 			}
@@ -556,6 +543,23 @@ func TestClassifyCodex(t *testing.T) {
 	} {
 		if got := classifyCodex(json.RawMessage(in)); got != want {
 			t.Errorf("classifyCodex(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCodexEnv(t *testing.T) {
+	env := strings.Join(agentEnv([]string{
+		"PATH=/bin", "GH_TOKEN=x", "LGTME_PORT=1", "SSH_AUTH_SOCK=/s", "STRIPE_SECRET=s",
+		"OPENAI_API_KEY=k", "CODEX_HOME=/c", "AZURE_OPENAI_API_KEY=a", "AWS_SECRET_ACCESS_KEY=p",
+	}, codexEnvKeep), " ")
+	for _, want := range []string{"PATH=/bin", "OPENAI_API_KEY=k", "CODEX_HOME=/c", "AZURE_OPENAI_API_KEY=a", "AWS_SECRET_ACCESS_KEY=p"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("env lacks %s: %s", want, env)
+		}
+	}
+	for _, bad := range []string{"GH_TOKEN", "LGTME_PORT", "SSH_AUTH_SOCK", "STRIPE_SECRET"} {
+		if strings.Contains(env, bad+"=") {
+			t.Errorf("env keeps %s: %s", bad, env)
 		}
 	}
 }

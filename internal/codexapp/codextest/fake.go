@@ -1,4 +1,35 @@
-package agent
+// Package codextest is a fake `codex app-server` for tests. A test binary
+// becomes the server when it is started with FAKE_CODEX_APP_SERVER set: call
+// Run first thing in TestMain and return if it reports true.
+//
+// It speaks the app-server protocol (JSON-RPC without "jsonrpc", one message
+// per line) and plays a scenario picked by a marker in the turn's text:
+//
+//	[stream]          two agent messages (deltas, then one without), a retry
+//	                  error, and a sub-agent thread's text that must stay hidden
+//	[approve]         ask to run `go test ./...` (in the server's folder, or in
+//	[approve:DIR]     DIR) and report "decision: <answer>"
+//	[network]         ask for network access to example.com
+//	[edit:FILE]       propose a change to FILE and ask to apply it
+//	[permissions:DIR] ask for network, read DIR and write /etc; report the grant
+//	[mcp]             LGTMe tool calls: propose_comment (ok), pr_file (failed)
+//	[hang]            stream, then wait for turn/interrupt
+//	[stuck]           stream, then ignore everything
+//	[crash]           stream, then exit 101 with a panic on stderr
+//	[unauthorized]    fail the turn with HTTP 401
+//	[limit]           fail the turn with usageLimitExceeded
+//	anything else     answer "echo: <text>"
+//
+// Settings:
+//
+//	FAKE_CODEX_LOG        file that receives every line the client sends
+//	FAKE_CODEX_ARGS       file that receives the command-line arguments
+//	FAKE_CODEX_LOGGED_OUT account/read reports no login
+//	FAKE_CODEX_APPROVAL   approval_policy in config/read
+//	FAKE_CODEX_SANDBOX    sandbox_mode in config/read
+//
+// Unknown thread "missing" can't be resumed.
+package codextest
 
 import (
 	"bufio"
@@ -10,23 +41,25 @@ import (
 	"time"
 )
 
-// The test binary doubles as a fake `codex app-server`: with
-// FAKE_CODEX_APP_SERVER set, TestMain runs fakeCodexMain instead of the tests.
-// It speaks the app-server protocol (JSON-RPC without "jsonrpc", one message
-// per line) and plays a scenario chosen by the turn's prompt. Settings:
-//
-//	FAKE_CODEX_LOG        file that receives every line the client sends
-//	FAKE_CODEX_ARGS       file that receives the command-line arguments
-//	FAKE_CODEX_LOGGED_OUT account/read reports no login
-//	FAKE_CODEX_APPROVAL   approval_policy in config/read
-//	FAKE_CODEX_SANDBOX    sandbox_mode in config/read
-func fakeCodexMain() {
+// Run turns the process into the fake server if FAKE_CODEX_APP_SERVER is
+// set. It returns false otherwise; when it is the server, it exits instead of
+// returning.
+func Run() bool {
+	if os.Getenv("FAKE_CODEX_APP_SERVER") == "" {
+		return false
+	}
+	serve()
+	os.Exit(0)
+	return true
+}
+
+func serve() {
 	f := &fakeCodex{replies: map[string]chan json.RawMessage{}, out: bufio.NewWriter(os.Stdout)}
 	if p := os.Getenv("FAKE_CODEX_ARGS"); p != "" {
-		_ = os.WriteFile(p, []byte(strings.Join(os.Args[1:], "\n")), 0o600)
+		_ = os.WriteFile(p, []byte(strings.Join(os.Args[1:], "\n")), 0o600) // #nosec G304 G703 -- a test's temp file
 	}
 	if p := os.Getenv("FAKE_CODEX_LOG"); p != "" {
-		f.log, _ = os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- test file
+		f.log, _ = os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 G703 -- a test's temp file
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(nil, 1<<20)
@@ -174,8 +207,28 @@ func (f *fakeCodex) done(turn, status string, turnErr any) {
 	f.notify("turn/completed", map[string]any{"threadId": f.thread, "turn": map[string]any{"id": turn, "status": status, "error": turnErr, "items": []any{}}})
 }
 
+// marker returns the first [verb] or [verb:arg] in text.
+func marker(text string) (verb, arg string) {
+	for rest := text; ; {
+		i := strings.IndexByte(rest, '[')
+		if i < 0 {
+			return "", ""
+		}
+		rest = rest[i+1:]
+		j := strings.IndexByte(rest, ']')
+		if j < 0 {
+			return "", ""
+		}
+		verb, arg, _ = strings.Cut(rest[:j], ":")
+		switch verb {
+		case "stream", "approve", "network", "edit", "permissions", "mcp", "hang", "stuck", "crash", "unauthorized", "limit":
+			return verb, arg
+		}
+	}
+}
+
 func (f *fakeCodex) scenario(turn, prompt string, interrupt chan struct{}) {
-	verb, arg, _ := strings.Cut(prompt, " ")
+	verb, arg := marker(prompt)
 	f.notify("turn/started", map[string]any{"threadId": f.thread, "turn": map[string]any{"id": turn, "status": "inProgress"}})
 	switch verb {
 	case "stream":
