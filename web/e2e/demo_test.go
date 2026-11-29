@@ -7,6 +7,10 @@
 //	LGTME_LIVE_URL=$(LGTME_NO_BROWSER=1 lgtme open you/sandbox#1) \
 //	LGTME_DEMO_OUT=/tmp/demo go test -tags e2e,demo -run TestDemoReview -timeout 20m ./web/e2e/
 //
+// TestDemoSplit and TestDemoRendered only ask (nothing is posted); they expect
+// a PR that modifies internal/fetch/fetch.go and docs/FETCH.md (see
+// docs/demo/README.md).
+//
 // Then encode the frames with scripts/demo-encode.sh.
 package e2e
 
@@ -84,7 +88,11 @@ func (r *recorder) start() {
 
 // stop ends the recording and writes frames.txt (ffmpeg concat format).
 func (r *recorder) stop(t *testing.T) {
-	r.h.run(chromedp.Sleep(500*time.Millisecond), page.StopScreencast())
+	r.h.run(chromedp.Sleep(500 * time.Millisecond))
+	// Chrome sends frames only when the page changes, so the last one lasts
+	// until now (a still ending would otherwise last 0.1 s).
+	end := time.Now()
+	r.h.run(page.StopScreencast())
 	time.Sleep(300 * time.Millisecond)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -94,7 +102,7 @@ func (r *recorder) stop(t *testing.T) {
 	}
 	defer f.Close()
 	for i, fr := range r.frames {
-		d := 0.1
+		d := math.Min(math.Max(end.Sub(fr.at).Seconds(), 0.1), 10)
 		if i+1 < len(r.frames) {
 			d = r.frames[i+1].at.Sub(fr.at).Seconds()
 		}
@@ -429,5 +437,147 @@ func TestDemoScreens(t *testing.T) {
 	h.run(chromedp.Sleep(400 * time.Millisecond))
 	h.shot("dark-submit")
 	h.key(kb.Escape)
+	h.noConsoleErrors()
+}
+
+// oldCell returns the centre of the old-line-number cell of `line` in the
+// split view of path, scrolling it into view if needed.
+func (r *recorder) oldCell(path string, line int) (float64, float64) {
+	var p []float64
+	r.h.eval(fmt.Sprintf(`(() => {
+		const card = [...document.querySelectorAll('.file-card')].find(c => c.dataset.path === %q);
+		const td = card && [...card.querySelectorAll('table.diff.split td.ln.l[data-i]')].find(td => td.textContent === %q);
+		if (!td) return [-1, -1];
+		const pane = document.getElementById('diff').getBoundingClientRect(), b0 = td.getBoundingClientRect();
+		if (b0.top < pane.top + 60 || b0.bottom > pane.bottom - 20) td.scrollIntoView({block: "center", behavior: "instant"});
+		const b = td.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`, path, fmt.Sprint(line)), &p)
+	if len(p) != 2 || p[0] < 0 {
+		r.h.t.Fatalf("old line %d of %s not in the split view", line, path)
+	}
+	return p[0], p[1]
+}
+
+// wheel scrolls the diff with the mouse wheel, like a person reading.
+func (r *recorder) wheel(dy float64, steps int) {
+	for i := 0; i < steps; i++ {
+		r.h.run(input.DispatchMouseEvent(input.MouseWheel, r.x, r.y).WithDeltaX(0).WithDeltaY(dy/float64(steps)), chromedp.Sleep(45*time.Millisecond))
+	}
+}
+
+// wheelTo scrolls with the wheel until sel's top is about y pixels down the view.
+func (r *recorder) wheelTo(sel string, y float64) {
+	var top float64
+	r.h.eval(fmt.Sprintf(`document.querySelector(%q).getBoundingClientRect().top`, sel), &top)
+	r.wheel(top-y, 12)
+}
+
+// demoShot saves a PNG of the current state (without the drawn pointer) into
+// LGTME_DEMO_OUT/screens.
+func demoShot(t *testing.T, h *harness, name string) {
+	h.eval(`window.__cur && (window.__cur.style.display = "none"), ""`, new(string))
+	h.shots = filepath.Join(envOr("LGTME_DEMO_OUT", t.TempDir()), "screens")
+	h.shot(name)
+	h.eval(`window.__cur && (window.__cur.style.display = ""), ""`, new(string))
+}
+
+// TestDemoSplit records the split view: turn it on, select removed lines on
+// the old side, ask about them.
+func TestDemoSplit(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "split"))
+	file := envOr("LGTME_LIVE_FILE", "internal/fetch/fetch.go")
+	var from, to int
+	if _, err := fmt.Sscanf(envOr("LGTME_LIVE_OLD_LINES", "38-40"), "%d-%d", &from, &to); err != nil {
+		t.Fatal(err)
+	}
+	question := envOr("LGTME_LIVE_QUESTION", "The old code only accepted 200 OK. What changes for callers now? Three short bullets.")
+	h.run(chromedp.Evaluate(`localStorage.setItem("lgtme.diffView", "unified"), ""`, new(string)))
+	r.start()
+	r.pause(1500 * time.Millisecond)
+
+	// Open the file, then switch to the split view.
+	r.click(fmt.Sprintf(`.tree-file[title=%q]`, file))
+	r.pause(1200 * time.Millisecond)
+	r.click(`[data-act="split"]`)
+	h.waitJS("split view", `document.querySelector('table.diff.split')`)
+	r.pause(1500 * time.Millisecond)
+
+	// Drag over the removed lines on the old (left) side.
+	x, y := r.oldCell(file, from)
+	r.pause(600 * time.Millisecond)
+	r.moveTo(x, y, false)
+	r.pause(400 * time.Millisecond)
+	r.press()
+	_, y2 := r.oldCell(file, to)
+	r.moveTo(x, y2, true)
+	r.release()
+	h.waitJS("selection bar", `document.querySelector('.sel-bar')`)
+	r.pause(1500 * time.Millisecond)
+
+	r.click(`.sel-bar button[data-act="ask"]`)
+	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	r.pause(400 * time.Millisecond)
+	r.typeText(question)
+	r.pause(700 * time.Millisecond)
+	h.key(kb.Enter, input.ModifierCtrl)
+	h.waitJS("the thread", `document.querySelector('table.diff.split tr.thread-row .ai-thread .msg-q')`)
+	r.waitAnswer(t, func() { r.click(`.perm button[data-act="allow"]`) })
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+
+	h.eval(`(() => { const t = [...document.querySelectorAll('table.diff.split .ai-thread')].pop();
+		t.scrollIntoView({block: "start", behavior: "instant"}); document.getElementById('diff').scrollBy(0, -200); return ""; })()`, new(string))
+	h.run(chromedp.Sleep(500 * time.Millisecond))
+	demoShot(t, h, "dark-split")
+	h.noConsoleErrors()
+}
+
+// TestDemoRendered records the rendered Markdown view: turn it on, read the
+// document (image, removed text, table, checklist), ask about a changed block.
+func TestDemoRendered(t *testing.T) {
+	h, r := demoHarness(t, envOr("LGTME_DEMO_NAME", "rendered"))
+	doc := envOr("LGTME_LIVE_DOC", "docs/FETCH.md")
+	block := envOr("LGTME_LIVE_BLOCK", "Any status outside 2xx")
+	question := envOr("LGTME_LIVE_QUESTION", "Is this paragraph still true for a 204 No Content response? Answer briefly.")
+	card := fmt.Sprintf(`.file-card[data-path=%q]`, doc)
+	r.start()
+	r.pause(1500 * time.Millisecond)
+
+	r.click(fmt.Sprintf(`.tree-file[title=%q]`, doc))
+	r.pause(1500 * time.Millisecond)
+	r.click(card + ` button[data-act="rendered"]`)
+	h.waitJSFor("rendered document", `(document.querySelector('`+card+` img.doc-img') || {}).complete`, 30*time.Second)
+	r.pause(1800 * time.Millisecond)
+
+	// Read down the document with the wheel; open one removed-text marker.
+	r.moveTo(demoW*0.55, demoH*0.6, false)
+	r.wheel(420, 14)
+	r.pause(1200 * time.Millisecond)
+	h.eval(`(() => { const m = [...document.querySelectorAll('`+card+` .doc-removed')].find(m => /2 lines/.test(m.textContent)); m.dataset.demo = "removed"; return ""; })()`, new(string))
+	r.click(card + ` .doc-removed[data-demo="removed"] summary`)
+	r.pause(2000 * time.Millisecond)
+	r.wheel(380, 14)
+	r.pause(1800 * time.Millisecond)
+
+	// Select the changed paragraph and ask about it.
+	h.eval(fmt.Sprintf(`(() => { const b = [...document.querySelectorAll('%s .doc-block')].find(b => b.textContent.includes(%q)); b.dataset.demo = "target"; return ""; })()`, card, block), new(string))
+	r.wheelTo(card+` .doc-block[data-demo="target"]`, 260)
+	r.pause(1000 * time.Millisecond)
+	r.click(card + ` .doc-block[data-demo="target"] .doc-bar`)
+	h.waitJS("block actions", `document.querySelector('`+card+` .doc-actions button[data-act="ask"]')`)
+	r.pause(1200 * time.Millisecond)
+	r.click(card + ` .doc-actions button[data-act="ask"]`)
+	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	r.pause(400 * time.Millisecond)
+	r.typeText(question)
+	r.pause(700 * time.Millisecond)
+	h.key(kb.Enter, input.ModifierCtrl)
+	h.waitJS("the thread", `document.querySelector('`+card+` .doc .ai-thread .msg-q')`)
+	r.waitAnswer(t, func() { r.click(`.perm button[data-act="allow"]`) })
+	r.pause(3000 * time.Millisecond)
+	r.stop(t)
+
+	h.eval(`(() => { document.querySelector('`+card+` .doc').scrollIntoView({block: "start", behavior: "instant"}); document.getElementById('diff').scrollBy(0, -50); return ""; })()`, new(string))
+	h.run(chromedp.Sleep(500 * time.Millisecond))
+	demoShot(t, h, "dark-rendered")
 	h.noConsoleErrors()
 }
