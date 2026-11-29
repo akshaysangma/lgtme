@@ -9,6 +9,7 @@ import { Help } from "./help";
 import { hiddenPermissions } from "./hiding";
 import { onKey } from "./keys";
 import { inline } from "./markdown";
+import { ModelChip } from "./model";
 import { loadPrefs } from "./prefs";
 import "./refs";
 import {
@@ -157,6 +158,7 @@ function Header() {
         </span>
       )}
       <AgentPill />
+      <ModelChip />
       <FilterControl compact />
       {pend.length + hperm.length > 0 && (
         <button

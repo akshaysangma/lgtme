@@ -1,4 +1,4 @@
-import type { Anchor, Draft, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
+import type { AgentState, Anchor, Draft, HomeLists, ID, Message, Permission, PRView, Proposal, RecentPR, Severity, StreamEvent, SubmitResult, Thread } from "./types";
 
 const TOKEN_KEY = "lgtme.token";
 
@@ -108,6 +108,8 @@ export const api = {
   createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question, headSha }),
   /** Asks the agent for the design overview; returns the design thread (the report arrives as design.upserted). */
   design: (r: PRRef, headSha: string) => call<Thread>("POST", `${prPath(r)}/design`, { headSha }),
+  /** The PR's model: null follows the default, "" is the agent's own default; setDefault also saves it as the default. */
+  chooseModel: (r: PRRef, model: string | null, setDefault = false) => call<AgentState>("PUT", `${prPath(r)}/model`, { model, setDefault }),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),
   stop: (threadId: ID) => call<object>("POST", `/api/threads/${enc(String(threadId))}/stop`),
   // "always" allows the same action for the rest of the PR (only when canRemember).

@@ -288,6 +288,51 @@ textarea::placeholder { color: var(--text-subtle); }
 /* the agent's own permission mode, when it doesn't ask before actions */
 .mode { font-size: var(--fs-xs); color: var(--warning); border: 1px dashed var(--warning); border-radius: var(--r-pill); padding: 0 7px; white-space: nowrap; cursor: help; }
 
+/* the model picker: a chip beside the agent pill, and its menu */
+.model-wrap { position: relative; display: inline-flex; min-width: 0; }
+.model-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 220px; white-space: nowrap;
+  padding: 2px 6px 2px 10px; font-size: var(--fs-sm); color: var(--text-muted);
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--r-pill);
+}
+.model-chip:hover { border-color: var(--accent-border); color: var(--text); }
+.model-chip[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-tint); }
+.model-chip.warn { color: var(--warning); border-color: var(--warning); }
+.model-chip .mc-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.model-chip .ico:last-child { width: 12px; height: 12px; color: var(--text-subtle); }
+.model-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; width: 360px; max-width: calc(100vw - 24px);
+  display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-2);
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-3);
+  box-shadow: var(--shadow-2); animation: pop 0.12s ease-out; font-size: var(--fs-md); white-space: normal;
+}
+.mm-h { display: flex; gap: var(--s-2); align-items: baseline; padding: 2px var(--s-1) 0; font-size: var(--fs-sm); }
+.mm-h .muted { margin-left: auto; font-size: var(--fs-xs); }
+.mm-filter, .mm-other input {
+  background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--r-2); padding: 3px var(--s-2); font-size: var(--fs-sm);
+}
+.mm-list { list-style: none; margin: 0; padding: 2px; max-height: 280px; overflow: auto; background: var(--raised); border: 1px solid var(--border); border-radius: var(--r-2); }
+.mm-opt { display: flex; gap: var(--s-2); align-items: baseline; padding: 4px var(--s-2) 4px 4px; border-radius: var(--r-1); color: var(--text-muted); cursor: pointer; }
+.mm-opt.active { background: var(--hover); color: var(--text); }
+.mm-list:focus-visible .mm-opt.active, .mm-filter:focus-visible ~ .mm-list .mm-opt.active { box-shadow: inset 2px 0 0 var(--accent); }
+.mm-opt.on { color: var(--text); }
+.mm-opt.on .mm-name { font-weight: 600; }
+.mm-tick { display: inline-flex; width: 14px; flex: none; color: var(--accent); }
+.mm-name { white-space: nowrap; }
+.mm-id { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--fs-xs) var(--font-mono); color: var(--text-subtle); }
+.mm-empty { padding: 4px var(--s-2); font-size: var(--fs-sm); color: var(--text-subtle); }
+.mm-other { display: flex; gap: 6px; align-items: center; font-size: var(--fs-sm); }
+.mm-other label { color: var(--text-muted); }
+.mm-other input { flex: 1; min-width: 0; font-family: var(--font-mono); }
+.mm-note { margin: 0; padding: 0 var(--s-1); font-size: var(--fs-xs); color: var(--text-muted); }
+.mm-note.warn { color: var(--warning); }
+.mm-note.err { color: var(--danger); }
+.mm-foot { display: flex; gap: var(--s-2); align-items: center; padding-top: var(--s-2); border-top: 1px solid var(--border); font-size: var(--fs-sm); color: var(--text-muted); }
+.mm-foot b { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.mm-def { flex: 1; min-width: 0; }
+.mm-foot .btn { flex: none; }
+.model-used { font: var(--fs-xs) var(--font-mono); color: var(--text-subtle); }
+
 .banner { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: baseline; padding: 6px var(--s-5); font-size: var(--fs-md); border-bottom: 1px solid var(--border); flex: none; }
 .banner .btn { align-self: center; }
 .banner code { font-size: 0.92em; background: var(--raised-2); border: 1px solid var(--border); border-radius: var(--r-1); padding: 0 4px; }

@@ -2,6 +2,7 @@
 import { files, threads } from "./store";
 import { toggleViewed } from "./diff";
 import { hiddenPaths, filteredPaths, reveal, showHidden, stepFile } from "./hiding";
+import { modelMenuOpen } from "./model";
 import {
   clampToHunk,
   clearSelection,
@@ -193,6 +194,9 @@ export function onKey(e: KeyboardEvent) {
       break;
     case "d":
       drawerOpen.value = !drawerOpen.value;
+      break;
+    case "m":
+      modelMenuOpen.value = true;
       break;
     case "a":
       if (selectCursorLine()) openComposer("ask");
