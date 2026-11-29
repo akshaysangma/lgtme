@@ -12,6 +12,7 @@ const KEYS: [string, string][] = [
   ["c", "Comment on the selection"],
   ["j / k", "Next / previous file"],
   ["v", "Mark the current file as viewed"],
+  ["s", "Split view: old and new side by side (on or off)"],
   ["n / p", "Next / previous AI thread"],
   ["d", "Open or close drafts"],
   [`${modKey()} + Enter`, "Send in a question, reply or comment box"],

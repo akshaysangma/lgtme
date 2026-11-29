@@ -32,7 +32,7 @@ import {
 } from "./store";
 import { SubmitDialog } from "./submit";
 import { FileTree } from "./tree";
-import { dismissToast, drawerOpen, helpOpen, nextFinding, reloadLatest, resetUI, submitOpen, toasts } from "./ui";
+import { dismissToast, drawerOpen, helpOpen, nextFinding, reloadLatest, resetUI, splitChosen, splitView, submitOpen, toasts, toggleSplit, wideEnough } from "./ui";
 
 export const openCommand = (r: PRRef | null) => `lgtme open ${r ? `${r.owner}/${r.repo}#${r.number}` : "owner/repo#123"}`;
 
@@ -167,6 +167,15 @@ function Header() {
           {pend.length} finding{pend.length === 1 ? "" : "s"} waiting
         </button>
       )}
+      <button
+        class={`btn sm view-btn ${splitView.value ? "on" : ""}`}
+        data-act="split"
+        aria-pressed={splitChosen.value}
+        onClick={toggleSplit}
+        title={wideEnough.value ? "Split view: old and new side by side (s)" : "Split view needs a wider window (s)"}
+      >
+        <Icon name="split" /> Split
+      </button>
       <button class="icon-btn kbd-btn" onClick={() => (helpOpen.value = true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
         ?
       </button>

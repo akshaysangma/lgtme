@@ -421,6 +421,29 @@ table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 
 @keyframes flash { 0% { background-color: var(--flash); } }
 .nonl { color: var(--danger); }
 
+/* split view: old (left) beside new (right); the same tints and selection layering per half */
+.diff.split td.add { background: var(--add-bg); }
+.diff.split td.ln.add { background: var(--add-gutter); color: var(--text-muted); }
+.diff.split td.mk.add { color: var(--add-mark); }
+.diff.split td.mk.add::before { content: "+"; }
+.diff.split td.del { background: var(--del-bg); }
+.diff.split td.ln.del { background: var(--del-gutter); color: var(--text-muted); }
+.diff.split td.mk.del { color: var(--del-mark); }
+.diff.split td.mk.del::before { content: "−"; }
+.diff.split td.empty { background: var(--hunk-bg); cursor: default; }
+.diff.split td.code.l { border-right: 1px solid var(--border); }
+.diff.split td.sel { background-image: linear-gradient(var(--sel-bg), var(--sel-bg)); }
+.diff.split td.ln.sel { background-image: linear-gradient(var(--sel-gutter), var(--sel-gutter)); color: var(--text); }
+.diff.split td.sel-first { box-shadow: inset 0 1px 0 var(--sel-edge); }
+.diff.split td.sel-last { box-shadow: inset 0 -1px 0 var(--sel-edge); }
+.diff.split td.sel-first.sel-last { box-shadow: inset 0 1px 0 var(--sel-edge), inset 0 -1px 0 var(--sel-edge); }
+.diff.split td.ln.cursor { box-shadow: inset 3px 0 0 var(--accent); }
+.diff.split td.code.in-range { box-shadow: inset 3px 0 0 var(--accent); }
+.diff.split td.mk.has-draft::after { content: "•"; color: var(--accent); }
+.diff td.flash { animation: flash 1.4s ease-out; }
+.diff.split tr.thread-row > td { padding-left: calc(var(--gutter-w) + var(--mark-w)); }
+.view-btn.on { background: var(--accent-tint); border-color: var(--accent-border); color: var(--accent); }
+
 tr.thread-row > td { padding: var(--s-2) var(--s-3) var(--s-2) calc(2 * var(--gutter-w) + var(--mark-w)); background: var(--surface); }
 .only-add tr.thread-row > td, .only-del tr.thread-row > td { padding-left: calc(var(--gutter-w) + var(--mark-w)); }
 
