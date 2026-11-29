@@ -7,73 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/akshaysangma/lgtme/internal/bridge"
 	"github.com/akshaysangma/lgtme/internal/diff"
 	"github.com/akshaysangma/lgtme/internal/gitenv"
-	"github.com/akshaysangma/lgtme/internal/policy"
 	"github.com/akshaysangma/lgtme/internal/store"
 )
-
-// Permission is a tool call waiting for (or decided by) the user.
-type Permission struct {
-	ID        string `json:"id"`
-	ThreadID  int64  `json:"threadId"`
-	MessageID int64  `json:"messageId"`
-	Tool      string `json:"tool"`
-	Summary   string `json:"summary"`
-	Detail    string `json:"detail,omitempty"`   // everything being approved, untruncated
-	RunsCode  bool   `json:"runsCode,omitempty"` // runs code from the PR (tests, builds)
-	Reason    string `json:"reason"`
-	State     string `json:"state"` // pending | allowed | denied | cancelled
-	// CanRemember: the card may offer "Allow for this PR".
-	CanRemember bool `json:"canRemember"`
-	Remembered  bool `json:"remembered,omitempty"` // allowed for the whole PR
-
-	prKey  string
-	action string // rememberKey of the call
-	answer chan bool
-}
-
-// rememberKey identifies "the same action" for "Allow for this PR": the exact
-// command for Bash, the URL for WebFetch, otherwise the tool's input. The
-// agent's free-text description is ignored. File writes are never remembered.
-func rememberKey(tool string, input map[string]any) (string, bool) {
-	switch tool {
-	case "Write", "Edit", "MultiEdit", "NotebookEdit":
-		return "", false
-	case "Bash":
-		cmd, _ := input["command"].(string)
-		return "Bash\x00" + cmd, cmd != ""
-	case "WebFetch":
-		u, _ := input["url"].(string)
-		return "WebFetch\x00" + u, u != ""
-	}
-	in := make(map[string]any, len(input))
-	for k, v := range input {
-		if k != "description" {
-			in[k] = v
-		}
-	}
-	b, err := json.Marshal(in) // map keys are sorted
-	return tool + "\x00" + string(b), err == nil
-}
-
-const (
-	permissionTimeout = 15 * time.Minute
-	maxPermHistory    = 50
-)
-
-func (p *Permission) pending() bool {
-	return p.State == "pending"
-}
 
 // Bridge returns the handler for the agent's MCP bridge calls.
 func (a *App) Bridge() bridge.Handler { return bridgeHandler{a} }
@@ -108,126 +51,12 @@ func decision(allow bool, input map[string]any, message string) string {
 	return string(b)
 }
 
+var severities = map[string]bool{"blocker": true, "major": true, "minor": true, "nit": true}
+
 func (h bridgeHandler) Approve(ctx context.Context, session string, args bridge.ApproveArgs) (string, error) {
-	a := h.a
-	ps, wt, home, err := a.workspaceFor(session)
-	if err != nil {
-		return decision(false, nil, err.Error()), nil
-	}
-	v := policy.Evaluate(policy.Request{Tool: args.ToolName, Input: args.Input, Worktree: wt, Home: home})
-	a.log.Info("approve", "pr", ps.key, "tool", args.ToolName, "decision", v.Decision, "summary", v.Summary)
-	switch v.Decision {
-	case policy.Allow:
-		return decision(true, args.Input, ""), nil
-	case policy.Deny:
-		return decision(false, nil, "Not allowed: "+v.Reason), nil
-	}
-	action, canRemember := rememberKey(args.ToolName, args.Input)
-	if canRemember {
-		if ok, err := a.cfg.Store.ActionAllowed(ctx, ps.key, action); err == nil && ok {
-			a.log.Info("approve: allowed for this PR earlier", "pr", ps.key, "tool", args.ToolName)
-			return decision(true, args.Input, ""), nil
-		}
-	}
-
-	ps.mu.Lock()
-	var threadID, msgID int64
-	if ps.current != nil {
-		threadID, msgID = ps.current.threadID, ps.current.msg.ID
-	}
-	ps.mu.Unlock()
-	a.permMu.Lock()
-	a.permN++
-	p := &Permission{ID: "perm-" + strconv.FormatInt(a.permN, 10), ThreadID: threadID, MessageID: msgID, Tool: friendlyTool(args.ToolName),
-		Summary: v.Summary, Detail: v.Detail, RunsCode: v.RunsCode, Reason: v.Reason, State: "pending", CanRemember: canRemember,
-		prKey: ps.key, action: action, answer: make(chan bool, 1)}
-	a.perms[p.ID] = p
-	snap := *p
-	// Permission.State is guarded by permMu, so prune under it too (ps.mu
-	// inside permMu; nothing takes them the other way round).
-	ps.mu.Lock()
-	kept := ps.permList[:0]
-	for i, q := range ps.permList {
-		if q.pending() || len(ps.permList)-i <= maxPermHistory {
-			kept = append(kept, q)
-		}
-	}
-	ps.permList = append(kept, p)
-	ps.mu.Unlock()
-	a.permMu.Unlock()
-	ps.hub.publish("permission.upserted", snap)
-
-	allow, cancelled := false, false
-	msg := "The user denied this."
-	select {
-	case allow = <-p.answer:
-	case <-ctx.Done():
-		msg = "The request was cancelled."
-		cancelled = true
-	case <-a.ctx.Done():
-		msg = "LGTMe is shutting down."
-	case <-time.After(permissionTimeout):
-		msg = "No answer from the user within 15 minutes."
-	}
-	a.permMu.Lock()
-	delete(a.perms, p.ID)
-	switch {
-	case allow:
-		p.State = "allowed"
-	case cancelled:
-		p.State = "cancelled" // e.g. the user pressed Stop; they didn't deny it
-	default:
-		p.State = "denied"
-	}
-	snap = *p
-	a.permMu.Unlock()
-	ps.hub.publish("permission.upserted", snap)
+	allow, msg := h.a.approve(ctx, session, args.ToolName, args.Input)
 	return decision(allow, args.Input, msg), nil
 }
-
-// AnswerPermission records the user's decision on a pending permission:
-// "allow" (once), "always" (allow, and the same action for the rest of the
-// PR) or "deny".
-func (a *App) AnswerPermission(ctx context.Context, id, decision string) (*Permission, error) {
-	a.permMu.Lock()
-	p, ok := a.perms[id]
-	var prKey, action string
-	if ok {
-		prKey, action = p.prKey, p.action
-		if decision == "always" && !p.CanRemember {
-			a.permMu.Unlock()
-			return nil, errf(http.StatusBadRequest, "decision", "This action can't be allowed for the whole PR")
-		}
-	}
-	a.permMu.Unlock()
-	if !ok {
-		return nil, errf(http.StatusNotFound, "not_found", "That request was already answered or has expired")
-	}
-	if decision == "always" {
-		if err := a.cfg.Store.AllowAction(ctx, prKey, action); err != nil {
-			return nil, err
-		}
-	}
-	allow := decision != "deny"
-	a.permMu.Lock()
-	defer a.permMu.Unlock()
-	select {
-	case p.answer <- allow:
-	default:
-	}
-	// Report the decision now; the event follows when the agent is told.
-	snap := *p
-	if snap.State == "pending" {
-		snap.State = map[bool]string{true: "allowed", false: "denied"}[allow]
-	}
-	snap.Remembered = decision == "always"
-	if decision == "always" {
-		p.Remembered = true
-	}
-	return &snap, nil
-}
-
-var severities = map[string]bool{"blocker": true, "major": true, "minor": true, "nit": true}
 
 func (h bridgeHandler) Propose(ctx context.Context, session string, args bridge.ProposeArgs) (string, error) {
 	a := h.a
