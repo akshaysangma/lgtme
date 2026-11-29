@@ -78,6 +78,9 @@ type App struct {
 	defModel string  // LGTMe's saved default model for the harness ("" = the agent's own)
 	catalog  catalog // what the agent last reported about its models
 
+	hlMu sync.Mutex
+	hl   map[string]*Highlight // code colours by merge base, head and path
+
 	wg sync.WaitGroup // workers and workspace preparation
 }
 

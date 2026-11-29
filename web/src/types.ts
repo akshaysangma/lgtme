@@ -29,6 +29,14 @@ export interface DiffFile {
   hunks: Hunk[] | null;
 }
 
+/** Code colours of a file's diff lines: by line number, runs of role and
+ * length (UTF-16 units), flattened. Old: removed lines; new: added and context lines. */
+export interface Highlight {
+  old?: Record<number, number[]>;
+  new?: Record<number, number[]>;
+  skip?: string;
+}
+
 export interface Anchor {
   path: string;
   fileLevel?: boolean;

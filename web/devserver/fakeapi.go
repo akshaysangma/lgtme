@@ -300,9 +300,11 @@ type Server struct {
 	activeModel  string
 	modelErr     map[string]string // by PR
 	modelReqs    []ModelRequest
-	lastPR       string // the PR last viewed, for agent.state events
-	terminals    int    // POST …/terminal calls
-	terminalBusy bool   // RefuseTerminal
+	lastPR       string   // the PR last viewed, for agent.state events
+	terminals    int      // POST …/terminal calls
+	terminalBusy bool     // RefuseTerminal
+	hlReqs       []string // paths of code-colour requests, in order
+	hlFail       int      // colour requests still to fail
 }
 
 // Worktree is where the fake says it checked the PR out (tool steps mention it).
@@ -736,6 +738,7 @@ func (s *Server) routes() {
 	api("DELETE /api/drafts/{id}", s.deleteDraft)
 	api("POST /api/prs/{o}/{r}/{n}/submit", s.submit)
 	api("GET /api/prs/{o}/{r}/{n}/file", s.fileText)
+	api("GET /api/prs/{o}/{r}/{n}/highlight", s.highlightFile)
 	api("GET /api/home/prs", s.homePRs)
 	api("GET /api/home/recent", s.recent)
 	api("POST /api/open", s.openPR)

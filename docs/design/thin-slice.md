@@ -409,6 +409,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |
 | `PATCH /api/drafts/{id}` · `DELETE /api/drafts/{id}` | `{body?, severity?, suggestion?}` → `Draft` · `{}`. A suggestion only on RIGHT lines (`400 not_suggestible`); `""` removes it |
 | `GET /api/prs/{o}/{r}/{n}/file?path=…&side=new\|old` | → `{text}`: a PR file's text in the PR or at the merge base (UTF-8, ≤ 1 MB), for rendering Markdown |
+| `GET /api/prs/{o}/{r}/{n}/highlight?path=…` | → `{old?, new?, skip?}`: code colours of a file's diff lines. The whole file is tokenized with Chroma at the merge base and the head, then only the diff's lines are kept: `old` has the removed lines, `new` the added and context lines, each `{line: [role, length, role, length…]}` with lengths in UTF-16 units, neighbouring runs of a role merged and a trailing plain run left out. Roles: 0 plain, 1 keyword, 2 string, 3 comment, 4 number or constant, 5 type, 6 function, 7 tag or attribute. Nothing is coloured (`skip` says why) for lock files, generated and minified code, files over 1 MB or 10,000 lines and unknown languages; lines over 1,000 characters stay plain. Cached by merge base, head and path. `503 preparing` until the checkout is ready at the current head |
 | `GET /api/prs/{o}/{r}/{n}/image?path=…` | → image bytes (PNG, JPEG, GIF, WebP only; no SVG), from the PR checkout; the UI fetches with its token and shows a `blob:` URL |
 | `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
 
@@ -654,6 +655,14 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     run ("1 hidden test file … will run · Show"); the submit dialog has a quiet line "N hidden files
     weren't opened (tests 3, generated 2) · Show". Show reveals them for the visit. The e2e harness turns the default off (`showAllJS`) so other tests
     see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.
+- Code colours (`colours.ts`): the diff renders plain text; each file card asks for its colours
+  once laid out (an `IntersectionObserver` puts files on or near the screen first, two requests at a
+  time, the rest in the background) once the checkout is ready. `preparing` is retried every 2 s;
+  another failure once more after 3 s, then the file stays plain until the page is reloaded. A file's colours are a signal read by
+  the file, passed to its tables and lines as props, so a file's lines re-render once when they land.
+  Lines build `<span class="tk|ts|tc|tn|tt|tf|ta">` from the runs (no HTML from the server); a line
+  whose runs don't fit its text stays plain. The header's Colours button turns them off
+  (`localStorage` `lgtme.codeColours`).
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with
   http/https only).

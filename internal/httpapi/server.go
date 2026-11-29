@@ -146,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/prs/{owner}/{repo}/{number}/submit", s.handleSubmit)
 	api("GET /api/prs/{owner}/{repo}/{number}/file", s.handleFile)
 	api("GET /api/prs/{owner}/{repo}/{number}/image", s.handleImage)
+	api("GET /api/prs/{owner}/{repo}/{number}/highlight", s.handleHighlight)
 	api("POST /api/threads/{id}/ask", s.handleAsk)
 	api("POST /api/threads/{id}/stop", s.handleStop)
 	api("POST /api/permissions/{id}", s.handlePermission)
@@ -683,6 +684,21 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+}
+
+// handleHighlight returns the code colours of a file's diff lines (?path=…).
+func (s *Server) handleHighlight(w http.ResponseWriter, r *http.Request) {
+	ref, err := prRef(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	h, err := s.App.Highlight(r.Context(), ref, r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, h)
 }
 
 // handleImage returns a raster image from the PR checkout (?path=…). The UI
