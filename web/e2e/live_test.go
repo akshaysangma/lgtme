@@ -37,7 +37,8 @@ func TestLiveReview(t *testing.T) {
 	h.run(emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: "dark"}}))
 	h.run(chromedp.Navigate(url))
 	h.waitJSFor("the diff", `document.querySelectorAll('.file-card').length > 0`, 60*time.Second)
-	h.waitJSFor("worktree ready", `document.getElementById('workspace-pill').textContent.includes('ready')`, 3*time.Minute)
+	// The worktree pill only shows while preparing or on error.
+	h.waitJSFor("worktree ready", `!document.getElementById('workspace-pill')`, 3*time.Minute)
 	h.shot("pr")
 
 	// Find the file and the diff rows showing new lines from..to.
@@ -46,7 +47,8 @@ func TestLiveReview(t *testing.T) {
 		const card = [...document.querySelectorAll('.file-card')].find(c => c.dataset.path === %q);
 		if (!card) return [-1, -1, -1];
 		const f = +card.id.slice(5);
-		const row = n => { const tr = [...card.querySelectorAll('tr[data-i]')].find(tr => tr.querySelectorAll('td.ln')[1]?.textContent === String(n)); return tr ? +tr.dataset.i : -1; };
+		// The new-line number is the last number cell (all-added files have only that one).
+		const row = n => { const tr = [...card.querySelectorAll('tr[data-i]')].find(tr => [...tr.querySelectorAll('td.ln')].pop()?.textContent === String(n)); return tr ? +tr.dataset.i : -1; };
 		return [f, row(%d), row(%d)];
 	})()`, file, from, to), &[]*int{&fi, &rowFrom, &rowTo})
 	if fi < 0 || rowFrom < 0 || rowTo < 0 {
@@ -61,8 +63,8 @@ func TestLiveReview(t *testing.T) {
 	h.shot("selection")
 
 	h.click(`.sel-bar button[data-act="ask"]`)
-	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.composer-box.ask')`)
-	h.run(chromedp.SendKeys(`.composer-box.ask textarea`, question, chromedp.ByQuery))
+	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	h.run(chromedp.SendKeys(`.line-composer.ask textarea`, question, chromedp.ByQuery))
 	h.shot("question")
 	h.key(kb.Enter, input.ModifierCtrl)
 	h.waitJS("the thread", `document.querySelector('.ai-thread:not(.pr-level) .msg-q')`)
