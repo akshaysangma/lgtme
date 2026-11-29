@@ -4,7 +4,7 @@ import { Icon, SourceChip } from "./bits";
 import { restoreFocus } from "./dialog";
 import { anchorLabel, deleteDraft, key, locate, patchDraft, pendingProposals, sortedDrafts } from "./store";
 import type { Draft, Severity } from "./types";
-import { drawerOpen, focusDraft, jumpTo, SEVERITIES, submitOpen, toastError } from "./ui";
+import { drawerOpen, focusDraft, jumpTo, proposalTarget, SEVERITIES, showWaiting, submitOpen, toastError } from "./ui";
 
 export function Drawer() {
   const open = drawerOpen.value;
@@ -16,7 +16,8 @@ export function Drawer() {
     if (open) {
       opener.current = document.activeElement;
       // Move focus in (unless a draft is about to take it), so Tab and Esc work from the keyboard.
-      if (!focusDraft.value) head.current?.focus();
+      // preventScroll: the drawer is still sliding in, and focusing it would scroll the page sideways.
+      if (!focusDraft.value) head.current?.focus({ preventScroll: true });
     } else if (opener.current) {
       if (document.activeElement === document.body || document.getElementById("drawer")?.contains(document.activeElement)) restoreFocus(opener.current);
       opener.current = null;
@@ -41,7 +42,7 @@ export function Drawer() {
               class="link"
               onClick={() => {
                 drawerOpen.value = false;
-                document.querySelector(`[data-proposal="${key(pend[0].id)}"]`)?.scrollIntoView({ block: "center" });
+                void showWaiting(proposalTarget(key(pend[0].id)));
               }}
             >
               Show

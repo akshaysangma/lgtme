@@ -300,7 +300,7 @@ textarea::placeholder { color: var(--text-subtle); }
 
 /* ---------------------------------------------------------------- file tree */
 .tree { overflow: auto; padding: var(--s-2); background: var(--surface); border-right: 1px solid var(--border); }
-.tree-h { display: flex; gap: var(--s-2); padding: var(--s-1) var(--s-2) 2px; color: var(--text-muted); font-size: var(--fs-sm); }
+.tree-h { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-1) var(--s-2) 2px; color: var(--text-muted); font-size: var(--fs-sm); }
 .progress { display: block; width: calc(100% - 2 * var(--s-2)); height: 3px; margin: 2px var(--s-2) var(--s-2); border: 0; border-radius: 2px; background: var(--hover); appearance: none; }
 .progress::-webkit-progress-bar { background: var(--hover); border-radius: 2px; }
 .progress::-webkit-progress-value { background: var(--success); border-radius: 2px; }
@@ -321,6 +321,67 @@ textarea::placeholder { color: var(--text-subtle); }
 .tree-file .tc { display: inline-flex; gap: 2px; align-items: center; font-size: var(--fs-xs); color: var(--accent); }
 .tree-file .tc .ico { width: 12px; height: 12px; }
 .tree-file .dc { font-size: var(--fs-xs); font-weight: 700; color: var(--accent-on); background: var(--accent-solid); border-radius: var(--r-pill); padding: 0 6px; }
+/* hidden files: the filter control, its popover and the collapsed group */
+.ff { position: relative; min-width: 0; }
+.tree-h .progress-l { white-space: nowrap; }
+.ff-btn {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin-left: -4px; padding: 1px 4px;
+  border: 1px solid transparent; border-radius: var(--r-1); background: none; color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap;
+}
+.ff-btn:hover, .ff-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); border-color: var(--border); }
+.ff-btn .ico { width: 12px; height: 12px; }
+.ff-btn .ico:last-child { width: 10px; height: 10px; color: var(--text-subtle); }
+.ff-pop {
+  position: absolute; top: calc(100% + 4px); left: -4px; z-index: 60; width: 280px; padding: var(--s-2);
+  background: var(--raised-2); border: 1px solid var(--border-strong); border-radius: var(--r-2); box-shadow: var(--shadow-2);
+  color: var(--text); font-size: var(--fs-md); animation: pop 0.15s;
+}
+.ff-h { padding: 0 var(--s-1) var(--s-1); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-subtle); }
+.ff-row { display: flex; align-items: flex-start; gap: var(--s-2); padding: 3px var(--s-1); border-radius: var(--r-1); cursor: pointer; }
+.ff-row input { margin: 3px 0 0; }
+.ff-hint { display: block; font-size: var(--fs-xs); color: var(--text-subtle); line-height: 1.35; }
+.ff-row:hover { background: var(--hover); }
+.ff-row .ff-l { flex: 1; }
+.ff-row .ff-n { font: var(--fs-xs) var(--font-mono); color: var(--text-muted); }
+.ff-row.none .ff-l, .ff-row.none .ff-n { color: var(--text-subtle); }
+.ff-acts { display: flex; gap: var(--s-2); padding: var(--s-2) var(--s-1) 0; }
+.ff-def { display: flex; flex-wrap: wrap; gap: 2px var(--s-2); margin-top: var(--s-2); padding: var(--s-2) var(--s-1) 0; border-top: 1px solid var(--border); font-size: var(--fs-sm); color: var(--text-muted); }
+.ff-def > span { flex-basis: 100%; }
+.ff-note { margin: var(--s-2) var(--s-1) 0; font-size: var(--fs-xs); color: var(--text-subtle); line-height: 1.45; }
+.hidden-group { margin-top: var(--s-2); border-top: 1px solid var(--border); padding-top: var(--s-1); }
+.tree-hidden-h {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px var(--s-2); border: 0; border-radius: var(--r-2);
+  background: none; color: var(--text-subtle); font-size: var(--fs-sm); text-align: left;
+}
+.tree-hidden-h:hover { background: var(--hover); color: var(--text-muted); }
+.tree-hidden-h > .ico { width: 12px; height: 12px; transition: transform 0.12s; transform: rotate(-90deg); }
+.tree-hidden-h[aria-expanded="true"] > .ico { transform: none; }
+.tree-hidden-h .fname { flex: 1; }
+.tree-hidden-h .hc { display: inline-flex; gap: 2px; align-items: center; font-size: var(--fs-xs); font-weight: 600; color: var(--accent); }
+.tree-hidden-h .hc.waiting { color: var(--warning); }
+.tree-hidden-h .hc .ico { width: 12px; height: 12px; }
+.tree-file.hidden-file { color: var(--text-subtle); }
+.tree-file.hidden-file .fname { font-style: italic; }
+.tree-file .fcat { font-size: var(--fs-xs); color: var(--text-subtle); border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 5px; }
+.hidden-note {
+  display: flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-3); padding: 6px var(--s-2) 6px var(--s-3);
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-3); font-size: var(--fs-md); color: var(--text-muted);
+}
+.hidden-note > span { flex: 1; min-width: 0; }
+.hidden-note b { color: var(--text); font-weight: 600; }
+.hidden-note .files { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; }
+/* while something there waits for you, the banner sticks to the top of the diff (opaque) and file headers stick below it */
+.hidden-note.waiting {
+  position: sticky; top: calc(-1 * var(--s-3)); z-index: 7; box-shadow: var(--shadow-1);
+  background: linear-gradient(var(--warning-tint), var(--warning-tint)), var(--surface); border-color: var(--warning);
+}
+.diff-pane.note-stuck { scroll-padding-top: calc(44px + var(--note-h, 0px)); }
+.diff-pane.note-stuck .file-h { top: calc(var(--note-h, 0px) - var(--s-3)); }
+/* the header's compact filter, for windows too narrow for the tree */
+.topbar .ff { display: none; }
+.topbar .ff-btn { margin-left: 0; padding: 2px 10px; border-color: var(--border); border-radius: var(--r-pill); background: var(--raised); }
+.topbar .ff-pop { left: auto; right: 0; top: calc(100% + 8px); z-index: 120; }
+.hidden-note.waiting > .ico { color: var(--warning); }
 .fdelta { font: var(--fs-xs) var(--font-mono); white-space: nowrap; }
 .a { color: var(--add-mark); }
 .d { color: var(--del-mark); }
@@ -763,6 +824,7 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 }
 @media (max-width: 900px) {
   .tree { display: none; }
+  .topbar .ff { display: inline-block; }
   .body { grid-template-columns: minmax(0, 1fr); }
   .pill.agent { display: none; }
 }

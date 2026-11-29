@@ -12,6 +12,7 @@ const KEYS: [string, string][] = [
   ["c", "Comment on the selection"],
   ["j / k", "Next / previous file"],
   ["v", "Mark the current file as viewed"],
+  ["h", "Show or hide the files you hide (tests, docs, config, generated)"],
   ["s", "Split view: old and new side by side (on or off)"],
   ["n / p", "Next / previous AI thread"],
   ["d", "Open or close drafts"],

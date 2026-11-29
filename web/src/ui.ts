@@ -1,8 +1,9 @@
 // UI-only state (selection, open panels, toasts) and the actions shared by components.
 import { batch, computed, effect, signal } from "@preact/signals";
 import { api, ApiError } from "./api";
+import { resetHiding, reveal } from "./hiding";
 import { isViewed, prefs, setThreadCollapsed } from "./prefs";
-import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, pr, prRef, prThreads, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
+import { anchorLabel, collapsedAtLoad, createDraft, files, key, locateRange, permissions, pr, prRef, prThreads, proposals, reloadView, staleHead, threads, upsertThread, type FileModel } from "./store";
 import type { Anchor, ID, Severity } from "./types";
 
 /** First questions, offered in the Ask box. */
@@ -33,14 +34,15 @@ export interface Toast {
   text: string;
   kind: "info" | "error";
   link?: { href: string; label: string };
+  action?: { label: string; run: () => void };
 }
 export const toasts = signal<Toast[]>([]);
 let toastSeq = 0;
 /** Info toasts fade after a few seconds; errors stay until dismissed. */
-export function toast(text: string, kind: Toast["kind"] = "info", link?: Toast["link"]) {
+export function toast(text: string, kind: Toast["kind"] = "info", link?: Toast["link"], action?: Toast["action"]) {
   const id = ++toastSeq;
-  toasts.value = [...toasts.value.slice(-3), { id, text, kind, link }];
-  if (kind === "info") setTimeout(() => dismissToast(id), link ? 12000 : 5000);
+  toasts.value = [...toasts.value.slice(-3), { id, text, kind, link, action }];
+  if (kind === "info") setTimeout(() => dismissToast(id), link || action ? 12000 : 5000);
 }
 export function dismissToast(id: number) {
   toasts.value = toasts.value.filter((t) => t.id !== id);
@@ -189,6 +191,7 @@ effect(() => {
 /** Back to a fresh page, for another PR. */
 export function resetUI() {
   composerTexts.clear();
+  resetHiding();
   batch(() => {
     sel.value = null;
     cursor.value = null;
@@ -247,6 +250,7 @@ export async function requestDesign(): Promise<boolean> {
 export async function showThread(id: ID, focus = false) {
   const k = key(id);
   setThreadCollapsed(k, false);
+  reveal(threads.value.get(k)?.anchor?.path);
   await nextRender();
   const el = document.getElementById(`thread-${k}`);
   if (!el) return;
@@ -377,6 +381,11 @@ export function scrollToFile(fi: number) {
   const n = files.value.length;
   if (!n) return;
   fi = Math.max(0, Math.min(n - 1, fi));
+  // A hidden file you go to is shown for the rest of this visit.
+  if (reveal(files.value[fi].f.path)) {
+    void nextRender().then(() => scrollToFile(fi));
+    return;
+  }
   currentFile.value = fi;
   nav.at = performance.now();
   const el = document.getElementById(`file-${fi}`);
@@ -390,6 +399,7 @@ export async function jumpTo(a: Anchor | null | undefined) {
     toast("That line isn't in this diff.");
     return;
   }
+  if (reveal(a?.path)) await nextRender();
   const fm = files.value[loc.fi];
   if (fm && fileCollapsed(fm)) {
     setFileOpen(fm.f.path, true);
@@ -412,17 +422,42 @@ export async function jumpTo(a: Anchor | null | undefined) {
   flash([...els]);
 }
 
-/** Scrolls to a pending finding (the next one after the last visited). */
-let findingTurn = 0;
-export async function nextFinding(ids: string[], expand: (threadId: string) => void, threadOf: (id: string) => string) {
-  if (!ids.length) return;
-  const id = ids[findingTurn++ % ids.length];
-  expand(threadOf(id));
+/** Something waiting for your decision: a proposed finding or a permission request. */
+export interface Waiting {
+  /** The element to scroll to. */
+  sel: string;
+  thread: string;
+  /** Files to show if they're hidden. */
+  paths: (string | undefined)[];
+}
+
+export function proposalTarget(id: string): Waiting {
+  const p = proposals.value.get(id);
+  const tk = p ? key(p.threadId) : "";
+  return { sel: `[data-proposal="${id}"]`, thread: tk, paths: [threads.value.get(tk)?.anchor?.path, p?.anchor.path] };
+}
+
+export function permissionTarget(id: string): Waiting {
+  const p = permissions.value.get(id);
+  const tk = p ? key(p.threadId) : "";
+  return { sel: `[data-perm="${id}"]`, thread: tk, paths: [threads.value.get(tk)?.anchor?.path] };
+}
+
+/** Scrolls to something waiting, opening its thread (and showing its file if hidden). */
+export async function showWaiting(w: Waiting) {
+  if (w.thread) setThreadCollapsed(w.thread, false);
+  reveal(...w.paths);
   await nextRender();
-  const el = document.querySelector(`[data-proposal="${id}"]`);
+  const el = document.querySelector(w.sel);
   if (!el) return;
   el.scrollIntoView({ block: "center", behavior: scrollBehavior(el) });
   flash([el]);
+}
+
+/** Scrolls to the next thing waiting after the last one visited. */
+let waitTurn = 0;
+export async function nextWaiting(list: Waiting[]) {
+  if (list.length) await showWaiting(list[waitTurn++ % list.length]);
 }
 
 export { key };

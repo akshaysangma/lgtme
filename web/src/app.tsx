@@ -6,9 +6,10 @@ import { Icon, Logo, Spinner } from "./bits";
 import { DiffPane } from "./diff";
 import { Drawer } from "./drafts";
 import { Help } from "./help";
+import { hiddenPermissions } from "./hiding";
 import { onKey } from "./keys";
 import { inline } from "./markdown";
-import { loadPrefs, setThreadCollapsed } from "./prefs";
+import { loadPrefs } from "./prefs";
 import "./refs";
 import {
   agent,
@@ -23,7 +24,6 @@ import {
   pendingProposals,
   pr,
   prRef,
-  proposals,
   reloadView,
   resetStores,
   staleHead,
@@ -31,8 +31,8 @@ import {
   workspace,
 } from "./store";
 import { SubmitDialog } from "./submit";
-import { FileTree } from "./tree";
-import { dismissToast, drawerOpen, helpOpen, nextFinding, reloadLatest, resetUI, splitChosen, splitView, submitOpen, toasts, toggleSplit, wideEnough } from "./ui";
+import { FileTree, FilterControl } from "./tree";
+import { dismissToast, drawerOpen, helpOpen, nextWaiting, permissionTarget, proposalTarget, reloadLatest, resetUI, splitChosen, splitView, submitOpen, toasts, toggleSplit, wideEnough } from "./ui";
 
 export const openCommand = (r: PRRef | null) => `lgtme open ${r ? `${r.owner}/${r.repo}#${r.number}` : "owner/repo#123"}`;
 
@@ -131,6 +131,7 @@ function Header() {
   const info = pr.value!;
   const nd = drafts.value.size;
   const pend = pendingProposals.value;
+  const hperm = hiddenPermissions.value;
   const w = workspace.value;
   return (
     <header class="topbar">
@@ -151,20 +152,15 @@ function Header() {
         </span>
       )}
       <AgentPill />
-      {pend.length > 0 && (
+      <FilterControl compact />
+      {pend.length + hperm.length > 0 && (
         <button
           class="btn sm accent"
           data-act="findings"
-          title="Show the next finding that needs a decision"
-          onClick={() =>
-            nextFinding(
-              pend.map((p) => key(p.id)),
-              (t) => setThreadCollapsed(t, false),
-              (id) => key(proposals.value.get(id)!.threadId),
-            )
-          }
+          title={hperm.length ? "Show the next finding or permission request (in a file you hide) that needs a decision" : "Show the next finding that needs a decision"}
+          onClick={() => nextWaiting([...pend.map((p) => proposalTarget(key(p.id))), ...hperm.map((p) => permissionTarget(key(p.id)))])}
         >
-          {pend.length} finding{pend.length === 1 ? "" : "s"} waiting
+          {[pend.length && `${pend.length} finding${pend.length === 1 ? "" : "s"}`, hperm.length && `${hperm.length} permission${hperm.length === 1 ? "" : "s"}`].filter(Boolean).join(" and ")} waiting
         </button>
       )}
       <button
@@ -307,6 +303,17 @@ function Toasts() {
             <a href={t.link.href} target="_blank" rel="noopener noreferrer">
               {t.link.label} <Icon name="ext" />
             </a>
+          )}
+          {t.action && (
+            <button
+              class="btn sm"
+              onClick={() => {
+                dismissToast(t.id);
+                t.action!.run();
+              }}
+            >
+              {t.action.label}
+            </button>
           )}
           <button class="icon-btn" onClick={() => dismissToast(t.id)} aria-label="Dismiss">
             <Icon name="x" />

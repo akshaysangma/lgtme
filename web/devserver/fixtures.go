@@ -408,3 +408,33 @@ func fixtureDesign(files []File) *DesignReport {
 	d.Items = kept
 	return d
 }
+
+// LintPath is the linter settings file Options.WithClutter adds to the PR.
+const LintPath = ".golangci.yml"
+
+const lintYml = `version: "2"
+run:
+  timeout: 5m
+linters:
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      check-type-assertions: true`
+
+// clutterFiles are files reviewers often hide: linter settings and a changelog.
+func clutterFiles() []File {
+	return []File{
+		addedFile(LintPath, lintYml),
+		{Path: "CHANGELOG.md", Status: "modified", Additions: 2, Hunks: []Hunk{hunk("@@ -1,3 +1,5 @@",
+			"ctx 1 1|# Changelog",
+			"ctx 2 2|",
+			"add 0 3|## Unreleased",
+			"add 0 4|- The fetch client retries 5xx responses with backoff.",
+			"ctx 3 5|## 1.4.0",
+		)}},
+	}
+}

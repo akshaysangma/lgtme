@@ -226,6 +226,7 @@ type Options struct {
 	NoPermission bool   // skip the permission step in that answer (and propose one finding)
 	NoSeed       bool   // start without the earlier conversation and drafts
 	WithDoc      bool   // add a modified Markdown document (DocPath) to the diff
+	WithClutter  bool   // add linter settings (LintPath) and a changelog: config and docs files
 }
 
 // Server is the fake API plus the static UI.
@@ -304,6 +305,9 @@ func New(dist fs.FS, opt Options) *Server {
 	}
 	if opt.WithDoc {
 		s.files = append(s.files, docFile())
+	}
+	if opt.WithClutter {
+		s.files = append(s.files, clutterFiles()...)
 	}
 	if !opt.NoSeed {
 		s.seed("acme/payments/482")
@@ -478,6 +482,39 @@ func (s *Server) AddThread(pr string, a *Anchor, question, answer string) string
 	s.threadOrder = append(s.threadOrder, th.ID)
 	s.emit("thread.upserted", th)
 	return th.ID
+}
+
+// AddDraft adds a comment of your own to a PR's drafts and announces it.
+func (s *Server) AddDraft(pr string, a Anchor, body string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.newDraft(pr, a, "minor", body, "you")
+	s.emit("draft.upserted", d)
+	return d.ID
+}
+
+// AddFinding adds a proposed comment to a thread, as the agent would, and announces it.
+func (s *Server) AddFinding(threadID string, a Anchor, body string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	th := s.threads[threadID]
+	p := &Proposal{ID: s.id("p"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Anchor: a, Severity: "major", Body: body, Evidence: "e", State: "proposed", pr: th.pr}
+	s.props[p.ID] = p
+	s.propOrder = append(s.propOrder, p.ID)
+	s.emit("proposal.upserted", p)
+	return p.ID
+}
+
+// AddPermission adds a pending permission request to a thread, as the agent would, and announces it.
+func (s *Server) AddPermission(threadID, summary string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	th := s.threads[threadID]
+	p := &Permission{ID: s.id("perm"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Tool: "Bash", Summary: summary,
+		RunsCode: true, Reason: "Running tests executes code from this PR.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
+	s.perms[p.ID] = p
+	s.emit("permission.upserted", p)
+	return p.ID
 }
 
 // SetWorkspace changes the workspace state and announces it.
@@ -1269,6 +1306,11 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		i := tool("report_design", "")
 		s.mu.Lock()
 		d := fixtureDesign(s.files)
+		if s.opt.WithClutter {
+			// A declaration in a file reviewers often hide (the tests).
+			d.Items = append(d.Items, DesignItem{Kind: "function", Name: "TestRetryOn5xx", Change: "added", Path: "internal/fetch/retry_test.go",
+				Line: lineOf(retryTestGo, "func TestRetryOn5xx"), Side: "RIGHT", Signature: "func TestRetryOn5xx(t *testing.T)", Note: "The only test: 5xx twice, then success."})
+		}
 		d.HeadSha, d.ThreadID, d.CreatedAt = s.prs[th.pr].HeadSha, th.ID, time.Now()
 		s.design[th.pr] = d
 		s.emit("design.upserted", d)

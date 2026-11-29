@@ -11,6 +11,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { Icon, SevChip, SourceChip, Sr } from "./bits";
 import { Composer } from "./composer";
 import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
+import { HiddenBanner } from "./hidden";
+import { isHidden } from "./hiding";
 import { Markdown, plain } from "./markdown";
 import { Overview } from "./overview";
 import { isViewed, setViewed } from "./prefs";
@@ -183,8 +185,9 @@ export function DiffPane() {
 
   return (
     <section class="diff-pane" id="diff" ref={ref} tabIndex={0} onMouseDown={onMouseDown} onMouseOver={onMouseOver} aria-label="Changes">
+      <HiddenBanner />
       <Overview />
-      {fs.length === 0 ? <div class="empty">This pull request has no file changes.</div> : fs.map((fm) => <DiffFile key={fm.f.path} fm={fm} />)}
+      {fs.length === 0 ? <div class="empty">This pull request has no file changes.</div> : fs.map((fm) => <ShownFile key={fm.f.path} fm={fm} />)}
     </section>
   );
 }
@@ -284,6 +287,11 @@ function rowRanges(p: PathAnchors | undefined, fm: FileModel): [number, number][
     out.push([lo !== undefined && lo <= hi ? lo : hi, hi]);
   }
   return out;
+}
+
+/** A file of a kind you hide renders nothing (it's listed in the tree's Hidden group). */
+function ShownFile({ fm }: { fm: FileModel }) {
+  return isHidden(fm.f.path).value ? null : <DiffFile fm={fm} />;
 }
 
 function DiffFile({ fm }: { fm: FileModel }) {
