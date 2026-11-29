@@ -212,3 +212,45 @@ export interface SubmitResult {
   inline: number;
   bodyNotes: number;
 }
+
+/** A PR in one of the home page's GitHub lists. */
+export interface PRSummary {
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string;
+  isDraft: boolean;
+  updatedAt: string;
+  /** Your review was requested through a team, not from you by name. */
+  viaTeam?: boolean;
+}
+
+/** GET /api/home/prs */
+export interface HomeLists {
+  viewer: string;
+  requested: PRSummary[] | null;
+  mine: PRSummary[] | null;
+  fetchedAt: string;
+  /** Older than a minute: ask again with refresh. */
+  stale?: boolean;
+  /** The last refresh failed; these are the earlier results. */
+  error?: { code: string; message: string };
+}
+
+/** GET /api/home/recent: a PR opened in LGTMe before. */
+export interface RecentPR {
+  owner: string;
+  repo: string;
+  number: number;
+  /** "" until opened again (PRs from before the home page). */
+  title: string;
+  url: string;
+  author: string;
+  isDraft: boolean;
+  state: string;
+  openedAt: string;
+  drafts: number;
+  threads: number;
+}

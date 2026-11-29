@@ -44,6 +44,7 @@ func main() {
 	}
 	base := "http://" + ln.Addr().String()
 	fmt.Printf("LGTMe dev server (fake API) on %s\n\n", base)
+	fmt.Printf("  home:    %s/#k=%s\n", base, s.NewKey())
 	fmt.Printf("  review:  %s/#k=%s&pr=acme/payments/482\n", base, s.NewKey())
 	fmt.Printf("  own PR:  %s/#k=%s&pr=acme/payments/479\n\n", base, s.NewKey())
 	fmt.Println("Each link works once (like `lgtme open`). Restart for new ones.")

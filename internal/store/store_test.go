@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTemp(t *testing.T) (*Store, string) {
@@ -142,7 +144,7 @@ func TestMigrateDesignReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE design_reports`, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
+	for _, q := range []string{`DROP TABLE design_reports`, `DROP TABLE recent_prs`, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +159,7 @@ func TestMigrateDesignReports(t *testing.T) {
 		t.Fatalf("no backup before migrating: %v", err)
 	}
 	var v int
-	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 5 {
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) {
 		t.Fatalf("schema_version = %d, %v", v, err)
 	}
 	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {
@@ -204,5 +206,69 @@ func TestDesignReports(t *testing.T) {
 	}
 	if _, err := s.DesignReport(ctx, "o/r/2", "a"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another PR: %v", err)
+	}
+}
+
+// A database from before recent_prs (the latest migration) gets it, filled
+// from the PRs it already has threads or drafts for.
+func TestMigrateRecentPRs(t *testing.T) {
+	ctx := context.Background()
+	s, path := openTemp(t)
+	s.CreateThread(ctx, "o/r/1", "pr", nil)
+	s.AddDraft(ctx, Draft{PRKey: "o/r/2", Anchor: Anchor{Path: "a.go"}, Severity: "nit", Body: "x", Source: "you", CommitSHA: "abc"})
+	s.Close()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`DROP TABLE recent_prs`, fmt.Sprintf(`UPDATE meta SET value = '%d' WHERE key = 'schema_version'`, len(migrations)-1)} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rs, err := s.RecentPRs(ctx, 10)
+	if err != nil || len(rs) != 2 {
+		t.Fatalf("recent after migrating = %+v, %v", rs, err)
+	}
+	got := map[string]RecentPR{}
+	for _, r := range rs {
+		got[r.PRKey] = r
+	}
+	if got["o/r/1"].Threads != 1 || got["o/r/2"].Drafts != 1 || got["o/r/1"].Title != "" || got["o/r/2"].OpenedAt.IsZero() {
+		t.Fatalf("recent after migrating = %+v", rs)
+	}
+}
+
+func TestRecentPRs(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openTemp(t)
+	if rs, err := s.RecentPRs(ctx, 10); err != nil || len(rs) != 0 {
+		t.Fatalf("empty = %+v, %v", rs, err)
+	}
+	if err := s.TouchRecentPR(ctx, RecentPR{PRKey: "o/r/1", Title: "One", Author: "a", URL: "u1", State: "OPEN", IsDraft: true}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	s.TouchRecentPR(ctx, RecentPR{PRKey: "o/r/2", Title: "Two", State: "OPEN"})
+	s.CreateThread(ctx, "o/r/1", "pr", nil)
+	d1, _ := s.AddDraft(ctx, Draft{PRKey: "o/r/1", Anchor: Anchor{Path: "a.go"}, Severity: "nit", Body: "x", Source: "you", CommitSHA: "abc"})
+	s.AddDraft(ctx, Draft{PRKey: "o/r/1", Anchor: Anchor{Path: "a.go"}, Severity: "nit", Body: "y", Source: "you", CommitSHA: "abc"})
+	s.MarkPosted(ctx, []int64{d1.ID}) // posted drafts don't count
+	rs, err := s.RecentPRs(ctx, 10)
+	if err != nil || len(rs) != 2 || rs[0].PRKey != "o/r/2" || rs[1].Drafts != 1 || rs[1].Threads != 1 || !rs[1].IsDraft || rs[1].Title != "One" {
+		t.Fatalf("recent = %+v, %v", rs, err)
+	}
+	// Opening again moves it to the top with the latest details.
+	time.Sleep(2 * time.Millisecond)
+	s.TouchRecentPR(ctx, RecentPR{PRKey: "o/r/1", Title: "One (renamed)", State: "MERGED"})
+	rs, _ = s.RecentPRs(ctx, 1)
+	if len(rs) != 1 || rs[0].PRKey != "o/r/1" || rs[0].Title != "One (renamed)" || rs[0].State != "MERGED" || rs[0].IsDraft {
+		t.Fatalf("after reopening = %+v", rs)
 	}
 }

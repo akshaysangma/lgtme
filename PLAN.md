@@ -47,11 +47,11 @@ with your own agent safely and reliably, and post one review.
   agent mode respected), Claude Code, split view, rendered Markdown, design
   view, curl installer and signed updates, three security/UX/e2e reviews.
 - Merging: OpenCode + Gemini CLI (#18), Codex (#19), hiding tests/docs/config/
-  generated files (#22).
+  generated files (#22), the home page (recent PRs, review requested, paste a
+  link; `lgtme open` without a PR).
 - To do: dogfood fixes (remembered permission re-prompting, brace expansion,
   trusted clone on a feature branch, anchor from quoted text, answered
-  permission buttons); a simple home page (recent PRs, review requested, paste
-  a link); model picker; final Fable security and code review of everything
+  permission buttons); model picker; final Fable security and code review of everything
   since the last review; go public
   (SECURITY.md checklist, logo trademark check); merge the release PR.
 

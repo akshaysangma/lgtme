@@ -37,16 +37,20 @@ func ParsePRRef(s string) (PRRef, error) {
 	if m == nil {
 		return PRRef{}, fmt.Errorf("invalid PR reference %q (want owner/repo#123 or a PR URL)", s)
 	}
-	for _, part := range m[1:3] {
+	return refFrom(s, m[1], m[2], m[3])
+}
+
+func refFrom(s, owner, repo, num string) (PRRef, error) {
+	for _, part := range []string{owner, repo} {
 		if strings.Trim(part, ".") == "" {
 			return PRRef{}, fmt.Errorf("invalid PR reference %q: owner and repo can't be only dots", s)
 		}
 	}
-	n, err := strconv.Atoi(m[3])
+	n, err := strconv.Atoi(num)
 	if err != nil || n <= 0 {
 		return PRRef{}, fmt.Errorf("invalid PR number in %q", s)
 	}
-	return PRRef{Owner: m[1], Repo: m[2], Number: n}, nil
+	return PRRef{Owner: owner, Repo: repo, Number: n}, nil
 }
 
 // CheckState is a normalized CI state.
