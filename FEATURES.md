@@ -55,7 +55,7 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Feature | Priority |
 |---|---|
 | **One persistent Claude Code session per PR**: reopening the PR resumes the same conversation | MVP |
-| Runs your real local agent CLI (Claude Code; OpenCode and Gemini CLI via ACP, chosen with `LGTME_AGENT`; built, Gemini CLI not yet verified live) **in your clone or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
+| Runs your real local agent CLI (Claude Code; OpenCode and Gemini CLI via ACP; Codex via its own `codex app-server` protocol; chosen with `LGTME_AGENT`; built, Gemini CLI and Codex not yet verified live) **in your clone or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
 | Each question carries the selection: file, side, line range, the code, and the PR context | MVP |
 | Quick questions: *Is this necessary?*, *Overengineered?*, *Error cases covered?*, *Tests cover this?*, *Security risk?*, *Simpler alternative?* (editable list) | MVP |
 | Questions about the whole PR or a whole file, with no selection | MVP |

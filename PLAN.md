@@ -563,6 +563,9 @@ type Session interface {
     OpenCode `opencode acp`; Gemini CLI 🔬 (flag to confirm); Codex via `codex-acp` 🔬.
   - Session-ID mapping: ACP agents generate the ID; LGTMe stores it with the cwd
     (ACP requires the same cwd to resume).
+- **Codex adapter** (`agent/codex.go` + `internal/codexapp`, built Nov 29; live check with
+  a logged-in account pending): Codex's native `codex app-server` protocol instead of
+  `codex-acp`. Details in `docs/design/thin-slice.md` ("Codex harness").
 - **Session manager:**
   - One `Session` per (PR, harness), opened lazily when the PR page opens (warm start).
   - At most **3** live agent processes; the least recently used is closed (it resumes on demand).

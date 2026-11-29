@@ -54,7 +54,8 @@ more screenshots in [`docs/demo/`](docs/demo/).
 ## What it does
 
 - **Asks your own agent, on your machine.** LGTMe drives the coding agent you
-  already pay for and are logged in to: Claude Code, OpenCode or Gemini CLI. It never proxies or
+  already pay for and are logged in to: Claude Code, OpenCode, Gemini CLI or
+  OpenAI's Codex CLI. It never proxies or
   resells AI usage, and your code only goes where your agent already sends it.
 - **Works on the real checkout.** Each PR gets its own worktree at the exact head
   commit, so the agent can read callers, tests and history, not just the diff.
@@ -76,7 +77,8 @@ more screenshots in [`docs/demo/`](docs/demo/).
 ## Get started
 
 You need `git`, a GitHub login (`gh auth login`, or `GH_TOKEN`), and one agent
-logged in: Claude Code (`claude`), OpenCode (`opencode auth login`) or Gemini CLI.
+logged in: Claude Code (`claude`), OpenCode (`opencode auth login`), Gemini CLI
+or Codex (`codex login`).
 
 Only release candidates exist so far, and the repository is still private, so
 for now install with `gh` (logged in with access to the repo):
@@ -119,7 +121,7 @@ Claude Code is the default. To use another agent, set `LGTME_AGENT` when LGTMe
 starts:
 
 ```sh
-LGTME_AGENT=opencode lgtme serve   # or gemini; claude is the default
+LGTME_AGENT=opencode lgtme serve   # or gemini or codex; claude is the default
 ```
 
 `LGTME_AGENT_MODEL` picks a model in the agent's own naming; otherwise the
@@ -135,18 +137,29 @@ and goes through the same approvals:
 - **Gemini CLI:** runs in its `default` approval mode unless your own
   `~/.gemini/settings.json` picks another. I haven't tried it against the real
   CLI yet, so treat it as experimental.
+- **Codex:** LGTMe talks to it through `codex app-server`, Codex's own
+  protocol, so you need a Codex CLI that has it (I built against 0.172.0).
+  It runs with a read-only sandbox: it can read the PR but can't change
+  anything, and anything beyond Codex's own list of safe read-only commands
+  asks you first. If your `~/.codex/config.toml` sets `approval_policy =
+  "never"` or `sandbox_mode = "danger-full-access"`, LGTMe keeps your setting.
+  When you deny something, Codex is only told it was declined, not why. It's
+  wired up and tested against a fake app-server, but I haven't tried it
+  against the real CLI with a logged-in account yet, so treat it as
+  experimental.
 
 `LGTME_ALWAYS_ASK=1` makes LGTMe ask before any action, whatever your agent's
 mode. If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
-(Claude Code), `LGTME_OPENCODE_BIN` or `LGTME_GEMINI_BIN`.
+(Claude Code), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN` or `LGTME_CODEX_BIN`.
 
 ## Status
 
 LGTMe is young: release candidates of v0.1 are out, and I use it to review its
 own pull requests. Things will change, and I'd love to hear what gets in your way.
 
-OpenCode works as an agent now, Gemini CLI is wired up but not yet tried against
-the real CLI, and OpenAI Codex is coming.
+OpenCode works as an agent now. Gemini CLI and OpenAI's Codex CLI are wired up
+and tested against fakes, but not yet tried against the real CLIs, so treat them
+as experimental.
 
 Before v0.1.0: a model picker, and fixes for what I've tripped over reviewing
 LGTMe with itself.

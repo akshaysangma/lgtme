@@ -16,10 +16,11 @@ Design source of truth: `PLAN.md` (sections 0, 0.4 and 4). This file fixes the
   `state/bridge.token` (0600), `state/bridge.sock` (unix socket, 0600), `repos/<o>/<r>.git`,
   `wt/<o>/<r>/<n>`, `home/<o>/<r>`, `logs/`.
 - Env overrides: `LGTME_HOME` (root dir, used by tests), `LGTME_PORT`, `LGTME_AGENT`
-  (`claude` default, `opencode`, `gemini`), `LGTME_AGENT_MODEL`, `LGTME_AGENT_BIN` (path of
-  `claude`), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_NO_BROWSER=1`.
+  (`claude` default, `opencode`, `gemini`, `codex`), `LGTME_AGENT_MODEL`, `LGTME_AGENT_BIN`
+  (path of `claude`), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN`, `LGTME_CODEX_BIN`,
+  `LGTME_NO_BROWSER=1`.
 
-## Agents (`internal/agent`, `internal/acp`)
+## Agents (`internal/agent`, `internal/acp`, `internal/codexapp`)
 
 ```go
 type Spec struct {
@@ -35,12 +36,13 @@ type Spec struct {
 - **One approval path.** `App.approve(ctx, prKey, tool, input)` (`internal/app/approve.go`) runs
   `policy.Evaluate`, then the PR's remembered "Allow for this PR" actions, then a pending
   `Permission` the UI answers. Claude Code reaches it through the bridge's `approve` tool
-  (`--permission-prompt-tool`); ACP agents through `Spec.Approve`, which the app sets on every
-  session. The agent's own "always allow" is never chosen (it would save rules in the user's
+  (`--permission-prompt-tool`); ACP agents and Codex through `Spec.Approve`, which the app sets
+  on every session. The agent's own "always allow" is never chosen (it would save rules in the user's
   project); LGTMe remembers instead.
 - **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
   override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
-  every row (Claude Code, OpenCode, Gemini CLI, Codex) with path and version.
+  every row (Claude Code, OpenCode, Gemini CLI, Codex) with path and version, and for Codex
+  whether `codex login status` says it is logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
   (no client fs or terminal), `session/new` with `cwd` = `Spec.Cwd` and LGTMe's bridge in
   `mcpServers`, `additionalDirectories: [worktree]` when advertised, `session/resume` when
@@ -95,6 +97,59 @@ type Spec struct {
   cancel, an agent ignoring cancel, crash, resume and load, error kinds, and the app's full
   permission round trip (`internal/app/acp_test.go`). Live: `go test -tags live -run TestLive
   ./internal/agent/` (real `opencode acp`, real `lgtme mcp-bridge`).
+
+### Codex harness (`internal/agent/codex.go`, `internal/codexapp`)
+
+`LGTME_AGENT=codex` drives the OpenAI Codex CLI through its native app-server protocol
+(`codex app-server`: JSON-RPC 2.0 without the `jsonrpc` field, one message per line over
+stdio). Coded against the JSON schema from `codex app-server generate-json-schema` of
+Codex 0.172.0; the handshake, thread start, resume errors, login detection, MCP setup and
+the sandbox were checked against that binary without a login. **Turns with a real login are
+not verified yet**: run `go test -tags live -run LiveCodex -v ./internal/agent/` on a machine
+where `codex login` has been done.
+
+- **Process:** one `codex app-server` per PR session, started in the agent folder
+  (`Spec.Cwd`, never the worktree), in its own process group, with the agent environment
+  (no GitHub tokens; `CODEX_*`, `OPENAI_*`, `AZURE_OPENAI_*`, `AWS_*` kept). The reader never
+  blocks (notifications are queued); Close sends stdin EOF, then SIGTERM, then SIGKILL; a stop
+  that Codex ignores for 5 s kills it. Exit → `ErrSessionDead` (the app resumes the thread).
+- **Flow:** `initialize` → `initialized` → `config/read {cwd}` (the user's approval and
+  sandbox settings, as Codex resolves them) → `account/read` → `thread/start {cwd,
+  approvalPolicy, sandbox, developerInstructions, model}` or `thread/resume {threadId,
+  excludeTurns: true, …}` → `turn/start` per question. A resume error (`no rollout found for
+  thread id …`, code -32600) → `ErrSessionLost`. `turn/interrupt` stops a turn.
+- **Instructions:** `Spec.Instructions` go in `developerInstructions`. Codex also loads
+  `AGENTS.md` from the agent folder (the clean home's, or your trusted clone's), never from the
+  PR worktree, which isn't the cwd. The clone trust check also covers `.codex/` and `.agents/`.
+- **PR access:** the read-only sandbox can read the whole disk, including the worktree, and
+  write nothing (checked with `command/exec` on Linux). The worktree is never made writable.
+- **MCP:** LGTMe's bridge is passed with `-c mcp_servers.lgtme.command=…`, `args=[…]`,
+  `enabled_tools=["propose_comment","pr_diff","pr_file"]` (the bridge's `approve` tool is
+  Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
+  servers still load (unlike Claude's `--strict-mcp-config`).
+- **Permissions:** unless your Codex config sets `approval_policy = "never"` or
+  `sandbox_mode = "danger-full-access"` (then LGTMe passes your settings through and the UI
+  shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (only Codex's known-safe
+  read-only commands run without asking) and `sandbox: "read-only"`. `LGTME_ALWAYS_ASK=1` always
+  pins them. Approval requests go to `Spec.Approve` (LGTMe's policy, remembered actions, then
+  you): `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
+  wrapper is unwrapped; another folder becomes `cd <dir> && …`; network prompts → `WebFetch`),
+  `item/fileChange/requestApproval` → `Write`/`Edit {file_path, …}` per file,
+  `item/permissions/requestApproval` → only the approved subset is granted (reads as `Read`,
+  writes as `Write`, network as `WebFetch`). Answers are `accept`/`decline` (never "for the
+  session": "Allow for this PR" is remembered by LGTMe). Without `Spec.Approve`, everything is
+  declined. MCP elicitations are declined. Folders and files Codex reports with symlinks resolved (macOS's
+  `/var` is `/private/var`) are mapped back to the agent folder's and the worktree's own
+  spelling before the policy sees them.
+- **Events:** `item/agentMessage/delta` → text (separate agent messages get a blank line
+  between them); `commandExecution`, `mcpToolCall` (`mcp__<server>__<tool>`), `fileChange` and
+  `webSearch` items → tool start/end; `error` with `willRetry` → a notice. Other threads
+  (sub-agents) are hidden.
+- **Errors:** no login (`account/read` → no account) → `auth` with "Run `codex login`", and the
+  next question restarts Codex so it reads the new login. A failed turn's `codexErrorInfo`:
+  `unauthorized` or HTTP 401 → `auth`; usage, rate and spend limits or HTTP 429 →
+  `rate_limit`; `serverOverloaded`, `internalServerError` or HTTP 5xx → `overloaded`.
+  Missing binary → `ErrAgentNotFound`. Codex reports no cost.
 
 ## Package interfaces (Go)
 
