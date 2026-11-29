@@ -738,6 +738,7 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .doc-img { max-width: 100%; border-radius: 6px; }
 .doc-img-alt { color: var(--text-muted); font-style: italic; }
 .doc-removed { margin: 0 0 var(--s-3) 22px; }
+.doc-block.flash, .doc-removed.flash { animation: flash 1.4s ease-out; border-radius: 6px; }
 .doc-removed summary { cursor: pointer; color: var(--del-mark); font-size: var(--fs-sm); }
 .doc-removed pre { background: var(--del-bg); padding: var(--s-2) var(--s-3); border-radius: 6px; white-space: pre-wrap; }
 .doc-actions { display: flex; align-items: center; gap: var(--s-2); margin: 0 0 var(--s-3) 22px; padding: 4px 6px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--surface); width: fit-content; }

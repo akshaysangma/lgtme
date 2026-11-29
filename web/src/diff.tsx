@@ -640,7 +640,7 @@ function ExtraRow({ span, children }: { span: number; children: ComponentChildre
 function SelBar({ lo, hi }: { lo: number; hi: number }) {
   const info = selInfo.value;
   const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
+  const place = () => {
     const bar = ref.current;
     const card = bar?.parentElement;
     if (!bar || !card) return;
@@ -652,7 +652,17 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
     const first = at(lo);
     if (top + bar.offsetHeight > card.clientHeight && first) top = Math.max(0, first.getBoundingClientRect().top - top0 - bar.offsetHeight - 4);
     bar.style.top = `${top}px`;
-  });
+  };
+  useLayoutEffect(place);
+  // Rows move without this file re-rendering (an answer streaming into a
+  // thread above, chunks laid out for the first time), and the card resizes.
+  useEffect(() => {
+    const card = ref.current?.parentElement;
+    if (!card || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => place());
+    ro.observe(card);
+    return () => ro.disconnect();
+  }, [lo, hi]);
   if (!info) return null;
   return (
     <div class="sel-bar" ref={ref} role="toolbar" aria-label={`Selected: ${info.label}`}>

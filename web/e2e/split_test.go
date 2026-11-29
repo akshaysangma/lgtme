@@ -5,6 +5,7 @@ package e2e
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/chromedp"
@@ -124,5 +125,55 @@ func TestRenderedMarkdown(t *testing.T) {
 	// Back to the code view.
 	h.click(card + ` button[data-act="rendered"]`)
 	h.waitJS("code view", `!document.querySelector('`+card+` .doc') && document.querySelector('`+card+` table.diff')`)
+	h.noConsoleErrors()
+}
+
+// The selection bar stays under the selected lines while the rows above it
+// move: here an answer streams into a thread higher up in the same file. (The
+// split view places the bar with the same code.)
+func TestSelBarFollowsLayout(t *testing.T) {
+	h := quick(t, "selbar", devserver.Options{NoSeed: true, NoPermission: true}, "dark", "acme/payments/482")
+	h.ask(0, 3, 4)
+	h.waitJS("answer started", `document.querySelector('.ai-thread:not(.pr-level) .msg-a')`)
+	// Select lower down in the same file while the answer streams above it.
+	h.eval(`document.querySelector('#diff tr[data-f="0"][data-i="30"]').scrollIntoView({block: "center"}), ""`, new(string))
+	// Park the real pointer off the diff: rows moving under it would send
+	// mouseovers that extend the (synthetic) drag.
+	h.run(input.DispatchMouseEvent(input.MouseMoved, 5, 5))
+	h.selectRows(0, 30, 31)
+	h.waitJS("selection bar", `document.querySelector('.sel-bar')`)
+	h.waitJSFor("answer done", `document.querySelector('.ai-thread:not(.pr-level) .msg-a.st-done')`, time.Minute)
+	h.run(chromedp.Sleep(200 * time.Millisecond))
+	gap := h.num(`(() => { const bar = document.querySelector('.sel-bar').getBoundingClientRect();
+		const last = document.querySelector('#diff tr[data-f="0"][data-i="31"]').getBoundingClientRect();
+		return bar.top - last.bottom; })()`)
+	if gap < 0 || gap > 10 {
+		h.shot("misplaced")
+		t.Errorf("the selection bar is %.0fpx below the last selected line, want about 4 (selection %q)", gap, h.text(".sel-bar .lbl"))
+	}
+}
+
+// In the rendered view, "show these lines" (a thread's location, a finding,
+// a draft in the drawer) scrolls to the block showing them and flashes it.
+func TestRenderedJump(t *testing.T) {
+	h := quick(t, "rendered-jump", devserver.Options{NoSeed: true, WithDoc: true}, "dark", "acme/payments/482")
+	card := `.file-card[data-path="` + devserver.DocPath + `"]`
+	h.click(card + ` button[data-act="rendered"]`)
+	h.waitJS("rendered document", `document.querySelector('`+card+` .doc h1')`)
+	h.click(card + ` .doc-block.changed .doc-bar`)
+	lines := h.str(`document.querySelector('` + card + ` .doc-block.changed').dataset.lines`)
+	h.click(card + ` .doc-actions button[data-act="ask"]`)
+	h.waitJS("ask box", `document.activeElement && document.activeElement.closest('.line-composer.ask')`)
+	h.run(input.InsertText("Is this right?"))
+	h.key(kb.Enter, input.ModifierCtrl)
+	h.waitJS("thread in the document", `document.querySelector('`+card+` .doc .ai-thread .loc.link')`)
+
+	// Scroll the block out of view, then use the thread's location link.
+	h.eval(`(() => { const b = document.querySelector('`+card+` .doc-block[data-lines="`+lines+`"]');
+		document.getElementById('diff').scrollBy(0, b.getBoundingClientRect().top - document.getElementById('diff').getBoundingClientRect().top + 400); return ""; })()`, new(string))
+	h.eval(`document.querySelector('`+card+` .doc .ai-thread .loc.link').click(), ""`, new(string))
+	h.waitJS("the block in view and flashed", `(() => { const b = document.querySelector('`+card+` .doc-block[data-lines="`+lines+`"]');
+		const r = b.getBoundingClientRect(), p = document.getElementById('diff').getBoundingClientRect();
+		return b.classList.contains('flash') && r.top >= p.top && r.bottom <= p.bottom; })()`)
 	h.noConsoleErrors()
 }

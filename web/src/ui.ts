@@ -290,6 +290,18 @@ export function toggleSplit() {
 export function rowEl(fi: number, i: number): HTMLElement | null {
   return document.querySelector<HTMLElement>(`#diff tr[data-f="${fi}"][data-i="${i}"], #diff tr[data-f="${fi}"] > td.code[data-i="${i}"]`);
 }
+/** The block (or removed-text marker) showing row i of file fi in its rendered view. */
+function docEl(fi: number, i: number): HTMLElement | null {
+  const l = files.value[fi]?.rows[i]?.line;
+  const doc = document.querySelector(`#file-${fi} .doc`);
+  if (!l || !doc) return null;
+  if (l.k === "del") return doc.querySelector<HTMLElement>(`.doc-removed[data-rows~="${i}"]`);
+  for (const b of doc.querySelectorAll<HTMLElement>(".doc-block[data-lines]")) {
+    const [s, e] = (b.dataset.lines || "").split("-").map(Number);
+    if (l.n && l.n >= s && l.n <= e) return b;
+  }
+  return null;
+}
 const nextRender = () => new Promise((r) => setTimeout(r, 0));
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -332,17 +344,19 @@ export async function jumpTo(a: Anchor | null | undefined) {
   }
   currentFile.value = loc.fi;
   nav.at = performance.now();
-  const row = (i: number) => rowEl(loc.fi, i);
+  // A Markdown file shown rendered has blocks instead of rows.
+  const row = (i: number) => rowEl(loc.fi, i) || docEl(loc.fi, i);
   const el = loc.hi < 0 ? document.getElementById(`file-${loc.fi}`) : row(loc.hi);
   if (!el) return;
+  if (el.matches(".doc-removed")) el.querySelector("details")?.setAttribute("open", "");
   el.scrollIntoView({ block: loc.hi < 0 ? "start" : "center", behavior: scrollBehavior(el) });
   if (loc.hi < 0) return;
-  const els: Element[] = [];
+  const els = new Set<Element>();
   for (let i = Math.max(loc.lo, loc.hi - 200); i <= loc.hi; i++) {
     const r = row(i);
-    if (r) els.push(r);
+    if (r) els.add(r);
   }
-  flash(els);
+  flash([...els]);
 }
 
 /** Scrolls to a pending finding (the next one after the last visited). */

@@ -178,7 +178,7 @@ export function DocView({ fm }: { fm: FileModel }) {
     removed
       .filter((r) => target(r.after) === bi)
       .map((r, n) => (
-        <div class="doc-removed" key={`${key}-${n}`}>
+        <div class="doc-removed" key={`${key}-${n}`} data-rows={r.rows.join(" ")}>
           <details>
             <summary>
               − {r.lines.length} line{r.lines.length === 1 ? "" : "s"} removed
