@@ -414,8 +414,9 @@ table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 
 .diff tr.sel-last > td { box-shadow: inset 0 -1px 0 var(--sel-edge); }
 .diff tr.sel-first.sel-last > td { box-shadow: inset 0 1px 0 var(--sel-edge), inset 0 -1px 0 var(--sel-edge); }
 .diff tr.cursor > td.ln:first-child { box-shadow: inset 3px 0 0 var(--accent); }
-/* lines an AI thread asks about keep a bar while you read the answer */
-.diff tr.in-range > td.code { box-shadow: inset 3px 0 0 var(--accent); }
+/* lines an AI thread asks about keep a bar while you read the answer (on the
+   marker cell's right edge: on the code cell it would cover a line's first character) */
+.diff tr.in-range > td.mk { box-shadow: inset -3px 0 0 var(--accent); }
 .diff tr.has-draft > td.mk::after { content: "•"; color: var(--accent); }
 .diff tr.flash > td { animation: flash 1.4s ease-out; }
 @keyframes flash { 0% { background-color: var(--flash); } }
@@ -438,7 +439,7 @@ table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 
 .diff.split td.sel-last { box-shadow: inset 0 -1px 0 var(--sel-edge); }
 .diff.split td.sel-first.sel-last { box-shadow: inset 0 1px 0 var(--sel-edge), inset 0 -1px 0 var(--sel-edge); }
 .diff.split td.ln.cursor { box-shadow: inset 3px 0 0 var(--accent); }
-.diff.split td.code.in-range { box-shadow: inset 3px 0 0 var(--accent); }
+.diff.split td.mk.in-range { box-shadow: inset -3px 0 0 var(--accent); }
 .diff.split td.mk.has-draft::after { content: "•"; color: var(--accent); }
 .diff td.flash { animation: flash 1.4s ease-out; }
 .diff.split tr.thread-row > td { padding-left: calc(var(--gutter-w) + var(--mark-w)); }

@@ -177,3 +177,47 @@ func TestRenderedJump(t *testing.T) {
 		return b.classList.contains('flash') && r.top >= p.top && r.bottom <= p.bottom; })()`)
 	h.noConsoleErrors()
 }
+
+// The bar marking a thread's lines sits beside the code, not over its first
+// character (unindented and wrapped lines start at the cell's left edge).
+func TestThreadRangeBar(t *testing.T) {
+	for _, view := range []string{"unified", "split"} {
+		t.Run(view, func(t *testing.T) {
+			h := quick(t, "range-bar-"+view, devserver.Options{NoSeed: true, NoPermission: true}, "dark", "acme/payments/482")
+			h.run(chromedp.Evaluate(`localStorage.setItem("lgtme.diffView", "`+view+`"), location.reload(), ""`, new(string)))
+			h.waitJS("diff", `document.querySelectorAll('.file-card').length > 0`)
+			if view == "unified" {
+				h.ask(0, 3, 5)
+			} else {
+				// A removed line in a modified file (all-added files keep one column).
+				h.eval(`(() => { const td = document.querySelector('table.diff.split td.ln.l.del[data-i]'); td.scrollIntoView({block: "center"});
+					for (const t of ["mousedown", "mouseup"]) td.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, button: 0})); return ""; })()`, new(string))
+				h.blur()
+				h.key("a")
+				h.waitJS("ask box", `document.querySelector('.line-composer.ask')`)
+				h.click(`.line-composer button[data-act="chip"]`)
+			}
+			h.waitJS("lines marked", `document.querySelector('#diff .in-range')`)
+			if view == "split" && h.count(`table.diff.split .in-range`) == 0 {
+				t.Fatal("the marked lines aren't in the split view")
+			}
+			var bad []string
+			h.eval(`(() => {
+				const out = [];
+				const codes = [...document.querySelectorAll('#diff tr.in-range > td.code, #diff td.code.in-range')];
+				const rows = codes.map(c => c.closest('tr'));
+				for (const tr of new Set(rows)) {
+					for (const code of tr.querySelectorAll('td.code')) {
+						if (getComputedStyle(code).boxShadow !== 'none') out.push('code cell ' + code.dataset.i + ': ' + getComputedStyle(code).boxShadow);
+						const mk = code.previousElementSibling;
+						if ((tr.classList.contains('in-range') || code.classList.contains('in-range')) && getComputedStyle(mk).boxShadow === 'none') out.push('no bar beside ' + (code.dataset.i || tr.dataset.i));
+					}
+				}
+				return codes.length ? out : ['no marked lines'];
+			})()`, &bad)
+			if len(bad) > 0 {
+				t.Errorf("thread range bar: %v", bad)
+			}
+		})
+	}
+}
