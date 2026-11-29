@@ -476,7 +476,8 @@ commits), `ping`. HTTP replies can be older than events already received; client
 stream. After a successful submit the server emits `draft.deleted` and `proposal.upserted` (`posted`).
 Text the agent writes after a tool call starts a new paragraph: the server puts a blank line between
 it and the text before (in the delta and the saved text alike), whatever the agent, so the two don't
-run together.
+run together. Newlines the agent already wrote there count toward it (Codex and ACP agents start such
+text with a blank line themselves), so the boundary is never more than one blank line.
 
 Findings: `mcp__lgtme__propose_comment` (`{path, side, start_line, end_line, quoted_line, severity,
 body, evidence, suggestion?, side_remark?}`) validates the anchor with `diff.Validate`. When that fails and `diff.Reanchor` finds

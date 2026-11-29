@@ -92,9 +92,10 @@ type fakeHarness struct {
 	app    *App
 	opens  atomic.Int32
 	closes atomic.Int32
-	lostOn atomic.Bool // first Ask of a resumed session reports session lost
-	dieOn  atomic.Bool // next Ask reports the process died
-	block  bool        // Ask blocks until cancelled
+	lostOn atomic.Bool                // first Ask of a resumed session reports session lost
+	dieOn  atomic.Bool                // next Ask reports the process died
+	block  bool                       // Ask blocks until cancelled
+	script func(on func(agent.Event)) // if set, Ask sends these events instead
 	mu     sync.Mutex
 	specs  []agent.Spec
 	asked  []string
@@ -135,6 +136,10 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 	if s.f.block {
 		<-ctx.Done()
 		return agent.Result{IsError: true, ErrorKind: "cancelled"}, nil
+	}
+	if s.f.script != nil {
+		s.f.script(on)
+		return agent.Result{}, nil
 	}
 	on(agent.Event{Kind: agent.TextDelta, Text: "Looking at it. "})
 	on(agent.Event{Kind: agent.ToolStart, ToolID: "t1", ToolName: "mcp__lgtme__pr_diff", Summary: "PR diff"})
@@ -910,6 +915,53 @@ func TestHighlight(t *testing.T) {
 	}
 }
 
+func TestSegmentBreak(t *testing.T) {
+	for _, tc := range []struct{ prev, next, want string }{
+		{"", "b", ""},
+		{"a.", "b", "\n\n"},
+		{"a.\n", "b", "\n"},
+		{"a.\n\n", "b", ""},
+		// Codex and ACP agents already start the text after a tool with "\n\n".
+		{"a.", "\n\nb", ""},
+		{"a.", "\nb", "\n"},
+		{"a.\n", "\nb", ""},
+	} {
+		if got := segmentBreak(tc.prev, tc.next); got != tc.want {
+			t.Errorf("segmentBreak(%q, %q) = %q, want %q", tc.prev, tc.next, got, tc.want)
+		}
+	}
+}
+
+// A harness that separates the text after a tool itself (Codex, ACP) gets no
+// second break: the boundary is one blank line.
+func TestSegmentBreakWithHarnessSeparator(t *testing.T) {
+	e := newEnv(t, "someone")
+	e.h.script = func(on func(agent.Event)) {
+		on(agent.Event{Kind: agent.TextDelta, Text: "Before."})
+		on(agent.Event{Kind: agent.ToolStart, ToolID: "t1", ToolName: "Read", Summary: "a.go"})
+		on(agent.Event{Kind: agent.ToolEnd, ToolID: "t1"})
+		on(agent.Event{Kind: agent.TextDelta, Text: "\n\nAfter."})
+	}
+	ctx := context.Background()
+	e.view(t)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "Q?", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	waitFor(t, "answer", func() bool {
+		got, _ := e.app.cfg.Store.Thread(ctx, th.ID)
+		if got != nil && len(got.Messages) == 2 && got.Messages[1].Status == "done" {
+			text = got.Messages[1].Text
+			return true
+		}
+		return false
+	})
+	if text != "Before.\n\nAfter." {
+		t.Fatalf("text = %q", text)
+	}
+}
+
 // A fence wrapped around the whole suggestion is removed, unless the lines
 // it replaces are fence lines themselves (a code block in a Markdown file).
 func TestCleanSuggestion(t *testing.T) {
@@ -935,13 +987,5 @@ func TestCleanSuggestion(t *testing.T) {
 	}
 	if _, err := cleanSuggestion(strings.Repeat("x\n", maxSuggestionLines+1), nil); !errors.Is(err, errSuggestionTooLong) {
 		t.Errorf("too long: %v", err)
-	}
-}
-
-func TestSegmentBreak(t *testing.T) {
-	for prev, want := range map[string]string{"": "", "a.": "\n\n", "a.\n": "\n", "a.\n\n": ""} {
-		if got := segmentBreak(prev); got != want {
-			t.Errorf("segmentBreak(%q) = %q, want %q", prev, got, want)
-		}
 	}
 }
