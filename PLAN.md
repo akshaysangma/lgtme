@@ -36,6 +36,43 @@ is allowed silently, anything else asks inline, with "Allow once", "Allow for
 this PR" (remembered for that exact action) and "Deny". `LGTME_ALWAYS_ASK=1`
 forces asking regardless of the user's mode.
 
+## Release plan (Nov 29, user decision)
+
+Get the basic goals out first: you can install LGTMe, open any PR, review it
+with your own agent safely and reliably, and post one review.
+
+**Release 1 (v0.1.0)**
+- Done: the core loop (open, ask, stream, propose, drafts, submit with
+  reconciliation), permissions (policy, Allow once / for this PR, your own
+  agent mode respected), Claude Code, split view, rendered Markdown, design
+  view, curl installer and signed updates, three security/UX/e2e reviews.
+- Merging: OpenCode + Gemini CLI (#18), Codex (#19), hiding tests/docs/config/
+  generated files (#22).
+- To do: dogfood fixes (remembered permission re-prompting, brace expansion,
+  trusted clone on a feature branch, anchor from quoted text, answered
+  permission buttons); a simple home page (recent PRs, review requested, paste
+  a link); model picker; final Fable security and code review of everything
+  since the last review; go public
+  (SECURITY.md checklist, logo trademark check); merge the release PR.
+
+Deferred to after v0.1.0 (user decision): the Mac (Apple Silicon) check
+(`docs/testing/mac.md`) and the Gemini CLI and Codex live tests. Until then,
+Gemini CLI and Codex are labelled experimental; macOS is covered by CI only.
+
+**Phase 2: smarter review, still led by you.** Claim checking and the GitHub
+conversation (absorbs M6 re-review: threads, reply/resolve, Verify author
+replies, Double-check agent claims); author mode (see 4.10: on your own PR,
+discuss the posted review comments with your agent, then approve a fix plan
+before anything is applied); check against intent; test sanity check;
+reading aids (syntax highlighting, expand context, intra-line highlights,
+images, rendered Markdown beside source); suggested changes (from M5); side
+remark to finding; fresh-context second opinion; "Why did CI fail?"; usage
+limits; re-anchoring UI; full dashboard.
+
+**Phase 3: opt-in learning, background and automation.** Learning your review
+style (playbook, skill export, insights); background pre-review; automation
+(observe, level 2, level 3).
+
 ---
 
 ## 0. Changes from verification round 2 (Fable 5.2, Nov 27): these override anything below
@@ -631,14 +668,24 @@ type Session interface {
   ARIA labels on icon buttons, `prefers-reduced-motion` respected.
 - The mockup's look (colors, layout, components) is the visual spec.
 
-### 4.10 Author mode
-- Available on PRs you authored. Threads on reviewers' comments get "Ask the
-  agent to address this". The agent edits **in the PR worktree** (never your
-  clone), with permission prompts for edits and commands.
-- LGTMe shows the diff of the agent's changes. You approve, LGTMe commits
-  (message drafted by the agent, editable) and pushes to the PR branch **only
-  after explicit confirmation**. Push uses your git credentials. Replying "Done"
-  on the thread is optional.
+### 4.10 Author mode (phase 2; revised Nov 29, user decision)
+The author gets the same loop as the reviewer: discuss first, change later.
+- **Discuss.** On a PR you authored, the posted review comments (GitHub
+  threads, loaded by the phase 2 conversation work) show inline. Each one has
+  **Discuss with AI**: a thread with your agent, the same as a reviewer's, to
+  understand the comment, check whether the reviewer is right, and look at
+  options. The agent stays read-only here, like in review.
+- **Plan.** When you're done, **Make a plan** asks the agent for a fix plan
+  across the comments you discussed: per comment, what changes where and why,
+  or "no change" with a drafted reply. The plan is editable Markdown.
+- **Approve to apply.** Nothing is edited until you approve the plan. Then the
+  agent applies it **in the PR worktree** (never your clone), with the usual
+  permission prompts for commands. LGTMe shows the diff with undo and stop.
+- **Push.** You review the diff; LGTMe commits (message drafted, editable) and
+  pushes to the PR branch **only after explicit confirmation**, using your git
+  credentials. Replies to the reviewers are drafted, and posted when you say so.
+- **Or take the plan elsewhere:** copy it to apply with your agent in your own
+  checkout.
 - Fork PRs you authored: push to your fork's branch if the remote is known; otherwise disabled.
 
 ### 4.11 Re-review loop

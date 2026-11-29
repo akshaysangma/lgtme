@@ -1,6 +1,8 @@
 # LGTMe: feature list
 
-Priority: **MVP** = phase 1, the first usable version · **v1** = right after the MVP · **Phase 2** = learning your review style and automation · **Later** = nice to have.
+Priority: **MVP** = release 1 (v0.1.0), the first usable version · **v1** = right after it · **Phase 2** = smarter review, still led by you · **Phase 3** = learning your review style, background pre-review and automation (all opt-in) · **Later** = nice to have.
+
+**Phasing (Nov 29, user decision):** release 1 ships the core loop (install, open a PR, ask your own agent, propose, post one review), the reading views, the four agents and a simple home page. Re-review (GitHub threads, reply/resolve), suggested changes and author mode (discuss posted comments, then approve a plan to apply) move to phase 2 together with claim checking. Learning, background pre-review and automation move to phase 3. Status of each release-1 item: PLAN.md, "Release plan".
 Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.md` (section 0 overrides later sections).
 
 ## 1. Accounts and setup
@@ -92,14 +94,14 @@ Interactive mockup of the MVP: `mockup/index.html`. Design and decisions: `PLAN.
 | Proposals need **evidence** (quoted line plus proof); duplicates merged; ordered by severity | MVP |
 | **Correctness-first, quiet by default** agent instructions (no style nitpicks unless asked), configurable per repo | MVP |
 | Reads the repo's **`REVIEW.md`** (default branch only) as review guidance | MVP |
-| "**Were my comments addressed?**" on re-review: the agent proposes resolve or follow-up for each of your earlier threads | MVP |
+| "**Were my comments addressed?**" on re-review: the agent proposes resolve or follow-up for each of your earlier threads | Phase 2 |
 | "No findings isn't a guarantee" shown when the agent reports nothing | MVP |
-| Author mode: each agent change shown as a diff with undo and stop | MVP |
-| Automation starts in **observe mode** until accuracy is proven | Phase 2 |
-| Review depth (Quick/Standard/Deep) and a daily budget for background pre-review | Phase 2 |
-| **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | MVP |
-| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | MVP |
-| **Author mode:** on your own PRs, Claude helps address reviewers' comments (edit, test and push from the PR worktree, each step with your approval) | MVP |
+| Author mode: each applied change shown as a diff with undo and stop | Phase 2 |
+| Automation starts in **observe mode** until accuracy is proven | Phase 3 |
+| Review depth (Quick/Standard/Deep) and a daily budget for background pre-review | Phase 3 |
+| **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | Phase 2 |
+| **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click | Phase 2 |
+| **Author mode:** on your own PR, **Discuss with AI** on each posted review comment (read-only, like a reviewer's thread); then **Make a plan** across the discussed comments; the agent applies it in the PR worktree only after you approve the plan; you review the diff and confirm the push. The plan can also be copied to apply elsewhere | Phase 2 |
 | Drafts on code that changed are marked **outdated, never lost** | MVP |
 | Clear message when Claude fails (including the usage limit) | MVP |
 | New commits mid-review: move the worktree and tell the agent; drafts on changed lines marked outdated | MVP |
@@ -123,8 +125,10 @@ nothing gets posted unless you agree. LGTMe is not another review bot.
 | **Check against intent:** compare the PR with its linked issue or plan, and flag where the code does more, less or something different | Phase 2 |
 | **Test sanity check:** with your permission, check that the new tests actually fail on the base commit. A test that passes either way proves nothing | Phase 2 |
 | Turn an agent's side remark ("not part of your question…") into a finding with one click | Phase 2 |
+| **Claim checking:** check the PR description's claims against the code; show existing GitHub review threads (reply, resolve) and **Verify** an author's "fixed in …"; **Double-check** the agent's own unverified statements | Phase 2 |
+| "Fresh context" second opinion (ask without the PR session's history) | Phase 2 |
 
-## 7. Learning your review style (phase 2)
+## 7. Learning your review style (phase 3)
 
 **Everything in this section is opt-in and off by default.** There are three separate switches in Settings:
 
@@ -139,23 +143,23 @@ If Learning is turned on, phase 1 starts recording, so phase 2 has real history.
 
 | Feature | Priority |
 |---|---|
-| Record each question you ask: the code selected (language, path, kind of code, size), the question type, and Claude's answer (stored locally in SQLite). **Opt-in** | MVP |
-| Record what happens to each finding: accepted, dismissed or **edited** (including the edit), plus what you finally post and your verdict. **Opt-in** | MVP |
-| Head start: import your past GitHub review comments | Phase 2 |
-| **Review playbook:** Claude condenses what you do into a readable, editable markdown document listing your patterns, how often each occurred, and examples | Phase 2 |
-| Save the playbook as a Claude Code skill (`~/.claude/skills/my-review-style`) so your style works in any Claude session | Phase 2 |
-| **Background pre-review:** when a PR needs your review (or gets new commits), LGTMe checks it against your playbook before you open it | Phase 2 |
-| Detecting review requests while LGTMe runs in the background: poll GitHub notifications (`reason=review_requested`) with `If-Modified-Since`, so unchanged polls are nearly free; macOS login item / menu bar; desktop notification "Pre-review ready: 2 issues" | Phase 2 |
-| A "light" check by default (short time limit, small model, playbook checks only); a deep review only when you open the PR | Phase 2 |
-| Each check gets a result: **✗ wrong** (comment proposal drafted), **✓ validated** (needs evidence: the line that handles it or the test that covers it), **? needs you** | Phase 2 |
-| Dashboard status per PR: "✦ 2 issues · 7 validated · 1 needs you", or "pre-reviewing…" | Phase 2 |
-| PR view: margin badges (✗ ✓ ?), a pre-review panel listing every check, and what *wasn't* checked | Phase 2 |
-| **Agree / disagree** on each result; this measures accuracy and feeds the playbook | Phase 2 |
-| Limits: which PRs (review-requested, skip drafts and bots), max size, max per day, cheaper model for background runs, re-check only changed parts on new commits | Phase 2 |
-| Default checklist before your playbook exists (error handling, leaks, tests, security, overengineering) | Phase 2 |
-| Level 2: Claude drafts the whole review in your style, and you edit and submit | Phase 2 |
-| Level 3: automatic review for kinds of PR you choose, unlocked by measured acceptance (e.g. ≥90% over the last 30) | Phase 2 |
-| Insights page: what you question most, by repo, language and category, and how that changes over time | Phase 2 |
+| Record each question you ask: the code selected (language, path, kind of code, size), the question type, and Claude's answer (stored locally in SQLite). **Opt-in** | Phase 3 |
+| Record what happens to each finding: accepted, dismissed or **edited** (including the edit), plus what you finally post and your verdict. **Opt-in** | Phase 3 |
+| Head start: import your past GitHub review comments | Phase 3 |
+| **Review playbook:** Claude condenses what you do into a readable, editable markdown document listing your patterns, how often each occurred, and examples | Phase 3 |
+| Save the playbook as a Claude Code skill (`~/.claude/skills/my-review-style`) so your style works in any Claude session | Phase 3 |
+| **Background pre-review:** when a PR needs your review (or gets new commits), LGTMe checks it against your playbook before you open it | Phase 3 |
+| Detecting review requests while LGTMe runs in the background: poll GitHub notifications (`reason=review_requested`) with `If-Modified-Since`, so unchanged polls are nearly free; macOS login item / menu bar; desktop notification "Pre-review ready: 2 issues" | Phase 3 |
+| A "light" check by default (short time limit, small model, playbook checks only); a deep review only when you open the PR | Phase 3 |
+| Each check gets a result: **✗ wrong** (comment proposal drafted), **✓ validated** (needs evidence: the line that handles it or the test that covers it), **? needs you** | Phase 3 |
+| Dashboard status per PR: "✦ 2 issues · 7 validated · 1 needs you", or "pre-reviewing…" | Phase 3 |
+| PR view: margin badges (✗ ✓ ?), a pre-review panel listing every check, and what *wasn't* checked | Phase 3 |
+| **Agree / disagree** on each result; this measures accuracy and feeds the playbook | Phase 3 |
+| Limits: which PRs (review-requested, skip drafts and bots), max size, max per day, cheaper model for background runs, re-check only changed parts on new commits | Phase 3 |
+| Default checklist before your playbook exists (error handling, leaks, tests, security, overengineering) | Phase 3 |
+| Level 2: Claude drafts the whole review in your style, and you edit and submit | Phase 3 |
+| Level 3: automatic review for kinds of PR you choose, unlocked by measured acceptance (e.g. ≥90% over the last 30) | Phase 3 |
+| Insights page: what you question most, by repo, language and category, and how that changes over time | Phase 3 |
 
 ## 8. Platform and quality
 | Feature | Priority |
