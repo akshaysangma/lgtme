@@ -375,8 +375,8 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     the visit. j/k, the cursor and the viewed count skip them.
   - Nothing is buried: threads and drafts in hidden files show in a banner above the diff and a
     badge on the group; while a finding or permission there waits, the banner turns amber and sticks
-    to the top of the diff. Jumps (refs, drafts, the header's waiting button, n/p) show the file they
-    target; the header's waiting count includes permission requests in hidden files; a new finding or
+    to the top of the diff. Jumps (refs, drafts, design-view items and steps, the header's waiting
+    button, n/p) show the file they target; the header's waiting count includes permission requests in hidden files; a new finding or
     permission request in a hidden file raises a notice with Show. View-only: the agent and the
     submit dialog see every file. The e2e harness turns the default off (`showAllJS`) so other tests
     see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.

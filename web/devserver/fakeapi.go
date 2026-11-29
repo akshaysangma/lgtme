@@ -1306,6 +1306,11 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		i := tool("report_design", "")
 		s.mu.Lock()
 		d := fixtureDesign(s.files)
+		if s.opt.WithClutter {
+			// A declaration in a file reviewers often hide (the tests).
+			d.Items = append(d.Items, DesignItem{Kind: "function", Name: "TestRetryOn5xx", Change: "added", Path: "internal/fetch/retry_test.go",
+				Line: lineOf(retryTestGo, "func TestRetryOn5xx"), Side: "RIGHT", Signature: "func TestRetryOn5xx(t *testing.T)", Note: "The only test: 5xx twice, then success."})
+		}
 		d.HeadSha, d.ThreadID, d.CreatedAt = s.prs[th.pr].HeadSha, th.ID, time.Now()
 		s.design[th.pr] = d
 		s.emit("design.upserted", d)

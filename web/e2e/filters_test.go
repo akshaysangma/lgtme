@@ -346,3 +346,16 @@ func TestFindingsInHiddenFiles(t *testing.T) {
 	h.waitJS("permission shown", `document.querySelector('`+card(testFile)+` [data-perm]')`)
 	h.noConsoleErrors()
 }
+
+// The design view's jumps show a hidden file too.
+func TestDesignJumpRevealsHiddenFile(t *testing.T) {
+	h := filtersHarness(t, "filters-design", nil)
+	h.click(`.pr-intro button[data-act="design"]`)
+	h.waitJS("the overview", `document.querySelector('.design-panel .di[data-design-item="TestRetryOn5xx"]')`)
+	h.click(`.design-panel .di[data-design-item="TestRetryOn5xx"] button[data-act="design-item"]`)
+	h.waitJS("test file shown, its declaration flashed", `(() => {
+		const tr = document.querySelector('#diff tr.flash');
+		return tr && tr.closest('.file-card').dataset.path === "`+testFile+`" && tr.textContent.includes("func TestRetryOn5xx");
+	})()`)
+	h.noConsoleErrors()
+}
