@@ -136,3 +136,63 @@ func TestACPPermissionRoundTrip(t *testing.T) {
 		return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, "DENIED")
 	})
 }
+
+// A call whose input LGTMe can't see (OpenCode sends other MCP servers'
+// tools with no arguments) can only be allowed once: the card says so, the
+// server refuses "Allow for this PR", and the next call asks again. A call
+// to the same tool with arguments shows them and may be remembered.
+func TestACPUnseenInputIsNeverRemembered(t *testing.T) {
+	e := newACPEnv(t)
+	ctx := context.Background()
+	e.view(t)
+	pending := func(what string) *Permission {
+		t.Helper()
+		var p *Permission
+		waitFor(t, what, func() bool {
+			e.app.permMu.Lock()
+			defer e.app.permMu.Unlock()
+			for _, q := range e.app.perms {
+				p = q
+			}
+			return p != nil
+		})
+		return p
+	}
+	answered := func(th int64, want string) {
+		t.Helper()
+		waitFor(t, want, func() bool {
+			got, _ := e.app.cfg.Store.Thread(ctx, th)
+			return len(got.Messages) == 2 && strings.Contains(got.Messages[1].Text, want)
+		})
+	}
+	for i := 0; i < 2; i++ {
+		th, err := e.app.CreateThread(ctx, e.ref, nil, "[perm-tool:github_add_issue_comment]", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := pending("permission prompt for a call without input")
+		if !p.Unseen || p.CanRemember || p.Tool != "github_add_issue_comment" {
+			t.Fatalf("permission = %+v", p)
+		}
+		if _, err := e.app.AnswerPermission(ctx, p.ID, "always"); err == nil {
+			t.Fatal(`"Allow for this PR" was accepted for a call without input`)
+		}
+		if _, err := e.app.AnswerPermission(ctx, p.ID, "allow"); err != nil {
+			t.Fatal(err)
+		}
+		answered(th.ID, "ALLOWED")
+	}
+
+	th, err := e.app.CreateThread(ctx, e.ref, nil, `[perm-tool:github_add_issue_comment {"body":"LGTM","issue_number":7}]`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pending("permission prompt for a call with input")
+	if p.Unseen || !p.CanRemember || !strings.Contains(p.Detail, `"body": "LGTM"`) {
+		t.Fatalf("permission = %+v", p)
+	}
+	if _, err := e.app.AnswerPermission(ctx, p.ID, "deny"); err != nil {
+		t.Fatal(err)
+	}
+	answered(th.ID, "DENIED")
+}

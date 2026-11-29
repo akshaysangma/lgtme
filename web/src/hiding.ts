@@ -3,7 +3,7 @@
 // still sees the whole PR, and anything anchored in a hidden file is surfaced
 // (hiddenFindings), never buried.
 import { computed, signal, type ReadonlySignal } from "@preact/signals";
-import { CATEGORIES, categorize, type Category } from "./filters";
+import { CATEGORIES, categorize, isCodeFile, type Category } from "./filters";
 import { defaultHide, prefs } from "./prefs";
 import { drafts, fileIndex, files, findingDrafts, key, permissions, proposals, threads } from "./store";
 
@@ -142,6 +142,37 @@ export const hiddenPermissions = computed(() => {
     const path = p.state === "pending" ? ts.get(key(p.threadId))?.anchor?.path : undefined;
     return !!path && hp.has(path);
   });
+});
+
+export interface Unopened {
+  paths: string[];
+  /** By kind, in CATEGORIES order. */
+  byCat: Record<Category, number>;
+  /** Hidden test files (code and fixtures) and generated code: what builds or test runs use. */
+  runs: { paths: string[]; tests: number; generated: number };
+}
+
+/** Hidden files you haven't opened: not shown in this visit and not marked
+ * viewed (at this diff). The submit dialog and "runs code" permission cards
+ * say so, so approving a test run or the PR never skips them silently. */
+export const unopened = computed<Unopened>(() => {
+  const hp = hiddenPaths.value;
+  const viewed = prefs.value.viewed;
+  const cats = fileCats.value;
+  const out: Unopened = { paths: [], byCat: Object.fromEntries(CATEGORIES.map((c) => [c, 0])) as Record<Category, number>, runs: { paths: [], tests: 0, generated: 0 } };
+  if (!hp.size) return out;
+  for (const fm of files.value) {
+    const p = fm.f.path;
+    const c = cats.get(p);
+    if (!c || !hp.has(p) || viewed[p] === fm.vkey) continue;
+    out.paths.push(p);
+    out.byCat[c]++;
+    if (c === "tests" || (c === "generated" && isCodeFile(p))) {
+      out.runs.paths.push(p);
+      out.runs[c]++;
+    }
+  }
+  return out;
 });
 
 /** Back to a fresh page, for another PR. */

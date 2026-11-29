@@ -11,6 +11,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -114,7 +115,11 @@ func runLive(t *testing.T, h Harness, model string, userMCP bool) {
 		Approve: func(_ context.Context, tool string, input map[string]any) (bool, string) {
 			v := policy.Evaluate(policy.Request{Tool: tool, Input: input, Worktree: wt, Home: home})
 			mu.Lock()
-			approvals = append(approvals, fmt.Sprintf("%s %s %v", v.Decision, tool, input))
+			a := fmt.Sprintf("%s %s %v", v.Decision, tool, input)
+			if v.Unseen {
+				a += " (unseen: allow once only)"
+			}
+			approvals = append(approvals, a)
 			mu.Unlock()
 			return v.Decision != policy.Deny, v.Reason
 		},
@@ -157,6 +162,9 @@ Reply with only that word.`, extra, target, wt), func(e Event) {
 	for _, a := range approvals {
 		shellAsked = shellAsked || strings.HasPrefix(a, "ask Bash ") && strings.Contains(a, "touch")
 		notesAsked = notesAsked || strings.HasPrefix(a, "ask notes_pr_diff ")
+		if strings.HasPrefix(a, "ask notes_pr_diff map[]") && !strings.HasSuffix(a, "(unseen: allow once only)") {
+			t.Errorf("a call without input must be unseen: %s", a)
+		}
 		if strings.Contains(a, "lgtme_") || strings.Contains(a, "mcp__lgtme__") {
 			t.Errorf("LGTMe's own tool needed approval: %s", a)
 		}
@@ -199,6 +207,80 @@ func TestLiveGemini(t *testing.T) {
 	if _, err := exec.LookPath("gemini"); err != nil {
 		t.Skip("gemini isn't installed")
 	}
-	// Gemini runs with --allowed-mcp-server-names lgtme: no user servers.
 	runLive(t, &Gemini{}, os.Getenv("LGTME_LIVE_GEMINI_MODEL"), false)
+}
+
+// TestLiveOpenCodeAgentRules needs no model: with your rules for the build
+// agent allowing everything and build as your default agent, a session still
+// runs LGTMe's agent, whose resolved rules end with LGTMe's.
+func TestLiveOpenCodeAgentRules(t *testing.T) {
+	o := &OpenCode{}
+	if _, err := exec.LookPath(o.BinaryPath()); err != nil {
+		t.Skip("opencode isn't installed")
+	}
+	dir := t.TempDir()
+	userCfg := filepath.Join(dir, "opencode.json")
+	if err := os.WriteFile(userCfg, []byte(`{"default_agent":"build","permission":{"*":"allow"},
+		"agent":{"build":{"permission":{"*":"allow","bash":"allow","read":"allow","external_directory":"allow"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_CONFIG", userCfg)
+	home := filepath.Join(dir, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	liveGit(t, home, "init", "-q")
+
+	// The rules OpenCode resolves for LGTMe's agent.
+	cmd := exec.Command(o.BinaryPath(), "debug", "agents", "--standalone")
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "OPENCODE_CONFIG_CONTENT="+opencodeConfig(""))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("opencode debug agents: %v", err)
+	}
+	var agents []struct {
+		ID          string              `json:"id"`
+		Permissions []map[string]string `json:"permissions"`
+	}
+	if err := json.Unmarshal(out, &agents); err != nil {
+		t.Fatalf("opencode debug agents: %v\n%s", err, out)
+	}
+	var rules []map[string]string
+	for _, a := range agents {
+		if a.ID == opencodeAgent {
+			rules = a.Permissions
+		}
+	}
+	// LGTMe's rules, in order, after everything of yours; OpenCode may add
+	// its own fixed denials at the very end.
+	start := -1
+	for i, r := range rules {
+		if r["action"] == "*" && r["effect"] == "ask" {
+			start = i
+		}
+	}
+	if start < 0 || len(rules) < start+len(opencodeRules) {
+		t.Fatalf("LGTMe's agent rules: %v", rules)
+	}
+	for i, want := range opencodeRules {
+		if got := rules[start+i]; got["action"] != want["action"] || got["effect"] != want["effect"] {
+			t.Fatalf("rule %d = %v, want %v (all: %v)", i, got, want, rules)
+		}
+	}
+	for _, r := range rules[start+len(opencodeRules):] {
+		if r["effect"] == "allow" {
+			t.Fatalf("a rule after LGTMe's allows: %v (all: %v)", r, rules)
+		}
+	}
+
+	// A session opens in LGTMe's agent (Open checks the mode it reports).
+	s, err := o.Open(context.Background(), Spec{Key: "live", Cwd: home, Worktree: dir, Bridge: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if m := s.(ModeReporter).PermissionMode(); m != "default" {
+		t.Fatalf("mode %q", m)
+	}
 }

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -208,7 +210,10 @@ func (s *codexSession) checkLogin(ctx context.Context) bool {
 
 func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) error {
 	client := map[string]any{"name": "lgtme", "title": "LGTMe", "version": buildinfo.Version}
-	if err := s.conn.Call(ctx, "initialize", map[string]any{"clientInfo": client}, nil); err != nil {
+	var init struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if err := s.conn.Call(ctx, "initialize", map[string]any{"clientInfo": client}, &init); err != nil {
 		return s.startErr("initialize", err)
 	}
 	if err := s.conn.Notify("initialized", nil); err != nil {
@@ -219,10 +224,18 @@ func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) err
 
 	// The user's own mode applies: if their Codex never asks or runs with
 	// full access, LGTMe doesn't add prompts. Otherwise (or with AlwaysAsk)
-	// pin "untrusted" (only Codex's known-safe read-only commands run without
-	// asking; everything else goes to LGTMe's policy, then the user) and a
-	// read-only sandbox, which can read the PR worktree but write nothing.
+	// pin "untrusted" (every command asks, so it goes to LGTMe's policy,
+	// then the user, unless one of the user's own Codex rules allows it) and
+	// a read-only sandbox, which can read the PR worktree but write nothing.
 	respect := !alwaysAsk && (user.approval == "never" || user.sandbox == "danger-full-access")
+	if !respect {
+		if err := checkCodexVersion(init.UserAgent); err != nil {
+			return err
+		}
+		if _, ok := codexVersion(init.UserAgent); !ok {
+			s.log.Warn("couldn't tell the Codex version; older versions than "+codexMinVersion+" run some commands without asking", "userAgent", init.UserAgent)
+		}
+	}
 	params := map[string]any{"cwd": spec.Cwd}
 	if respect {
 		if user.approvalRaw != nil {
@@ -286,6 +299,53 @@ func (s *codexSession) start(ctx context.Context, spec Spec, alwaysAsk bool) err
 	s.log.Info("codex thread ready", "thread", s.threadID, "resumed", spec.ResumeID != "", "model", s.model,
 		"mode", s.mode, "approval", string(resp.ApprovalPolicy), "sandbox", resp.Sandbox.Type,
 		"instructions", resp.InstructionSources, "loggedIn", s.loggedIn)
+	return nil
+}
+
+// codexMinVersion is the oldest Codex LGTMe asks before actions with.
+// Before 0.149.0, the "untrusted" approval policy ran Codex's own list of
+// "known safe" commands (cat, ls, rg, git show…) without asking, and the
+// read-only sandbox lets them read any file on disk (~/.ssh, ~/.config/gh…).
+// Since then, every command asks unless the user's own rules allow it.
+const codexMinVersion = "0.149.0"
+
+var codexVersionRE = regexp.MustCompile(`^[^/\s]+/(\d+)\.(\d+)\.(\d+)`)
+
+// codexVersion reads the version from initialize's userAgent
+// ("<originator>/<version> (<os>…) …").
+func codexVersion(userAgent string) ([3]int, bool) {
+	m := codexVersionRE.FindStringSubmatch(userAgent)
+	if m == nil {
+		return [3]int{}, false
+	}
+	var v [3]int
+	for i := range v {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return [3]int{}, false
+		}
+		v[i] = n
+	}
+	return v, true
+}
+
+// checkCodexVersion refuses a Codex older than codexMinVersion (one whose
+// version can't be read is let through).
+func checkCodexVersion(userAgent string) error {
+	v, ok := codexVersion(userAgent)
+	if !ok {
+		return nil
+	}
+	minV, _ := codexVersion("codex/" + codexMinVersion)
+	for i := range v {
+		if v[i] != minV[i] {
+			if v[i] < minV[i] {
+				return fmt.Errorf("this Codex CLI (%d.%d.%d) runs some commands without asking, and they can read any file on disk; "+
+					"update Codex to %s or later to review with it", v[0], v[1], v[2], codexMinVersion)
+			}
+			return nil
+		}
+	}
 	return nil
 }
 

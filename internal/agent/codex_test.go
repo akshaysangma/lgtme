@@ -514,6 +514,45 @@ func TestCodexRespectsUserMode(t *testing.T) {
 	}
 }
 
+// Before 0.149.0, Codex ran its own "known safe" commands (cat, rg, git
+// show…) without asking even under "untrusted", and the read-only sandbox
+// lets them read any file: LGTMe refuses those versions when it relies on
+// Codex asking.
+func TestCodexMinimumVersion(t *testing.T) {
+	cases := []struct {
+		userAgent, approval string
+		alwaysAsk, ok       bool
+	}{
+		{"lgtme/0.172.0 (Linux 6.1; x86_64) xterm", "", false, true},
+		{"lgtme/0.149.0 (Linux)", "", false, true},
+		{"lgtme/1.0.0", "", false, true},
+		{"lgtme/0.148.2 (Linux 6.1; x86_64)", "", false, false},
+		{"codex_cli_rs/0.140.0 (Mac OS 15; arm64) (lgtme; dev)", "on-request", false, false},
+		{"lgtme/0.148.0", "never", true, false},
+		// The user's Codex never asks anyway: LGTMe adds nothing.
+		{"lgtme/0.148.0", "never", false, true},
+		// Unreadable: let through (and logged).
+		{"something else", "", false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.userAgent+"/"+c.approval, func(t *testing.T) {
+			bin, _ := fakeCodexEnv(t)
+			t.Setenv("FAKE_CODEX_USER_AGENT", c.userAgent)
+			t.Setenv("FAKE_CODEX_APPROVAL", c.approval)
+			sess, err := (&Codex{Binary: bin, AlwaysAsk: c.alwaysAsk}).Open(context.Background(), codexSpec(t))
+			if err == nil {
+				_ = sess.Close()
+			}
+			if c.ok && err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if !c.ok && (err == nil || !strings.Contains(err.Error(), "update Codex to "+codexMinVersion)) {
+				t.Fatalf("err = %v, want a request to update Codex", err)
+			}
+		})
+	}
+}
+
 func TestCodexNotFound(t *testing.T) {
 	_, err := (&Codex{Binary: filepath.Join(t.TempDir(), "codex")}).Open(context.Background(), codexSpec(t))
 	if !errors.Is(err, ErrAgentNotFound) {

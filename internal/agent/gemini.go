@@ -28,7 +28,8 @@ import (
 // ~/.gemini/settings.json (general.defaultApprovalMode: auto_edit or plan),
 // mirroring how LGTMe respects Claude Code's default mode. A repository's
 // .gemini/settings.json can't loosen it, and AlwaysAsk forces "default".
-// Only LGTMe's MCP server is enabled (--allowed-mcp-server-names lgtme).
+// Like a local session, the user's own MCP servers load alongside LGTMe's;
+// calls to them that carry no arguments can only be allowed once.
 //
 // Not yet verified against a real Gemini CLI (it isn't installed where this
 // was built); see docs/design/thin-slice.md.
@@ -123,7 +124,6 @@ func (g *Gemini) help(ctx context.Context, env []string) string {
 var (
 	acpFlag      = regexp.MustCompile(`(^|\s)--acp\b`)
 	skipTrust    = regexp.MustCompile(`--skip-trust\b`)
-	allowedMCP   = regexp.MustCompile(`--allowed-mcp-server-names\b`)
 	approvalFlag = regexp.MustCompile(`--approval-mode\b`)
 )
 
@@ -135,9 +135,6 @@ func geminiArgs(help string, spec Spec, approvalMode string) []string {
 	}
 	if spec.Worktree != "" {
 		args = append(args, "--include-directories", spec.Worktree)
-	}
-	if allowedMCP.MatchString(help) {
-		args = append(args, "--allowed-mcp-server-names", "lgtme")
 	}
 	if approvalMode != "" && approvalFlag.MatchString(help) {
 		args = append(args, "--approval-mode", approvalMode)

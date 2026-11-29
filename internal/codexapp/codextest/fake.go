@@ -35,6 +35,7 @@
 //	FAKE_CODEX_LOGGED_OUT account/read reports no login
 //	FAKE_CODEX_APPROVAL   approval_policy in config/read
 //	FAKE_CODEX_SANDBOX    sandbox_mode in config/read
+//	FAKE_CODEX_USER_AGENT initialize's userAgent (default "lgtme/0.172.0 (fake)")
 //
 // Unknown thread "missing" can't be resumed.
 package codextest
@@ -147,7 +148,11 @@ func (f *fakeCodex) request(id json.RawMessage, method string, raw json.RawMessa
 	str := func(k string) string { s, _ := p[k].(string); return s }
 	switch method {
 	case "initialize":
-		f.reply(id, map[string]any{"userAgent": "fake", "codexHome": "/tmp", "platformFamily": "unix", "platformOs": "linux"})
+		ua := os.Getenv("FAKE_CODEX_USER_AGENT")
+		if ua == "" {
+			ua = "lgtme/0.172.0 (fake)"
+		}
+		f.reply(id, map[string]any{"userAgent": ua, "codexHome": "/tmp", "platformFamily": "unix", "platformOs": "linux"})
 	case "config/read":
 		cfg := map[string]any{"approval_policy": nil, "sandbox_mode": nil, "profiles": map[string]any{}}
 		if v := os.Getenv("FAKE_CODEX_APPROVAL"); v != "" {

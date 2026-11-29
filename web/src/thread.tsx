@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError } from "./api";
 import { Icon, SevChip, Spinner, Sr } from "./bits";
 import { Composer } from "./composer";
+import { HiddenRunNote } from "./hidden";
 import { Markdown, plain } from "./markdown";
 import { setThreadCollapsed } from "./prefs";
 import { acceptedDraft, anchorLabel, answerPermission, fileIndex, forgetDraft, key, messagesOf, permissions, proposals, shortPath, threads, upsertMessage, upsertPermission, upsertProposal, workspace } from "./store";
@@ -314,6 +315,11 @@ function PermissionCard({ p }: { p: Permission }) {
         )}
       </div>
       {p.summary && <pre class="perm-sum">{p.summary}</pre>}
+      {p.unseen && (
+        <div class="perm-unseen" data-flag="unseen">
+          LGTMe can't see what this call will send or do: the agent didn't share its input. Allow it only if you trust what the agent is doing; it will ask again next time.
+        </div>
+      )}
       {detail && (
         <details class="perm-detail">
           <summary>Show everything it will {p.tool === "Bash" ? "run" : "do"}</summary>
@@ -321,11 +327,12 @@ function PermissionCard({ p }: { p: Permission }) {
         </details>
       )}
       {p.reason && <div class="pd">{p.reason}</div>}
+      {p.runsCode && <HiddenRunNote />}
       <div class="pa">
         <button class="btn sm primary" data-act="allow" disabled={busy} onClick={() => decide("allow")}>
           Allow once
         </button>
-        {p.canRemember && (
+        {p.canRemember && !p.unseen && (
           <button class="btn sm" data-act="always" disabled={busy} onClick={() => decide("always")} title="Allow this exact action again without asking, for the rest of this PR">
             Allow for this PR
           </button>

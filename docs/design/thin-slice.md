@@ -37,7 +37,18 @@ type Spec struct {
   `policy.Evaluate`, then the PR's remembered "Allow for this PR" actions, then a pending
   `Permission` the UI answers. Claude Code reaches it through the bridge's `approve` tool
   (`--permission-prompt-tool`); ACP agents and Codex through `Spec.Approve`, which the app sets
-  on every session. The agent's own "always allow" is never chosen (it would save rules in the user's
+  on every session. A call with no input but a description (OpenCode or Gemini CLI calling
+  another MCP server's tool without arguments, or an ACP call LGTMe can't read, marked
+  `policy.InputUnseen`) is `Verdict.Unseen`: its card says LGTMe can't see what it sends, and it
+  is never remembered.
+- **Your own MCP servers, like a local session.** Every agent loads the user's own MCP servers
+  (and, for Claude Code, claude.ai connectors and skills) next to LGTMe's: Claude Code gets
+  LGTMe's server through `--mcp-config` without `--strict-mcp-config`, Gemini CLI runs without
+  `--allowed-mcp-server-names`, OpenCode and Codex keep their configured servers. The PR's
+  own agent config never loads: the worktree is only a file-access permission
+  (`--settings` `permissions.additionalDirectories`, ACP `additionalDirectories`,
+  `--include-directories`), never the working folder. `TestLiveClaudeMCPServers` checks this
+  against the real `claude` without a model (its stream's init event lists the servers). The agent's own "always allow" is never chosen (it would save rules in the user's
   project); LGTMe remembers instead.
 - **Harness selection:** `cmd/lgtme/agents.go` has one row per agent CLI (id, name, binary and
   override variable, adapter). `lgtme serve` builds the `LGTME_AGENT` one; `lgtme doctor` lists
@@ -77,16 +88,21 @@ type Spec struct {
   the worktree still ask; `question` → allow (LGTMe offers no forms, so OpenCode cancels
   questions); `todowrite` → allow (the agent's own to-do list); `execute` (Code Mode) → deny, so each tool call is separate and checked;
   `lgtme_propose_comment`, `lgtme_pr_diff`, `lgtme_pr_file` → allow, by exact name;
-  `lgtme_approve` → deny. Agent-specific rules in the user's config and their saved approvals
-  still apply after these. OpenCode's permission request for another server's MCP tool carries
-  no input, so the card shows only the tool's name. A rejected permission ends OpenCode's turn (`stopReason:
+  `lgtme_approve` → deny. An agent's own rules (`agent.<name>.permission`) apply after the
+  global ones, so the injected config also defines LGTMe's own primary agent `lgtme` (no rules
+  of its own) and sets `default_agent` to it; after `session/new` or a resume, LGTMe checks the
+  session's `mode` config option and switches to `lgtme` (`session/set_config_option`), refusing
+  to start if it can't. Verified without a model against 2.4.2 (`opencode debug agents
+  --standalone`, ACP `session/new`; `TestLiveOpenCodeAgentRules`). The user's saved approvals
+  still apply. OpenCode's permission request for another server's MCP tool may carry no input:
+  the card then says LGTMe can't see what the call sends, and it can only be allowed once. A rejected permission ends OpenCode's turn (`stopReason:
   cancelled`); LGTMe reports that as a finished answer with a note, not as "Stopped".
   Sub-agent (child session) updates are hidden; their permission requests are still answered.
 - **Gemini CLI** (`gemini --acp`, or `--experimental-acp` on versions whose `--help` lacks
   `--acp`): no `additionalDirectories`, so the worktree is attached with
   `--include-directories` and LGTMe refuses to start when `context.loadMemoryFromIncludeDirectories`
   is on (in the user's or the working folder's settings), so the PR's `GEMINI.md` isn't loaded.
-  Flags (each only if `--help` lists it): `--allowed-mcp-server-names lgtme`, `--approval-mode
+  Flags (each only if `--help` lists it): `--approval-mode
   default` unless the user's own `~/.gemini/settings.json` sets `general.defaultApprovalMode`
   (reported as the permission mode), `--skip-trust` (an untrusted folder wouldn't connect MCP
   servers), `--model`. **Live verification pending:** Gemini CLI isn't installed where this was
@@ -178,11 +194,15 @@ where `codex login` has been done.
 - **MCP:** LGTMe's bridge is passed with `-c mcp_servers.lgtme.command=…`, `args=[…]`,
   `enabled_tools=["propose_comment","pr_diff","pr_file","report_design"]` (the bridge's `approve` tool is
   Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
-  servers still load (unlike Claude's `--strict-mcp-config`).
+  servers still load, as with every agent.
 - **Permissions:** unless your Codex config sets `approval_policy = "never"` or
   `sandbox_mode = "danger-full-access"` (then LGTMe passes your settings through and the UI
-  shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (only Codex's known-safe
-  read-only commands run without asking) and `sandbox: "read-only"`. `LGTME_ALWAYS_ASK=1` always
+  shows "doesn't ask"), LGTMe pins `approvalPolicy: "untrusted"` (every command asks, unless one of the user's
+  own exec-policy rules in `~/.codex/rules` allows it) and `sandbox: "read-only"`, and refuses a
+  Codex older than 0.149.0 (from `initialize`'s `userAgent`), whose `untrusted` still ran its
+  known-safe list (`cat`, `rg`, `git show`…) silently. The read-only sandbox reads the whole disk;
+  restricting readable roots needs Codex's experimental permission profiles
+  (`thread/start.permissions`), which LGTMe doesn't use yet. `LGTME_ALWAYS_ASK=1` always
   pins them. Approval requests go to `Spec.Approve` (LGTMe's policy, remembered actions, then
   you): `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
   wrapper is unwrapped; another folder becomes `cd <dir> && …`; network prompts → `WebFetch`),
@@ -521,7 +541,10 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
     (`SKILL.md`, `*.instructions.md`, `*.prompt.md`, `*.agent.md`, `*.chatmode.md`, and Markdown under
     `skills/`, `commands/` or `agents/` at any depth); files that run commands on their own
     (`.vscode/tasks.json`, `.vscode/launch.json`, `devcontainer.json`, `.pre-commit-config.yaml`,
-    `.husky/`, `lefthook.yml`); CI (`.github/workflows/`,
+    `.husky/`, `lefthook.yml`); config and build files that are code, since they run when tests or
+    builds run (`*.config.{js,mjs,cjs,ts,mts,cts}`, `.*rc.js`/`.cjs`/`.ts`, `conftest.py`, `Makefile`,
+    `*.mk`, `Rakefile`, `Gemfile`, `build.gradle*`, `setup.py`, `noxfile.py`, `tasks.py`, `Justfile`,
+    `Taskfile.yml`, Bazel, CMake, Meson…); CI (`.github/workflows/`,
     `.gitlab-ci.yml`, `.circleci/`); `CODEOWNERS`; licences; dependency manifests (`package.json`,
     `go.mod`, `Cargo.toml`, `pyproject.toml`, `requirements*.txt`, `Gemfile`, `pom.xml`,
     `build.gradle*`); Docker, compose, `*.tf`, nginx/apache `.conf` and the non-code files under
@@ -551,9 +574,14 @@ doesn't ask, or the action was allowed for this PR). `LGTME_ALWAYS_ASK=1` forces
   - Nothing is buried: threads and drafts in hidden files show in a banner above the diff and a
     badge on the group; while a finding or permission there waits, the banner turns amber and sticks
     to the top of the diff. Jumps (refs, drafts, design-view items and steps, the header's waiting
-    button, n/p) show the file they target; the header's waiting count includes permission requests in hidden files; a new finding or
-    permission request in a hidden file raises a notice with Show. View-only: the agent and the
-    submit dialog see every file. The e2e harness turns the default off (`showAllJS`) so other tests
+    button, n/p) show the file they target; the header's waiting count includes permission requests
+    in hidden files; a new finding or permission request in a hidden file raises a notice with Show.
+    View-only: the agent and the submit dialog see every file.
+  - Hidden code that runs isn't skipped silently (security review M2). "Unopened" means hidden now
+    and not marked viewed at this diff (`hiding.ts` `unopened`). A permission card flagged "Runs code
+    from this PR" names the unopened hidden tests (code and fixtures) and generated code files that
+    run ("1 hidden test file … will run · Show"); the submit dialog has a quiet line "N hidden files
+    weren't opened (tests 3, generated 2) · Show". Show reveals them for the visit. The e2e harness turns the default off (`showAllJS`) so other tests
     see the whole fixture; `filters_test.go` turns it back on and holds the table of example paths.
 - No inline scripts or styles (strict CSP), no `innerHTML` with untrusted text; agent markdown is
   rendered by a small safe renderer (escape first; code spans and fences, bold, lists, links with

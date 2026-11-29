@@ -57,17 +57,23 @@ cat >/dev/null
 	}
 	for _, want := range []struct{ flag, value string }{
 		{"--permission-mode", "default"},
-		{"--strict-mcp-config", ""},
 		{"--mcp-config", `"alwaysLoad":true`},
-		{"--settings", `"disableClaudeAiConnectors":true`},
+		{"--settings", `"additionalDirectories"`},
 		{"--permission-prompt-tool", "mcp__lgtme__approve"},
 	} {
 		if !has(want.flag, want.value) {
 			t.Errorf("args lack %s %s:\n%s", want.flag, want.value, b)
 		}
 	}
-	if has("--add-dir", "") {
-		t.Errorf("args use --add-dir:\n%s", b)
+	// Like a local session: the user's own MCP servers and connectors load,
+	// and the worktree is only a file-access permission.
+	for _, flag := range []string{"--add-dir", "--strict-mcp-config", "--setting-sources"} {
+		if has(flag, "") {
+			t.Errorf("args use %s:\n%s", flag, b)
+		}
+	}
+	if strings.Contains(string(b), "disableClaudeAiConnectors") {
+		t.Errorf("connectors turned off:\n%s", b)
 	}
 }
 
