@@ -123,11 +123,8 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 	settings, err := json.Marshal(map[string]any{
 		// Attach the PR worktree as a file-access permission, not --add-dir:
 		// --add-dir also loads the folder's skills, commands and agents (tested).
+		// The worktree's .mcp.json and .claude/ aren't loaded from there either.
 		"permissions": map[string]any{"additionalDirectories": []string{spec.Worktree}},
-		// --strict-mcp-config isn't documented to cover the user's claude.ai
-		// connectors; this turns them off without touching --mcp-config servers
-		// (https://code.claude.com/docs/en/settings-reference#disableclaudeaiconnectors).
-		"disableClaudeAiConnectors": true,
 	})
 	if err != nil {
 		return nil, err
@@ -165,15 +162,15 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 		AllowedTools:   lgtmeTools,
 		Model:          spec.Model,
 		Logger:         c.Log,
-		// Setting sources are left alone on purpose: the repo's CLAUDE.md and
-		// skills and the user's auth and model settings should apply. That
-		// also means the user's own skills and sub-agents still load.
+		// Setting sources are left alone on purpose: like a local session, the
+		// user's own MCP servers, claude.ai connectors, skills and sub-agents
+		// load, and so do the working folder's (the user's clone on the
+		// default branch, or LGTMe's clean folder), never the PR worktree's.
+		// LGTMe's server is added alongside them by --mcp-config. Their tool
+		// calls go through the approve tool with their full input.
 		ExtraArgs: []string{
 			"--settings", string(settings),
 			"--mcp-config", string(mcpCfg),
-			// Only LGTMe's server: skip the user's and the repo's MCP servers
-			// (https://code.claude.com/docs/en/mcp, --strict-mcp-config).
-			"--strict-mcp-config",
 			"--permission-prompt-tool", "mcp__lgtme__approve",
 		},
 	})

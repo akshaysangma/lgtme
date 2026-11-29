@@ -62,8 +62,9 @@ more screenshots in [`docs/demo/`](docs/demo/).
 - **Keeps you in charge.** The agent proposes; you decide. Comments are drafts
   until you submit one review, under your name.
 - **Asks before it acts.** Reading the PR is silent. Running anything (tests, a
-  build, a web fetch) asks first, with the full command shown and "Allow once",
-  "Allow for this PR" or "Deny". If your agent is set to a mode that doesn't
+  build, a web fetch) asks first, with the full command shown when the agent
+  sends it, and "Allow once", "Allow for this PR" or "Deny". What you allow runs
+  as you, so it can reach your credentials (`gh auth token`, `~/.ssh`). If your agent is set to a mode that doesn't
   ask, LGTMe respects that.
 - **Shows the shape first.** "Explain the design" asks the agent for the design
   of the change: new and changed types, signatures and the call flow, each
@@ -131,14 +132,18 @@ choice sticks to the PR, and "Use as default" makes it the default for that
 agent. Switching keeps the conversation, and each answer shows which model wrote
 it. `LGTME_AGENT_MODEL` replaces the default while it's set.
 
-Whichever agent you use, it works in its own folder
-with the PR attached for reading, gets only LGTMe's tools on top of its own,
-and goes through the same approvals:
+Whichever agent you use, it works in its own folder with the PR attached for
+reading, and goes through the same approvals. It feels like your own local
+session: your own MCP servers, connectors and skills load, with LGTMe's tools
+added; the PR's own agent config (`CLAUDE.md`, `.mcp.json`, skills, hooks)
+never does. Your MCP servers' tools ask before they run; with OpenCode and
+Gemini CLI, a call whose input LGTMe can't see says so and asks every time.
 
 - **Claude Code:** your own permission mode applies.
 - **OpenCode:** it allows everything by default, so LGTMe adds rules for its
   sessions only (your config files stay untouched): anything beyond reading
-  the PR and its own folder asks you first. When you deny something, OpenCode
+  the PR and its own folder asks you first. Sessions run LGTMe's own agent,
+  `lgtme`, so rules you gave `build` or another agent don't loosen LGTMe's. When you deny something, OpenCode
   ends that answer; ask again to carry on.
 - **Gemini CLI:** runs in its `default` approval mode unless your own
   `~/.gemini/settings.json` picks another. I haven't tried it against the real
@@ -146,8 +151,10 @@ and goes through the same approvals:
 - **Codex:** LGTMe talks to it through `codex app-server`, Codex's own
   protocol, so you need a Codex CLI that has it (I built against 0.172.0).
   It runs with a read-only sandbox: it can read the PR but can't change
-  anything, and anything beyond Codex's own list of safe read-only commands
-  asks you first. If your `~/.codex/config.toml` sets `approval_policy =
+  anything, and every command asks you first (LGTMe needs Codex 0.149.0 or
+  later; older ones run their own list of "safe" commands without asking).
+  Codex's sandbox can't limit what it reads: a command you allow, or one your
+  own Codex rules (`~/.codex/rules`) allow, can read any file your user can. If your `~/.codex/config.toml` sets `approval_policy =
   "never"` or `sandbox_mode = "danger-full-access"`, LGTMe keeps your setting.
   When you deny something, Codex is only told it was declined, not why. It's
   wired up and tested against a fake app-server, but I haven't tried it
@@ -155,7 +162,7 @@ and goes through the same approvals:
   experimental.
 
 `LGTME_ALWAYS_ASK=1` makes LGTMe ask before any action, whatever your agent's
-mode. If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
+mode (a command one of your own Codex rules allows still runs without asking). If a binary isn't on your `PATH`, point at it with `LGTME_AGENT_BIN`
 (Claude Code), `LGTME_OPENCODE_BIN`, `LGTME_GEMINI_BIN` or `LGTME_CODEX_BIN`.
 
 ## Status

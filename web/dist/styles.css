@@ -725,6 +725,7 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .perm-detail summary { cursor: pointer; color: var(--text-muted); }
 .perm-detail summary:hover { color: var(--text); }
 .perm-detail pre { margin-top: 4px; max-height: 320px; overflow: auto; white-space: pre; overflow-wrap: normal; }
+.perm-unseen { font-size: var(--fs-sm); color: var(--text); border-left: 3px solid var(--warning); padding: 2px var(--s-2); margin-bottom: 6px; }
 .perm .pd { font-size: var(--fs-sm); color: var(--text-muted); margin-bottom: var(--s-2); }
 .perm .pa { display: flex; flex-wrap: wrap; gap: 6px; }
 .perm.done { animation: none; padding: 3px var(--s-2); font-size: var(--fs-sm); color: var(--text-muted); background: none; border-color: var(--border); display: flex; gap: 6px; align-items: baseline; }

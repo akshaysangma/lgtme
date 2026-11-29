@@ -77,6 +77,8 @@ export interface Permission {
   detail?: string;
   /** True when allowing it runs code from the PR (tests, builds, scripts). */
   runsCode?: boolean;
+  /** LGTMe can't see what the call will do (the agent sent no input): it can only be allowed once. */
+  unseen?: boolean;
   /** The card may offer "Allow for this PR" (decision "always"). */
   canRemember: boolean;
   /** Allowed for the rest of this PR. */

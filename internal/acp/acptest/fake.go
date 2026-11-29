@@ -13,10 +13,11 @@
 //	[mcpperm]       ask permission for LGTMe's propose_comment (Gemini style)
 //	[perm-tool:T]   ask permission for tool T (OpenCode style, empty input), as
 //	                OpenCode does for another MCP server's tool, and report
-//	                ALLOWED or DENIED
+//	                ALLOWED or DENIED; [perm-tool:T {JSON}] sends that input
 //	[authfail]      fail with ACP's auth_required error
 //	[ratelimit]     fail like a provider rate limit
 //	[model]         answer "model: <the session's model>"
+//	[mode]          answer "mode: <the session's mode>"
 //	[recall]        answer "history: <earlier prompts of the session, joined by |>"
 //	                (the history survives a restart and resume, like a real agent's)
 //	[fallback]      switch the model to fake/small itself (config_option_update)
@@ -27,6 +28,13 @@
 // session/set_config_option, which refuses other values. The Gemini flavour
 // reports a "models" object (default "auto", or the --model flag) and takes
 // session/set_model with any name.
+//
+// Modes (OpenCode flavour): a "mode" config option lists build, plan and
+// the primary agents in OPENCODE_CONFIG_CONTENT; a new session starts in
+// its default_agent (else build), keeps its mode across resumes, and
+// session/set_config_option switches it. [mode] answers "mode: <mode>".
+// FAKE_ACP_IGNORE_DEFAULT_AGENT=1 starts new sessions in build anyway;
+// FAKE_ACP_MODE_STUCK=1 accepts a mode switch but stays in build.
 //
 // Environment: FAKE_ACP_FLAVOR=opencode|gemini (what the agent advertises
 // and how it shapes tool calls), FAKE_ACP_STATE (folder for saved sessions
@@ -129,11 +137,48 @@ func (f *fake) setModel(session, m string) {
 	}
 }
 
+// openCodeConfig is the inline config the agent was started with.
+func openCodeConfig() (agents []string, defaultAgent string) {
+	var c struct {
+		Agent        map[string]struct{ Mode string } `json:"agent"`
+		DefaultAgent string                           `json:"default_agent"`
+	}
+	_ = json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &c)
+	for name, a := range c.Agent {
+		if a.Mode == "primary" {
+			agents = append(agents, name)
+		}
+	}
+	return agents, c.DefaultAgent
+}
+
+// modes lists the session modes: build, plan and the config's primary agents.
+func modes() []string {
+	agents, _ := openCodeConfig()
+	return append([]string{"build", "plan"}, agents...)
+}
+
+// mode returns a session's mode, kept with the session.
+func (f *fake) mode(session string) string {
+	if b, err := os.ReadFile(f.sessionFile(session) + ".mode"); err == nil {
+		return string(b)
+	}
+	return "build"
+}
+
+func (f *fake) setMode(session, m string) {
+	_ = os.WriteFile(f.sessionFile(session)+".mode", []byte(m), 0o600)
+}
+
 func (f *fake) configOptions(session string) []map[string]any {
+	var opts []map[string]any
+	for _, m := range modes() {
+		opts = append(opts, map[string]any{"value": m, "name": m})
+	}
 	return []map[string]any{
 		{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": f.model(session), "options": fakeModels},
-		{"id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build",
-			"options": []map[string]any{{"group": "modes", "name": "Modes", "options": []map[string]any{{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}}}}},
+		{"id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": f.mode(session),
+			"options": []map[string]any{{"group": "modes", "name": "Modes", "options": opts}}},
 	}
 }
 
@@ -285,6 +330,9 @@ func (f *fake) handle(m msg) {
 	case "session/new":
 		id := fmt.Sprintf("ses_%d", time.Now().UnixNano())
 		_ = os.WriteFile(f.sessionFile(id), []byte(p.Cwd), 0o600)
+		if _, def := openCodeConfig(); def != "" && os.Getenv("FAKE_ACP_IGNORE_DEFAULT_AGENT") != "1" {
+			f.setMode(id, def)
+		}
 		r := f.sessionResult(id)
 		r["sessionId"] = id
 		f.reply(m.ID, r)
@@ -308,6 +356,21 @@ func (f *fake) handle(m msg) {
 			Value string `json:"value"`
 		}
 		_ = json.Unmarshal(m.Params, &v)
+		if p.ConfigID == "mode" {
+			ok := false
+			for _, md := range modes() {
+				ok = ok || md == v.Value
+			}
+			if !ok {
+				f.fail(m.ID, -32602, "Invalid params: unknown mode: "+v.Value, nil)
+				return
+			}
+			if os.Getenv("FAKE_ACP_MODE_STUCK") != "1" {
+				f.setMode(p.SessionID, v.Value)
+			}
+			f.reply(m.ID, map[string]any{"configOptions": f.configOptions(p.SessionID)})
+			return
+		}
 		known := false
 		for _, o := range fakeModels {
 			known = known || o["value"] == v.Value
@@ -435,8 +498,13 @@ func (f *fake) prompt(id json.RawMessage, session, text string) {
 		}
 	case strings.Contains(text, "[perm-tool:"):
 		tool := text[strings.Index(text, "[perm-tool:")+11:]
-		tool = tool[:strings.Index(tool, "]")]
-		call := map[string]any{"toolCallId": "call_t", "name": tool, "title": tool, "kind": "other", "status": "pending", "locations": []any{}, "rawInput": map[string]any{}}
+		tool = tool[:strings.LastIndex(tool, "]")]
+		input := map[string]any{}
+		if name, raw, ok := strings.Cut(tool, " "); ok {
+			tool = name
+			_ = json.Unmarshal([]byte(raw), &input)
+		}
+		call := map[string]any{"toolCallId": "call_t", "name": tool, "title": tool, "kind": "other", "status": "pending", "locations": []any{}, "rawInput": input}
 		opts := []map[string]any{{"optionId": "once", "kind": "allow_once", "name": "Allow once"}, {"optionId": "always", "kind": "allow_always", "name": "Always allow"}, {"optionId": "reject", "kind": "reject_once", "name": "Reject"}}
 		res := f.request("session/request_permission", map[string]any{"sessionId": session, "toolCall": call, "options": opts})
 		if strings.Contains(string(res), `"once"`) {
@@ -451,6 +519,9 @@ func (f *fake) prompt(id json.RawMessage, session, text string) {
 		opts := []map[string]any{{"optionId": "proceed_once", "kind": "allow_once", "name": "Allow"}, {"optionId": "cancel", "kind": "reject_once", "name": "Reject"}}
 		res := f.request("session/request_permission", map[string]any{"sessionId": session, "toolCall": call, "options": opts})
 		f.text(session, "outcome: "+string(res))
+		done("end_turn")
+	case strings.Contains(text, "[mode]"):
+		f.text(session, "mode: "+f.mode(session))
 		done("end_turn")
 	case strings.Contains(text, "[model]"):
 		f.text(session, "model: "+f.model(session))

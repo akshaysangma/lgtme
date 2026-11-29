@@ -22,6 +22,9 @@ type Permission struct {
 	RunsCode  bool   `json:"runsCode,omitempty"` // runs code from the PR (tests, builds)
 	Reason    string `json:"reason"`
 	State     string `json:"state"` // pending | allowed | denied | cancelled
+	// Unseen: LGTMe can't see what the call will do (the agent sent no
+	// input); it can only be allowed once.
+	Unseen bool `json:"unseen,omitempty"`
 	// CanRemember: the card may offer "Allow for this PR".
 	CanRemember bool `json:"canRemember"`
 	Remembered  bool `json:"remembered,omitempty"` // allowed for the whole PR
@@ -86,6 +89,8 @@ func (a *App) approve(ctx context.Context, prKey, tool string, input map[string]
 		return false, "Not allowed: " + v.Reason
 	}
 	action, canRemember := rememberKey(tool, input)
+	// Without the input, "the same action" would be any call to the tool.
+	canRemember = canRemember && !v.Unseen
 	if canRemember {
 		if ok, err := a.cfg.Store.ActionAllowed(ctx, ps.key, action); err == nil && ok {
 			a.permMu.Lock()
@@ -110,7 +115,7 @@ func (a *App) approve(ctx context.Context, prKey, tool string, input map[string]
 	}
 	a.permN++
 	p := &Permission{ID: "perm-" + strconv.FormatInt(a.permN, 10), ThreadID: threadID, MessageID: msgID, Tool: friendlyTool(tool),
-		Summary: v.Summary, Detail: v.Detail, RunsCode: v.RunsCode, Reason: v.Reason, State: "pending", CanRemember: canRemember,
+		Summary: v.Summary, Detail: v.Detail, RunsCode: v.RunsCode, Reason: v.Reason, State: "pending", Unseen: v.Unseen, CanRemember: canRemember,
 		prKey: ps.key, action: action, answer: make(chan bool, 1)}
 	a.perms[p.ID] = p
 	snap := *p

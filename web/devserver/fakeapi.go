@@ -95,6 +95,7 @@ type Permission struct {
 	RunsCode    bool   `json:"runsCode,omitempty"`
 	Reason      string `json:"reason"`
 	State       string `json:"state"` // pending | allowed | denied | cancelled
+	Unseen      bool   `json:"unseen,omitempty"`
 	CanRemember bool   `json:"canRemember"`
 	Remembered  bool   `json:"remembered,omitempty"`
 	pr          string
@@ -538,6 +539,20 @@ func (s *Server) AddPermission(threadID, summary string) string {
 	th := s.threads[threadID]
 	p := &Permission{ID: s.id("perm"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Tool: "Bash", Summary: summary,
 		RunsCode: true, Reason: "Running tests executes code from this PR.", State: "pending", pr: th.pr, decided: make(chan string, 1)}
+	s.perms[p.ID] = p
+	s.emit("permission.upserted", p)
+	return p.ID
+}
+
+// AddUnseenPermission adds a pending request for a tool call whose input
+// LGTMe can't see (an MCP tool the agent called without arguments), as the
+// server reports it: unseen, and never "Allow for this PR".
+func (s *Server) AddUnseenPermission(threadID, tool string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	th := s.threads[threadID]
+	p := &Permission{ID: s.id("perm"), ThreadID: threadID, MessageID: th.Messages[len(th.Messages)-1].ID, Tool: tool, Summary: "Use " + tool,
+		Reason: "tools from other MCP servers need your approval", State: "pending", Unseen: true, pr: th.pr, decided: make(chan string, 1)}
 	s.perms[p.ID] = p
 	s.emit("permission.upserted", p)
 	return p.ID
