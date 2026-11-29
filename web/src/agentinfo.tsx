@@ -66,7 +66,7 @@ export function AgentPill() {
         {open && <AgentMenu onClose={close} />}
       </span>
       {mode && (
-        <span class="mode" id="agent-mode" tabIndex={0} title={`From your ${a.name || "agent"} settings: ${a.permissionMode}`}>
+        <span class="mode" id="agent-mode" tabIndex={0} title={`As ${a.name || "the agent"} reports it: ${a.permissionMode}`}>
           {mode}
         </span>
       )}

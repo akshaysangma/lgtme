@@ -187,6 +187,7 @@ export function Home() {
               <span>Showing the lists from {ago(l.fetchedAt)}.</span>
             </div>
           )}
+          <AgentCard />
           <Section id="requested" title="Review requested from you" count={l?.requested?.length}>
             <GitHubList items={l?.requested} byKey={byKey} empty="Nothing is waiting for your review." />
           </Section>
@@ -196,7 +197,6 @@ export function Home() {
           <Section id="recent" title="Recent in LGTMe" count={recent.value?.length}>
             <RecentList />
           </Section>
-          <AgentCard />
           <p class="hint-line">
             <kbd>/</kbd> paste a PR · <kbd>j</kbd> <kbd>k</kbd> or <kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Enter</kbd> open · <kbd>r</kbd> refresh
           </p>
@@ -239,7 +239,7 @@ function AgentCard() {
         <dd data-field="mode">
           {a.permissionMode ? (
             <>
-              {modeText(a.permissionMode)} <span class="muted">· from your {a.name} settings</span>
+              {modeText(a.permissionMode)} <span class="muted">· as {a.name} reports it</span>
             </>
           ) : (
             <span class="muted">shown once {a.name} reports it, after your first question</span>

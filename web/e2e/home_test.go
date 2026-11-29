@@ -180,8 +180,13 @@ func TestHomeAgentCard(t *testing.T) {
 	if s := h.text(`#agent [data-field="agent"]`); s != "Claude Code" {
 		t.Errorf("agent %q", s)
 	}
-	if s := h.text(`#agent [data-field="mode"]`); !strings.Contains(s, "acceptEdits (accepts edits)") || !strings.Contains(s, "from your Claude Code settings") {
+	if s := h.text(`#agent [data-field="mode"]`); !strings.Contains(s, "acceptEdits (accepts edits)") || !strings.Contains(s, "as Claude Code reports it") {
 		t.Errorf("mode %q", s)
+	}
+	var above bool
+	h.eval(`!!(document.getElementById('agent').compareDocumentPosition(document.getElementById('requested')) & Node.DOCUMENT_POSITION_FOLLOWING)`, &above)
+	if !above {
+		t.Error("the Agent card isn't above the PR lists")
 	}
 	if n := h.count(`#agent [data-field="mode"] select, #agent [data-field="mode"] input, #agent [data-field="mode"] button`); n != 0 {
 		t.Errorf("the mode has %d controls; it's read-only", n)
