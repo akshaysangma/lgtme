@@ -324,7 +324,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `POST /api/prs/{o}/{r}/{n}/design` | `{headSha?}` → `Thread` (kind `design`): asks the agent for the PR's design overview with a fixed prompt (`prompt.DesignRequest`); the report arrives as `design.upserted`. A request still running is returned instead of starting another. `409 head_moved` as for threads |
 | `POST /api/threads/{id}/ask` | `{question}` → the user's `Message` (the agent's reply arrives as events); `429 queue_full` |
 | `POST /api/threads/{id}/stop` | → `{}` (running answer interrupted; queued ones dropped) |
-| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`) |
+| `POST /api/permissions/{id}` | `{decision: "allow"\|"always"\|"deny"}` → `Permission` with the decided state. `always` = allow this exact action for the rest of the PR (only if `canRemember`; a Bash command is compared after trimming surrounding whitespace). It also answers the PR's other pending requests for the same action, and the agent is told before the rule is saved |
 | `POST /api/proposals/{id}/accept` | `{body?}` → `Draft`; `409 state` if already handled |
 | `POST /api/proposals/{id}/dismiss` · `/undo` | → `Proposal` |
 | `POST /api/prs/{o}/{r}/{n}/drafts` | `{anchor, body, severity, headSha?}` → `Draft`; `409 head_moved` |

@@ -60,6 +60,9 @@ type App struct {
 	permMu sync.Mutex
 	perms  map[string]*Permission
 	permN  int64
+	// allowed holds the actions allowed for a whole PR (prKey + "\x00" +
+	// rememberKey) since LGTMe started; the store keeps them across restarts.
+	allowed map[string]bool
 
 	launchMu   sync.Mutex
 	launchDirs map[string]string // PR key → folder `lgtme open` ran in
@@ -115,7 +118,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, fmt.Errorf("GitHub login: %w", err)
 	}
 	actx, cancel := context.WithCancel(context.Background())
-	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, launchDirs: map[string]string{}}
+	a := &App{cfg: cfg, log: log, ctx: actx, cancel: cancel, viewer: viewer, prs: map[string]*prState{}, perms: map[string]*Permission{}, allowed: map[string]bool{}, launchDirs: map[string]string{}}
 	a.wg.Add(1)
 	go a.janitor()
 	return a, nil

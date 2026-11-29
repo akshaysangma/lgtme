@@ -534,6 +534,76 @@ func TestAllowForThisPR(t *testing.T) {
 	}
 }
 
+// The agent can ask for the same command again while the first request is
+// still on screen (parallel tool calls, or a retry). "Allow for this PR" on
+// one card must answer the other too, not leave it asking.
+func TestAllowForThisPRAnswersPendingDuplicates(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	h := e.app.Bridge()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+	manualPerms.Store(true)
+	defer manualPerms.Store(false)
+	cmd := "wc -l internal/agent/{acp,acptools}.go | sort"
+	done := make(chan string, 3)
+	ask := func(c string) {
+		dec, _ := h.Approve(ctx, e.ref.Key(), bridge.ApproveArgs{ToolName: "Bash", Input: map[string]any{"command": c, "description": "count"}})
+		done <- dec
+	}
+	go ask(cmd)
+	go ask(cmd + "\n") // the same command, as far as the user is concerned
+	go ask("go test ./...")
+	pending := func() []string {
+		e.app.permMu.Lock()
+		defer e.app.permMu.Unlock()
+		var ids []string
+		for k, p := range e.app.perms {
+			if p.Summary != "Run: go test ./..." {
+				ids = append(ids, k)
+			}
+		}
+		return ids
+	}
+	waitFor(t, "two prompts", func() bool { return len(pending()) == 2 && len(e.app.perms) == 3 })
+	if p, err := e.app.AnswerPermission(ctx, pending()[0], "always"); err != nil || !p.Remembered {
+		t.Fatalf("answer = %+v, %v", p, err)
+	}
+	for range 2 {
+		select {
+		case dec := <-done:
+			if !strings.Contains(dec, `"allow"`) {
+				t.Fatalf("decision = %s", dec)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the duplicate request is still waiting for the user")
+		}
+	}
+	waitFor(t, "cards updated", func() bool {
+		n := 0
+		for _, p := range e.view(t).Permissions {
+			if p.State == "allowed" && p.Remembered {
+				n++
+			}
+		}
+		return n == 2
+	})
+	// The unrelated request is still asking.
+	e.app.permMu.Lock()
+	left := len(e.app.perms)
+	e.app.permMu.Unlock()
+	if left != 1 {
+		t.Fatalf("%d requests pending, want 1", left)
+	}
+	// And the rule was saved for later sessions.
+	if ok, err := e.app.cfg.Store.ActionAllowed(ctx, e.ref.Key(), "Bash\x00"+cmd); err != nil || !ok {
+		t.Fatalf("rule not saved: %v, %v", ok, err)
+	}
+	manualPerms.Store(false)
+	<-done
+}
+
 func TestIdlePRsAreForgotten(t *testing.T) {
 	e := newEnv(t, "someone")
 	e.view(t)
