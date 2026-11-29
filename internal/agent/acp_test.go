@@ -347,6 +347,9 @@ func TestACPErrors(t *testing.T) {
 		h, state := fakeFlavor(t, flavor)
 		spec := acpSpec(t, nil)
 		spec.Model = "provider/model-x"
+		if flavor == "opencode" {
+			spec.Model = "fake/large" // OpenCode takes only the models it listed
+		}
 		s, err := h.Open(context.Background(), spec)
 		if err != nil {
 			t.Fatal(err)
@@ -361,7 +364,7 @@ func TestACPErrors(t *testing.T) {
 		msgs := received(t, state)
 		if flavor == "opencode" {
 			set := method(msgs, "session/set_config_option")
-			if len(set) != 1 || set[0]["value"] != "provider/model-x" {
+			if len(set) != 1 || set[0]["value"] != "fake/large" {
 				t.Fatalf("model: %v", set)
 			}
 		} else if args := strings.Join(toStrings(msgs[0]["args"]), " "); !strings.HasSuffix(args, "--model provider/model-x") {

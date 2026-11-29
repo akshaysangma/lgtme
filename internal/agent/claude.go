@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/akshaysangma/lgtme/internal/claude"
@@ -58,6 +59,20 @@ func UserPermissionMode(dir string) string {
 
 func (c *Claude) Name() string { return "Claude Code" }
 func (c *Claude) ID() string   { return "claude-code" }
+
+// claudeModels are Claude Code's model aliases; any other name it accepts
+// (a full model id, say) can be typed in. Claude Code takes the model when
+// it starts, so a switch restarts it with --resume <session> --model <m>.
+var claudeModels = []Model{
+	{ID: "sonnet", Name: "Sonnet", Description: "The latest Sonnet"},
+	{ID: "opus", Name: "Opus", Description: "The latest Opus: slower, for harder questions"},
+	{ID: "haiku", Name: "Haiku", Description: "The latest Haiku: fastest"},
+}
+
+// Models lists Claude Code's model aliases.
+func (c *Claude) Models() Models {
+	return Models{Available: claudeModels, Custom: true, Switch: SwitchResume}
+}
 
 // The LGTMe MCP tools are pre-allowed; everything else goes through the
 // approve tool (LGTMe's policy engine, then the user).
@@ -142,6 +157,16 @@ func (c *Claude) Open(ctx context.Context, spec Spec) (Session, error) {
 type claudeSession struct {
 	s    *claude.Session
 	mode string
+
+	mu    sync.Mutex
+	model string // the model of the last turn, from its init event
+}
+
+// Models lists Claude Code's aliases and the model the last turn used.
+func (cs *claudeSession) Models() Models {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return Models{Available: claudeModels, Current: cs.model, Custom: true, Switch: SwitchResume}
 }
 
 // PermissionMode is the permission mode the session runs in.
@@ -152,10 +177,17 @@ func (cs *claudeSession) Close() error { return cs.s.Close() }
 
 func (cs *claudeSession) Ask(ctx context.Context, prompt string, on func(Event)) (Result, error) {
 	var text strings.Builder
-	var lastErrKind string
+	var lastErrKind, model string
 	res, err := cs.s.Turn(ctx, prompt, func(ev claude.Event) {
 		if !ev.IsTopLevel() {
 			return // subagent internals stay hidden in the thin slice
+		}
+		if ev.Type == "system" && ev.Subtype == "init" && ev.Model != "" {
+			// Each turn starts with an init event naming the model.
+			model = ev.Model
+			cs.mu.Lock()
+			cs.model = model
+			cs.mu.Unlock()
 		}
 		if d, ok := ev.TextDelta(); ok {
 			text.WriteString(d)
@@ -185,11 +217,11 @@ func (cs *claudeSession) Ask(ctx context.Context, prompt string, on func(Event))
 	case errors.Is(err, claude.ErrClosed):
 		return Result{Text: text.String(), IsError: true, ErrorKind: "session_dead", Error: err.Error()}, fmt.Errorf("%w: %w", ErrSessionDead, err)
 	case errors.Is(err, context.Canceled):
-		return Result{Text: text.String(), CostUSD: res.TotalCostUSD, IsError: true, ErrorKind: "cancelled", Error: "Stopped"}, nil
+		return Result{Text: text.String(), CostUSD: res.TotalCostUSD, Model: model, IsError: true, ErrorKind: "cancelled", Error: "Stopped"}, nil
 	case err != nil:
-		return Result{Text: text.String(), IsError: true, ErrorKind: "other", Error: err.Error()}, err
+		return Result{Text: text.String(), Model: model, IsError: true, ErrorKind: "other", Error: err.Error()}, err
 	}
-	out := Result{Text: text.String(), CostUSD: res.TotalCostUSD}
+	out := Result{Text: text.String(), CostUSD: res.TotalCostUSD, Model: model}
 	if out.Text == "" {
 		out.Text = res.Result
 	}
@@ -209,6 +241,9 @@ func classify(k string) string {
 		return "rate_limit"
 	case "overloaded", "server_error":
 		return "overloaded"
+	case "model_not_found":
+		// An unknown model name, or one the account can't use.
+		return "model"
 	}
 	return "other"
 }

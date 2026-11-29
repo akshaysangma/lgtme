@@ -16,12 +16,25 @@
 //	                ALLOWED or DENIED
 //	[authfail]      fail with ACP's auth_required error
 //	[ratelimit]     fail like a provider rate limit
+//	[model]         answer "model: <the session's model>"
+//	[recall]        answer "history: <earlier prompts of the session, joined by |>"
+//	                (the history survives a restart and resume, like a real agent's)
+//	[fallback]      switch the model to fake/small itself (config_option_update)
 //	anything else   answer "echo: <prompt>"
+//
+// Models: the OpenCode flavour reports them as a "model" config option
+// (default fake/default; also fake/small and fake/large) set with
+// session/set_config_option, which refuses other values. The Gemini flavour
+// reports a "models" object (default "auto", or the --model flag) and takes
+// session/set_model with any name.
 //
 // Environment: FAKE_ACP_FLAVOR=opencode|gemini (what the agent advertises
 // and how it shapes tool calls), FAKE_ACP_STATE (folder for saved sessions
 // and log.jsonl, a record of everything the agent received),
-// FAKE_ACP_NO_ACP_FLAG=1 (--help doesn't list --acp).
+// FAKE_ACP_NO_ACP_FLAG=1 (--help doesn't list --acp), FAKE_ACP_NO_SET_MODEL=1
+// (no session/set_model, like older Gemini CLIs), FAKE_ACP_NO_MODELS=1 (no
+// models reported and no way to switch), FAKE_ACP_NO_RESUME=1 (neither
+// session/resume nor session/load).
 package acptest
 
 import (
@@ -46,15 +59,20 @@ func Run() bool {
 			if os.Getenv("FAKE_ACP_NO_ACP_FLAG") == "1" {
 				fmt.Println("Options:\n  --experimental-acp  Starts the agent in ACP mode")
 			} else {
-				fmt.Println("Options:\n  --acp  Starts the agent in ACP mode\n  --experimental-acp  deprecated\n  --approval-mode\n  --allowed-mcp-server-names\n  --include-directories\n  --skip-trust")
+				fmt.Println("Options:\n  --acp  Starts the agent in ACP mode\n  --experimental-acp  deprecated\n  --approval-mode\n  --allowed-mcp-server-names\n  --include-directories\n  --skip-trust\n  --model")
 			}
 			os.Exit(0)
 		}
 	}
 	f := &fake{flavor: os.Getenv("FAKE_ACP_FLAVOR"), state: os.Getenv("FAKE_ACP_STATE"), out: json.NewEncoder(os.Stdout),
-		waiting: map[string]chan json.RawMessage{}, cancels: map[string]chan struct{}{}}
+		waiting: map[string]chan json.RawMessage{}, cancels: map[string]chan struct{}{}, models: map[string]string{}}
 	if f.flavor == "" {
 		f.flavor = "opencode"
+	}
+	for i, a := range os.Args {
+		if a == "--model" && i+1 < len(os.Args) {
+			f.flagModel = os.Args[i+1]
+		}
 	}
 	cwd, _ := os.Getwd()
 	f.record(map[string]any{"start": true, "args": os.Args[1:], "cwd": cwd, "config": os.Getenv("OPENCODE_CONFIG_CONTENT"), "ghToken": os.Getenv("GH_TOKEN")})
@@ -71,6 +89,86 @@ type fake struct {
 	waiting       map[string]chan json.RawMessage // our requests' ids → result
 	cancels       map[string]chan struct{}        // session → cancel signal
 	cost          float64
+	models        map[string]string // session → model (Gemini flavour: this process only)
+	flagModel     string            // --model
+}
+
+var fakeModels = []map[string]any{
+	{"value": "fake/default", "name": "Fake Default"},
+	{"value": "fake/small", "name": "Fake Small", "description": "Fast"},
+	{"value": "fake/large", "name": "Fake Large"},
+}
+
+// model returns a session's model. OpenCode keeps it with the session (it
+// survives a resume); Gemini CLI takes it from --model on every start.
+func (f *fake) model(session string) string {
+	f.mu.Lock()
+	m := f.models[session]
+	f.mu.Unlock()
+	if m != "" {
+		return m
+	}
+	if f.flavor == "opencode" {
+		if b, err := os.ReadFile(f.sessionFile(session) + ".model"); err == nil {
+			return string(b)
+		}
+		return "fake/default"
+	}
+	if f.flagModel != "" {
+		return f.flagModel
+	}
+	return "auto"
+}
+
+func (f *fake) setModel(session, m string) {
+	f.mu.Lock()
+	f.models[session] = m
+	f.mu.Unlock()
+	if f.flavor == "opencode" {
+		_ = os.WriteFile(f.sessionFile(session)+".model", []byte(m), 0o600)
+	}
+}
+
+func (f *fake) configOptions(session string) []map[string]any {
+	return []map[string]any{
+		{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": f.model(session), "options": fakeModels},
+		{"id": "mode", "name": "Session Mode", "category": "mode", "type": "select", "currentValue": "build",
+			"options": []map[string]any{{"group": "modes", "name": "Modes", "options": []map[string]any{{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}}}}},
+	}
+}
+
+// sessionResult is what session/new, load and resume report about models.
+func (f *fake) sessionResult(session string) map[string]any {
+	r := map[string]any{}
+	switch {
+	case os.Getenv("FAKE_ACP_NO_MODELS") == "1":
+	case f.flavor == "opencode":
+		r["configOptions"] = f.configOptions(session)
+	default:
+		r["models"] = map[string]any{"currentModelId": f.model(session), "availableModels": []map[string]any{
+			{"modelId": "auto", "name": "Auto", "description": "Picks a model for each request"},
+			{"modelId": "gemini-pro", "name": "Gemini Pro"},
+			{"modelId": "gemini-flash", "name": "Gemini Flash"},
+		}}
+	}
+	return r
+}
+
+func (f *fake) history(session string) []string {
+	b, _ := os.ReadFile(f.sessionFile(session) + ".history")
+	if len(b) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+func (f *fake) remember(session, text string) {
+	fh, err := os.OpenFile(f.sessionFile(session)+".history", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer fh.Close()
+	_, _ = fh.WriteString(strings.ReplaceAll(text, "\n", " ") + "\n")
 }
 
 type msg struct {
@@ -180,11 +278,16 @@ func (f *fake) handle(m msg) {
 		if f.flavor == "gemini" {
 			caps = map[string]any{"loadSession": true}
 		}
+		if os.Getenv("FAKE_ACP_NO_RESUME") == "1" {
+			caps = map[string]any{"loadSession": false}
+		}
 		f.reply(m.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": caps, "agentInfo": map[string]any{"name": "fake-" + f.flavor}})
 	case "session/new":
 		id := fmt.Sprintf("ses_%d", time.Now().UnixNano())
 		_ = os.WriteFile(f.sessionFile(id), []byte(p.Cwd), 0o600)
-		f.reply(m.ID, map[string]any{"sessionId": id})
+		r := f.sessionResult(id)
+		r["sessionId"] = id
+		f.reply(m.ID, r)
 	case "session/resume", "session/load":
 		b, err := os.ReadFile(f.sessionFile(p.SessionID))
 		if err != nil || string(b) != p.Cwd {
@@ -195,17 +298,41 @@ func (f *fake) handle(m msg) {
 			// Replayed history must not reach the next answer.
 			f.update(p.SessionID, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "REPLAYED"}})
 		}
-		f.reply(m.ID, map[string]any{})
+		f.reply(m.ID, f.sessionResult(p.SessionID))
 	case "session/set_config_option":
-		if f.flavor == "gemini" {
+		if f.flavor == "gemini" || os.Getenv("FAKE_ACP_NO_MODELS") == "1" {
 			f.fail(m.ID, -32601, "Method not found", nil)
 			return
 		}
-		f.reply(m.ID, map[string]any{})
+		var v struct {
+			Value string `json:"value"`
+		}
+		_ = json.Unmarshal(m.Params, &v)
+		known := false
+		for _, o := range fakeModels {
+			known = known || o["value"] == v.Value
+		}
+		if p.ConfigID != "model" || !known {
+			f.fail(m.ID, -32602, "Invalid params: model not found: "+v.Value, map[string]any{"modelId": v.Value})
+			return
+		}
+		f.setModel(p.SessionID, v.Value)
+		f.reply(m.ID, map[string]any{"configOptions": f.configOptions(p.SessionID)})
 	case "session/set_model":
+		if f.flavor == "opencode" || os.Getenv("FAKE_ACP_NO_SET_MODEL") == "1" || os.Getenv("FAKE_ACP_NO_MODELS") == "1" {
+			f.fail(m.ID, -32601, "Method not found", nil)
+			return
+		}
+		var v struct {
+			ModelID string `json:"modelId"`
+		}
+		_ = json.Unmarshal(m.Params, &v)
+		f.setModel(p.SessionID, v.ModelID)
 		f.reply(m.ID, map[string]any{})
 	case "session/prompt":
-		f.prompt(m.ID, p.SessionID, p.Prompt[len(p.Prompt)-1].Text)
+		text := p.Prompt[len(p.Prompt)-1].Text
+		f.prompt(m.ID, p.SessionID, text)
+		f.remember(p.SessionID, text)
 	default:
 		f.fail(m.ID, -32601, "Method not found", nil)
 	}
@@ -324,6 +451,17 @@ func (f *fake) prompt(id json.RawMessage, session, text string) {
 		opts := []map[string]any{{"optionId": "proceed_once", "kind": "allow_once", "name": "Allow"}, {"optionId": "cancel", "kind": "reject_once", "name": "Reject"}}
 		res := f.request("session/request_permission", map[string]any{"sessionId": session, "toolCall": call, "options": opts})
 		f.text(session, "outcome: "+string(res))
+		done("end_turn")
+	case strings.Contains(text, "[model]"):
+		f.text(session, "model: "+f.model(session))
+		done("end_turn")
+	case strings.Contains(text, "[recall]"):
+		f.text(session, "history: "+strings.Join(f.history(session), "|"))
+		done("end_turn")
+	case strings.Contains(text, "[fallback]"):
+		f.setModel(session, "fake/small")
+		f.update(session, map[string]any{"sessionUpdate": "config_option_update", "configOptions": f.configOptions(session)})
+		f.text(session, "fell back")
 		done("end_turn")
 	default:
 		f.text(session, "echo: "+text)

@@ -168,3 +168,67 @@ func TestToolSummaryKeepsRunes(t *testing.T) {
 		t.Fatalf("ToolSummary = %q (%d bytes)", got, len(got))
 	}
 }
+
+// Claude Code: the aliases plus any name; the model of each turn comes from
+// its init event; a switch reopens with --resume and --model.
+func TestClaudeModels(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	c := &Claude{}
+	m := c.Models()
+	if len(m.Available) != 3 || m.Available[0].ID != "sonnet" || !m.Custom || m.Switch != SwitchResume {
+		t.Fatalf("harness models = %+v", m)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	c.Binary = fakeClaude(t, `for a in "$@"; do echo "$a"; done > `+argsFile+`
+while read line; do
+  echo '{"type":"system","subtype":"init","model":"claude-haiku-5-5"}'
+  echo '{"type":"result","subtype":"success","result":"ok","num_turns":1}'
+done
+`)
+	spec := testSpec(t)
+	spec.ResumeID, spec.Model = "7b0c6c1e-6f7e-4c43-9b1a-2a3f1c3e9d10", "haiku"
+	sess, err := c.Open(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if _, ok := sess.(ModelSetter); ok {
+		t.Fatal("Claude Code sessions switch by reopening, not in place")
+	}
+	if cur := sess.(ModelLister).Models().Current; cur != "" {
+		t.Fatalf("current before a turn = %q", cur)
+	}
+	res, err := sess.Ask(context.Background(), "hi", func(Event) {})
+	if err != nil || res.Model != "claude-haiku-5-5" {
+		t.Fatalf("Ask = %+v, %v", res, err)
+	}
+	if cur := sess.(ModelLister).Models().Current; cur != "claude-haiku-5-5" {
+		t.Fatalf("current = %q", cur)
+	}
+	b, _ := os.ReadFile(argsFile) // #nosec G304 -- test temp file
+	if !strings.Contains(string(b), "--resume\n"+spec.ResumeID+"\n") || !strings.Contains(string(b), "--model\nhaiku\n") {
+		t.Fatalf("args lack --resume and --model:\n%s", b)
+	}
+}
+
+// A model Claude Code doesn't know is reported as a model error, not a crash.
+func TestClaudeUnknownModel(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	bin := fakeClaude(t, `read line
+echo '{"type":"system","subtype":"init","model":"bogus"}'
+echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"There'"'"'s an issue with the selected model (bogus)."}]},"error":"model_not_found"}'
+echo '{"type":"result","subtype":"success","is_error":true,"result":"There'"'"'s an issue with the selected model (bogus). It may not exist or you may not have access to it.","num_turns":1}'
+cat >/dev/null
+`)
+	spec := testSpec(t)
+	spec.Model = "bogus"
+	sess, err := (&Claude{Binary: bin}).Open(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	res, err := sess.Ask(context.Background(), "hi", func(Event) {})
+	if err != nil || !res.IsError || res.ErrorKind != "model" || !strings.Contains(res.Error, "may not exist") {
+		t.Fatalf("Ask = %+v, %v", res, err)
+	}
+}

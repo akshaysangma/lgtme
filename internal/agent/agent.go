@@ -50,9 +50,74 @@ type Event struct {
 type Result struct {
 	Text      string
 	CostUSD   float64
+	Model     string // the model that answered, as the agent reported it ("" if it didn't)
 	IsError   bool
-	ErrorKind string // auth | rate_limit | overloaded | session_lost | session_dead | cancelled | other
+	ErrorKind string // auth | rate_limit | overloaded | model | session_lost | session_dead | cancelled | other
 	Error     string
+}
+
+// Model is a model an agent offers.
+type Model struct {
+	ID          string `json:"id"` // what the agent takes (e.g. "sonnet", "anthropic/claude-sonnet-4-5")
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// How changing the model affects the conversation (Models.Switch).
+const (
+	// SwitchLive: the running session changes model; the conversation goes on.
+	SwitchLive = "live"
+	// SwitchResume: the agent restarts with the new model and resumes the
+	// conversation (Claude Code: --resume <session> --model <m>).
+	SwitchResume = "resume"
+	// SwitchNew: the agent can't keep the conversation; the next question
+	// starts a new one.
+	SwitchNew = "new"
+	// SwitchNone: the agent doesn't let LGTMe change its model.
+	SwitchNone = "none"
+)
+
+// Models describes the models an agent offers.
+type Models struct {
+	Available []Model
+	Current   string // the model the session uses, as the agent reports it ("" if unknown)
+	Default   string // the agent's own default model, if it says ("" if unknown)
+	Custom    bool   // other model names may be typed in
+	Switch    string // SwitchLive, SwitchResume, SwitchNew or SwitchNone ("" if unknown)
+}
+
+// ModelLister is implemented by harnesses and sessions that know which
+// models their agent offers. A harness answers without a session (Claude
+// Code's aliases); a session answers with what its agent reported.
+type ModelLister interface {
+	Models() Models
+}
+
+// ErrModelRestart is returned by ModelSetter.SetModel when the running
+// session can't change model: close it and open it again with ResumeID and
+// the new Spec.Model (the conversation is kept when the agent can resume).
+var ErrModelRestart = errors.New("the agent must restart to change model")
+
+// ModelError means the agent refused a model: a name it doesn't know, one
+// the account can't use, or an agent that can't change models at all. The
+// session (if any) is still usable with another model.
+type ModelError struct {
+	Model string
+	Msg   string // says which agent and why
+}
+
+func (e *ModelError) Error() string { return e.Msg }
+
+// ModelSetter is implemented by sessions whose model can change between
+// turns without losing the conversation. A harness whose sessions don't
+// implement it switches by reopening (ErrModelRestart). Codex's app-server,
+// which takes a model with every turn, fits here: SetModel would only record
+// the model for the next turn/start.
+type ModelSetter interface {
+	// SetModel makes the next turns use model ("" = the agent's own
+	// default). It returns ErrModelRestart if the session must be reopened,
+	// or an error if the agent refused the model (an unknown name, say).
+	SetModel(ctx context.Context, model string) error
 }
 
 // Spec describes the session to open.
@@ -62,7 +127,7 @@ type Spec struct {
 	Cwd          string   // agent working folder (your clone or LGTMe's clean folder)
 	Worktree     string   // PR worktree, attached for reading (never the cwd)
 	Instructions string   // stable system instructions
-	Model        string   // optional
+	Model        string   // the model to use; "" = the agent's own default
 	Bridge       []string // command + args that start LGTMe's MCP bridge for this session
 
 	// Approve asks LGTMe whether the agent may run a tool call (policy, remembered
