@@ -10,10 +10,11 @@ import { Component, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, SevChip, SourceChip, Sr } from "./bits";
 import { Composer } from "./composer";
+import { DocView, isMarkdown, renderedFiles, toggleRendered } from "./docview";
 import { Markdown, plain } from "./markdown";
 import { Overview } from "./overview";
 import { isViewed, setViewed } from "./prefs";
-import { anchorsOf, deleteDraft, drafts, files, type Bucket, type Chunk, type FileModel, type PathAnchors, type Row } from "./store";
+import { anchorsOf, deleteDraft, drafts, files, type Bucket, type Chunk, type FileModel, type Pair, type PairChunk, type PathAnchors, type Row } from "./store";
 import { ThreadView } from "./thread";
 import type { Severity } from "./types";
 import {
@@ -39,6 +40,7 @@ import {
   selInfo,
   setFileOpen,
   SEVERITIES,
+  splitView,
   toastError,
   type Composer as ComposerState,
 } from "./ui";
@@ -132,11 +134,14 @@ export function DiffPane() {
     };
   }, []);
 
+  // A row is a <tr data-i> in the unified view and a half (cells with data-i)
+  // of a <tr data-f> in the split view.
   const rowOf = (t: EventTarget | null) => {
-    const tr = (t as Element | null)?.closest?.("tr[data-i]") as HTMLElement | null;
-    if (!tr) return null;
+    const cell = (t as Element | null)?.closest?.("[data-i]") as HTMLElement | null;
+    const tr = (t as Element | null)?.closest?.("tr[data-f]") as HTMLElement | null;
+    if (!cell || !tr) return null;
     const fi = Number(tr.dataset.f);
-    const i = Number(tr.dataset.i);
+    const i = Number(cell.dataset.i);
     const fm = files.value[fi];
     return fm && fm.rows[i] ? { fi, i, fm } : null;
   };
@@ -247,6 +252,17 @@ function FileHeader({ fm, collapsed }: { fm: FileModel; collapsed: boolean }) {
         <span class="a">+{f.additions}</span> <span class="d">−{f.deletions}</span>
       </span>
       <span class="spacer" />
+      {isMarkdown(f.path) && !f.binary && f.status !== "removed" && (
+        <button
+          class={`btn sm view-btn ${renderedFiles.value.has(f.path) ? "on" : ""}`}
+          data-act="rendered"
+          aria-pressed={renderedFiles.value.has(f.path)}
+          onClick={() => toggleRendered(f.path)}
+          title="Show this document rendered, with changes marked"
+        >
+          <Icon name="doc" /> Rendered
+        </button>
+      )}
       <label class={`viewed ${viewed ? "on" : ""}`} title="Mark as viewed: the file folds and counts towards your progress (v)">
         <input type="checkbox" data-act="viewed" checked={viewed} onChange={() => toggleViewed(fm)} /> Viewed
       </label>
@@ -255,7 +271,7 @@ function FileHeader({ fm, collapsed }: { fm: FileModel; collapsed: boolean }) {
 }
 
 const ROW_H = 20;
-const estimate = (fm: FileModel) => 40 + fm.rows.length * ROW_H + fm.hunkStart.length * 24;
+const estimate = (fm: FileModel, split: boolean) => 40 + (split ? fm.pairs.length : fm.rows.length) * ROW_H + fm.hunkStart.length * 24;
 
 /** Row index ranges [lo, hi] of the lines threads ask about. */
 function rowRanges(p: PathAnchors | undefined, fm: FileModel): [number, number][] {
@@ -282,7 +298,10 @@ function DiffFile({ fm }: { fm: FileModel }) {
   const myCursor = useComputed(() => (cursor.value && cursor.value.fi === fi ? cursor.value.i : -1)).value;
   const myComposer = useComputed(() => (composer.value && composer.value.fi === fi ? composer.value : null)).value;
   const ranges = useMemo(() => rowRanges(anchors, fm), [anchors, fm]);
-  const est = useMemo(() => estimate(fm), [fm]);
+  // Files where every line is added or removed would leave one side empty.
+  const split = splitView.value && !fm.only;
+  const rendered = renderedFiles.value.has(f.path) && isMarkdown(f.path) && !f.binary;
+  const est = useMemo(() => estimate(fm, split), [fm, split]);
 
   const fileLevel = anchors?.at.get("FILE");
   const orphans: Bucket[] = [];
@@ -317,8 +336,32 @@ function DiffFile({ fm }: { fm: FileModel }) {
               ))}
             </div>
           )}
-          {!f.binary &&
+          {rendered && <DocView fm={fm} />}
+          {!rendered &&
+            !f.binary &&
             !f.tooLarge &&
+            split &&
+            fm.pairChunks.map((c) => {
+              const inSel = mySel && mySel.hi >= c.lo && mySel.lo <= c.hi;
+              const compP = myComposer ? fm.pairOfRow[myComposer.hi] : -1;
+              return (
+                <SplitChunkTable
+                  key={`s${c.start}`}
+                  fm={fm}
+                  c={c}
+                  selLo={inSel ? mySel.lo : -1}
+                  selHi={inSel ? mySel.hi : -1}
+                  cur={myCursor >= c.lo && myCursor <= c.hi ? myCursor : -1}
+                  comp={myComposer && compP >= c.start && compP <= c.end ? myComposer : null}
+                  at={anchors?.at}
+                  ranges={ranges}
+                />
+              );
+            })}
+          {!rendered &&
+            !f.binary &&
+            !f.tooLarge &&
+            !split &&
             fm.chunks.map((c) => {
               const inSel = mySel && mySel.hi >= c.start && mySel.lo <= c.end;
               return (
@@ -335,14 +378,14 @@ function DiffFile({ fm }: { fm: FileModel }) {
                 />
               );
             })}
-          {mySel && mySel.bar && !myComposer && <SelBar lo={mySel.lo} hi={mySel.hi} />}
+          {!rendered && mySel && mySel.bar && !myComposer && <SelBar lo={mySel.lo} hi={mySel.hi} />}
         </>
       )}
     </div>
   );
 }
 
-function Extras({ b }: { b: Bucket }) {
+export function Extras({ b }: { b: Bucket }) {
   return (
     <>
       {b.drafts.map((id) => (
@@ -442,6 +485,149 @@ class ChunkTable extends Component<ChunkProps> {
   }
 }
 
+// ---------------------------------------------------------------- split view
+
+/** Flags of row i: selection, cursor, a draft on it, inside a thread's lines. */
+function rowFlags(i: number, selLo: number, selHi: number, cur: number, b: Bucket | undefined, ranges: [number, number][]): number {
+  let flags = 0;
+  if (i >= selLo && i <= selHi) flags |= F_SEL | (i === selLo ? F_FIRST : 0) | (i === selHi ? F_LAST : 0);
+  if (i === cur) flags |= F_CURSOR;
+  if (b?.drafts.length) flags |= F_DRAFT;
+  for (const [lo, hi] of ranges) if (i >= lo && i <= hi) flags |= F_RANGE;
+  return flags;
+}
+
+function flagClass(flags: number): string {
+  let c = "";
+  if (flags & F_SEL) c += " sel";
+  if (flags & F_FIRST) c += " sel-first";
+  if (flags & F_LAST) c += " sel-last";
+  if (flags & F_CURSOR) c += " cursor";
+  if (flags & F_DRAFT) c += " has-draft";
+  if (flags & F_RANGE) c += " in-range";
+  return c;
+}
+
+interface SplitLineProps {
+  fm: FileModel;
+  p: Pair;
+  fi: number;
+  lf: number;
+  rf: number;
+}
+
+/** One row of the split view: the old line (left) beside the new line (right). */
+class SplitLine extends Component<SplitLineProps> {
+  shouldComponentUpdate(n: SplitLineProps) {
+    const p = this.props;
+    return n.lf !== p.lf || n.rf !== p.rf || n.p !== p.p || n.fm !== p.fm;
+  }
+  render({ fm, p, fi, lf, rf }: SplitLineProps) {
+    const half = (i: number, left: boolean, flags: number) => {
+      const side = left ? "l" : "r";
+      if (i < 0) return [<td key={`${side}n`} class={`ln empty ${side}`} />, <td key={`${side}m`} class={`mk empty ${side}`} />, <td key={`${side}c`} class={`code empty ${side}`} />];
+      const l = fm.rows[i].line;
+      const kind = l.k === "ctx" ? "ctx" : left ? "del" : "add";
+      const f = flagClass(flags);
+      return [
+        <td key={`${side}n`} class={`ln ${kind} ${side}${f}`} data-i={i}>
+          {(left ? l.o : l.n) || ""}
+        </td>,
+        <td key={`${side}m`} class={`mk ${kind} ${side}${f}`} />,
+        <td key={`${side}c`} class={`code ${kind} ${side}${f}`} data-i={i}>
+          {l.t || " "}
+          {l.nn ? <span class="nonl" title="No newline at end of file"> ⏎̸</span> : null}
+        </td>,
+      ];
+    };
+    return (
+      <tr class="pair" data-f={fi}>
+        {half(p.l, true, lf)}
+        {half(p.r, false, rf)}
+      </tr>
+    );
+  }
+}
+
+interface SplitChunkProps {
+  fm: FileModel;
+  c: PairChunk;
+  selLo: number;
+  selHi: number;
+  cur: number;
+  comp: ComposerState | null;
+  at: Map<string, Bucket> | undefined;
+  ranges: [number, number][];
+}
+
+class SplitChunkTable extends Component<SplitChunkProps> {
+  shouldComponentUpdate(n: SplitChunkProps) {
+    const p = this.props;
+    return n.fm !== p.fm || n.c !== p.c || n.selLo !== p.selLo || n.selHi !== p.selHi || n.cur !== p.cur || n.comp !== p.comp || n.at !== p.at || n.ranges !== p.ranges;
+  }
+  render({ fm, c, selLo, selHi, cur, comp, at, ranges }: SplitChunkProps) {
+    const fi = fm.idx;
+    const span = 6;
+    const body: JSX.Element[] = [];
+    const firstOfHunk = c.start === 0 || fm.pairs[c.start - 1].hunk !== c.hunk;
+    if (firstOfHunk) {
+      body.push(
+        <tr class="hunk" key="h">
+          <td class="ln" />
+          <td colSpan={5}>{fm.f.hunks![c.hunk].header}</td>
+        </tr>,
+      );
+    }
+    for (let pi = c.start; pi <= c.end; pi++) {
+      const p = fm.pairs[pi];
+      const L = p.l >= 0 ? fm.rows[p.l].line : null;
+      const R = p.r >= 0 ? fm.rows[p.r].line : null;
+      // What is anchored here: the left line's old number, the right line's new number.
+      const bl = at && L ? at.get(`LEFT:${L.o}`) : undefined;
+      const br = at && R ? at.get(`RIGHT:${R.n}`) : undefined;
+      body.push(<SplitLine key={`p${pi}`} fm={fm} p={p} fi={fi} lf={p.l >= 0 ? rowFlags(p.l, selLo, selHi, cur, bl, ranges) : 0} rf={p.r >= 0 ? rowFlags(p.r, selLo, selHi, cur, br, ranges) : 0} />);
+      for (const b of p.l === p.r ? [br, bl] : [bl, br]) {
+        if (!b) continue;
+        for (const id of b.drafts)
+          body.push(
+            <ExtraRow key={`d${id}`} span={span}>
+              <DraftMini id={id} />
+            </ExtraRow>,
+          );
+        for (const id of b.threads)
+          body.push(
+            <ExtraRow key={`t${id}`} span={span}>
+              <ThreadView id={id} />
+            </ExtraRow>,
+          );
+      }
+      if (comp && fm.pairOfRow[comp.hi] === pi) {
+        body.push(
+          <ExtraRow key="composer" span={span}>
+            <LineComposer c={comp} />
+          </ExtraRow>,
+        );
+      }
+    }
+    const h = (c.end - c.start + 1) * ROW_H + (firstOfHunk ? 24 : 0);
+    return (
+      <div class="chunk" style={{ containIntrinsicSize: `auto ${h}px` }}>
+        <table class="diff split">
+          <colgroup>
+            <col class="c-ln" />
+            <col class="c-mk" />
+            <col />
+            <col class="c-ln" />
+            <col class="c-mk" />
+            <col />
+          </colgroup>
+          <tbody>{body}</tbody>
+        </table>
+      </div>
+    );
+  }
+}
+
 function ExtraRow({ span, children }: { span: number; children: ComponentChildren }) {
   return (
     <tr class="thread-row">
@@ -458,11 +644,12 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
     const bar = ref.current;
     const card = bar?.parentElement;
     if (!bar || !card) return;
-    const last = card.querySelector<HTMLElement>(`tr[data-i="${hi}"]`);
+    const at = (i: number) => card.querySelector<HTMLElement>(`tr[data-i="${i}"], td.code[data-i="${i}"]`);
+    const last = at(hi);
     if (!last) return;
     const top0 = card.getBoundingClientRect().top + card.clientTop;
     let top = last.getBoundingClientRect().bottom - top0 + 4;
-    const first = card.querySelector<HTMLElement>(`tr[data-i="${lo}"]`);
+    const first = at(lo);
     if (top + bar.offsetHeight > card.clientHeight && first) top = Math.max(0, first.getBoundingClientRect().top - top0 - bar.offsetHeight - 4);
     bar.style.top = `${top}px`;
   });
@@ -487,7 +674,7 @@ function SelBar({ lo, hi }: { lo: number; hi: number }) {
 }
 
 /** Ask AI or write a comment about the selected lines. */
-function LineComposer({ c }: { c: ComposerState }) {
+export function LineComposer({ c }: { c: ComposerState }) {
   const [sev, setSev] = useState<Severity>("minor");
   const ask = c.mode === "ask";
   const done = (ok: boolean) => {

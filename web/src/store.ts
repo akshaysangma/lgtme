@@ -24,6 +24,24 @@ export interface Chunk {
   end: number; // inclusive
 }
 
+/** A row of the split view: a left (old) and a right (new) line, as row
+ * indices (-1 for none). A context line is both: l === r. */
+export interface Pair {
+  l: number;
+  r: number;
+  hunk: number;
+}
+
+/** A run of split rows rendered as one table (pair indices), with the row
+ * indices it covers. */
+export interface PairChunk {
+  hunk: number;
+  start: number;
+  end: number; // inclusive
+  lo: number; // smallest row index in it
+  hi: number; // largest row index in it
+}
+
 export interface FileModel {
   f: DiffFile;
   idx: number;
@@ -31,6 +49,11 @@ export interface FileModel {
   hunkStart: number[];
   hunkEnd: number[];
   chunks: Chunk[];
+  /** The split view: removed lines beside the added lines that replace them. */
+  pairs: Pair[];
+  pairChunks: PairChunk[];
+  /** row index → index of the split row showing it. */
+  pairOfRow: Int32Array;
   rowByKey: Map<string, number>; // "SIDE:line" → row index
   /** "add" or "del" when every line is added (new file) or removed. */
   only: "" | "add" | "del";
@@ -72,7 +95,58 @@ function fileModel(f: DiffFile, idx: number): FileModel {
   });
   const only = rows.length && adds === rows.length ? "add" : rows.length && dels === rows.length ? "del" : "";
   const sig = fileSig(f);
-  return { f, idx, rows, hunkStart, hunkEnd, chunks, rowByKey, only, sig, vkey: hash(sig) };
+  const { pairs, pairChunks, pairOfRow } = splitRows(rows, hunkStart.length);
+  return { f, idx, rows, hunkStart, hunkEnd, chunks, pairs, pairChunks, pairOfRow, rowByKey, only, sig, vkey: hash(sig) };
+}
+
+/** Pairs each run of removed lines with the added lines that follow it (as
+ * GitHub's split view does); context lines sit on both sides. */
+export function splitRows(rows: Row[], nHunks: number): { pairs: Pair[]; pairChunks: PairChunk[]; pairOfRow: Int32Array } {
+  const pairs: Pair[] = [];
+  const pairOfRow = new Int32Array(rows.length).fill(-1);
+  const pairChunks: PairChunk[] = [];
+  let dels: number[] = [];
+  let adds: number[] = [];
+  const push = (l: number, r: number, hunk: number) => {
+    if (l >= 0) pairOfRow[l] = pairs.length;
+    if (r >= 0) pairOfRow[r] = pairs.length;
+    pairs.push({ l, r, hunk });
+  };
+  const flush = (hunk: number) => {
+    for (let k = 0; k < Math.max(dels.length, adds.length); k++) push(dels[k] ?? -1, adds[k] ?? -1, hunk);
+    dels = [];
+    adds = [];
+  };
+  let i = 0;
+  for (let h = 0; h < nHunks; h++) {
+    const first = pairs.length;
+    for (; i < rows.length && rows[i].hunk === h; i++) {
+      const k = rows[i].line.k;
+      if (k === "del") {
+        if (adds.length) flush(h); // a removal after additions starts a new run
+        dels.push(i);
+      } else if (k === "add") adds.push(i);
+      else {
+        flush(h);
+        push(i, i, h);
+      }
+    }
+    flush(h);
+    for (let st = first; st < pairs.length; st += CHUNK) {
+      const end = Math.min(pairs.length, st + CHUNK) - 1;
+      let lo = Infinity;
+      let hi = -1;
+      for (let p = st; p <= end; p++) {
+        for (const x of [pairs[p].l, pairs[p].r]) {
+          if (x < 0) continue;
+          lo = Math.min(lo, x);
+          hi = Math.max(hi, x);
+        }
+      }
+      pairChunks.push({ hunk: h, start: st, end, lo, hi });
+    }
+  }
+  return { pairs, pairChunks, pairOfRow };
 }
 
 /** FNV-1a, 32 bits, as hex. */

@@ -257,6 +257,39 @@ export function commentOn(anchor: Anchor, text: string) {
 
 /** When the view last jumped on purpose; the scroll-following file tracker waits for it to settle. */
 export const nav = { at: 0 };
+
+// ---------------------------------------------------------------- split view
+
+const SPLIT_KEY = "lgtme.diffView";
+const readSplit = () => {
+  try {
+    return localStorage.getItem(SPLIT_KEY) === "split";
+  } catch {
+    return false;
+  }
+};
+/** The reader's choice, remembered across PRs. */
+export const splitChosen = signal(readSplit());
+/** Wide enough for two columns of code. */
+export const wideEnough = signal(typeof innerWidth === "number" ? innerWidth >= 1100 : true);
+if (typeof window !== "undefined") window.addEventListener("resize", () => (wideEnough.value = innerWidth >= 1100));
+/** Split view is on (files where every line is added or removed still show one column). */
+export const splitView = computed(() => splitChosen.value && wideEnough.value);
+
+export function toggleSplit() {
+  splitChosen.value = !splitChosen.value;
+  try {
+    localStorage.setItem(SPLIT_KEY, splitChosen.value ? "split" : "unified");
+  } catch {
+    // private mode: the choice lasts for this page
+  }
+  if (!wideEnough.value && splitChosen.value) toast("Split view needs a wider window; showing one column for now.");
+}
+
+/** The element showing row i of file fi (a row in the unified view, a cell in the split view). */
+export function rowEl(fi: number, i: number): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`#diff tr[data-f="${fi}"][data-i="${i}"], #diff tr[data-f="${fi}"] > td.code[data-i="${i}"]`);
+}
 const nextRender = () => new Promise((r) => setTimeout(r, 0));
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -299,7 +332,7 @@ export async function jumpTo(a: Anchor | null | undefined) {
   }
   currentFile.value = loc.fi;
   nav.at = performance.now();
-  const row = (i: number) => document.querySelector(`#diff tr[data-f="${loc.fi}"][data-i="${i}"]`);
+  const row = (i: number) => rowEl(loc.fi, i);
   const el = loc.hi < 0 ? document.getElementById(`file-${loc.fi}`) : row(loc.hi);
   if (!el) return;
   el.scrollIntoView({ block: loc.hi < 0 ? "start" : "center", behavior: scrollBehavior(el) });

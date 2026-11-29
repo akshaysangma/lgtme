@@ -563,3 +563,35 @@ func TestOwnPRCanOnlyComment(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestFileTextAndImages(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	ps, _ := e.app.byKey(e.ref.Key())
+	waitFor(t, "workspace", func() bool { return ps.workspaceInfo().State == "ready" })
+
+	if s, err := e.app.FileText(ctx, e.ref, "a.go", "new"); err != nil || !strings.Contains(s, "return 2") {
+		t.Fatalf("new = %q, %v", s, err)
+	}
+	if s, err := e.app.FileText(ctx, e.ref, "a.go", "old"); err != nil || !strings.Contains(s, "return 1") {
+		t.Fatalf("old = %q, %v", s, err)
+	}
+	for _, p := range []string{"../etc/passwd", "/etc/passwd", ""} {
+		if _, err := e.app.FileText(ctx, e.ref, p, "new"); err == nil {
+			t.Errorf("path %q was read", p)
+		}
+	}
+	var ae *Error
+	if _, err := e.app.FileText(ctx, e.ref, "nope.md", "new"); !errors.As(err, &ae) || ae.Status != 404 {
+		t.Errorf("missing file: %v", err)
+	}
+	if _, _, err := e.app.FileImage(e.ref, "logo.svg"); !errors.As(err, &ae) || ae.Code != "not_image" {
+		t.Errorf("svg: %v", err)
+	}
+	wt := ps.workspaceInfo().Worktree
+	os.WriteFile(filepath.Join(wt, "pic.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644)
+	if b, typ, err := e.app.FileImage(e.ref, "pic.png"); err != nil || typ != "image/png" || len(b) != 8 {
+		t.Errorf("png = %d bytes, %q, %v", len(b), typ, err)
+	}
+}

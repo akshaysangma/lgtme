@@ -85,6 +85,20 @@ const prPath = (r: PRRef) => `/api/prs/${enc(r.owner)}/${enc(r.repo)}/${r.number
 export const api = {
   session: (key: string) => call<{ token: string }>("POST", "/api/session", { key }),
   pr: (r: PRRef) => call<PRView>("GET", prPath(r)),
+  /** A PR file's text as it is in the PR ("new") or before it ("old"). */
+  fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),
+  /** An image from the PR checkout, as a blob: URL (img tags can't send the token). */
+  image: async (r: PRRef, path: string): Promise<string> => {
+    const t = token();
+    let res: Response;
+    try {
+      res = await fetch(`${prPath(r)}/image?path=${encodeURIComponent(path)}`, { headers: t ? { "X-LGTMe-Token": t } : {}, cache: "no-store" });
+    } catch {
+      throw new ApiError(0, "network", "LGTMe isn't reachable");
+    }
+    if (!res.ok) throw await errorOf(res);
+    return URL.createObjectURL(await res.blob());
+  },
   // headSha is the head the user is looking at; the server answers 409 head_moved if it changed.
   createThread: (r: PRRef, anchor: Anchor | null, question: string, headSha: string) => call<Thread>("POST", `${prPath(r)}/threads`, { anchor, question, headSha }),
   ask: (threadId: ID, question: string) => call<Message>("POST", `/api/threads/${enc(String(threadId))}/ask`, { question }),

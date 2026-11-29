@@ -191,6 +191,7 @@ type Options struct {
 	Answer       string // the answer to a first question about lines (default: the fixture's)
 	NoPermission bool   // skip the permission step in that answer (and propose one finding)
 	NoSeed       bool   // start without the earlier conversation and drafts
+	WithDoc      bool   // add a modified Markdown document (DocPath) to the diff
 }
 
 // Server is the fake API plus the static UI.
@@ -264,6 +265,9 @@ func New(dist fs.FS, opt Options) *Server {
 	}
 	if s.files == nil {
 		s.files = fixtureFiles()
+	}
+	if opt.WithDoc {
+		s.files = append(s.files, docFile())
 	}
 	if !opt.NoSeed {
 		s.seed("acme/payments/482")
@@ -520,7 +524,7 @@ func (s *Server) routes() {
 	static := http.FileServerFS(s.dist)
 	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
@@ -557,6 +561,21 @@ func (s *Server) routes() {
 	api("PATCH /api/drafts/{id}", s.patchDraft)
 	api("DELETE /api/drafts/{id}", s.deleteDraft)
 	api("POST /api/prs/{o}/{r}/{n}/submit", s.submit)
+	api("GET /api/prs/{o}/{r}/{n}/file", s.fileText)
+	m.HandleFunc("GET /api/prs/{o}/{r}/{n}/image", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
+		s.mu.Unlock()
+		switch {
+		case !ok:
+			fail(w, apiErr{status: http.StatusUnauthorized, code: "unauthorized", msg: "missing or invalid token"})
+		case r.URL.Query().Get("path") != "docs/retry-flow.png":
+			fail(w, apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such image"})
+		default:
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(docImagePNG())
+		}
+	})
 	s.mux = m
 }
 
@@ -1247,4 +1266,18 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 		}
 	}
 	finish("done")
+}
+
+// fileText serves the Markdown document's text (new or old side).
+func (s *Server) fileText(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
+	if _, _, e := s.pr(r); e != nil {
+		return nil, e
+	}
+	if r.URL.Query().Get("path") != DocPath {
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "not in the PR"}
+	}
+	if r.URL.Query().Get("side") == "old" {
+		return map[string]string{"text": docOld}, nil
+	}
+	return map[string]string{"text": docNew}, nil
 }

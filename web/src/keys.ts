@@ -14,9 +14,11 @@ import {
   nav,
   openComposer,
   scrollBehavior,
+  rowEl,
   scrollToFile,
   sel,
   submitOpen,
+  toggleSplit,
 } from "./ui";
 
 /** The first diff row visible below the sticky file header, if any. */
@@ -25,8 +27,10 @@ function firstVisibleRow(): { fi: number; i: number } | null {
   if (!pane) return null;
   const r = pane.getBoundingClientRect();
   for (let y = r.top + 48; y < r.bottom; y += 16) {
-    const tr = document.elementFromPoint(r.left + r.width / 2, y)?.closest?.("tr[data-i]") as HTMLElement | null;
-    if (tr) return { fi: Number(tr.dataset.f), i: Number(tr.dataset.i) };
+    const hit = document.elementFromPoint(r.left + r.width / 4, y);
+    const cell = hit?.closest?.("[data-i]") as HTMLElement | null;
+    const tr = hit?.closest?.("tr[data-f]") as HTMLElement | null;
+    if (cell && tr) return { fi: Number(tr.dataset.f), i: Number(cell.dataset.i) };
   }
   return null;
 }
@@ -71,7 +75,7 @@ function moveCursor(delta: number, extend: boolean) {
   cursor.value = c;
   currentFile.value = c.fi;
   nav.at = performance.now();
-  const el = document.querySelector(`#diff tr[data-f="${c.fi}"][data-i="${c.i}"]`);
+  const el = rowEl(c.fi, c.i);
   el?.scrollIntoView({ block: "nearest", behavior: scrollBehavior(el) === "auto" ? "auto" : "instant" });
 }
 
@@ -122,6 +126,9 @@ export function onKey(e: KeyboardEvent) {
       break;
     case "k":
       scrollToFile(currentFile.value - 1);
+      break;
+    case "s":
+      toggleSplit();
       break;
     case "v": {
       const fm = files.value[currentFile.value];
