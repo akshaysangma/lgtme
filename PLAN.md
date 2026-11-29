@@ -1,6 +1,9 @@
 # LGTMe: implementation plan (v2)
 
 Status: **draft for review**. Consolidates every decision made so far.
+Built so far: the thin slice (open → ask → propose → draft → submit) with Claude Code and
+OpenCode (ACP, verified live with 2.4.2); a Gemini CLI adapter on the same ACP client, not yet
+verified against a real Gemini CLI. Agent details: `docs/design/thin-slice.md`.
 The earlier working notes are kept in `docs/history/plan-notes-2026-11-27.md`;
 features and priorities are in `FEATURES.md`; the clickable mockup is in `mockup/`.
 
@@ -109,6 +112,7 @@ mid-day) and the named Go libraries. Accepted changes:
   - use `session/resume` only when `sessionCapabilities.resume` is advertised (`session/load` replays history first)
   - prefer `session/new`'s `systemPrompt` field when advertised
   - Gemini CLI's flag is `--acp`, but it doesn't appear to support `additionalDirectories`, so it's **refused** under D5 until verified
+    (update: the adapter attaches the worktree with `--include-directories` and refuses to start if `context.loadMemoryFromIncludeDirectories` is on; live check pending)
   - `codex-acp` does support `additionalDirectories`
   - `coder/acp-go-sdk` (v0.20.0) exists and should be evaluated against our own minimal client
 

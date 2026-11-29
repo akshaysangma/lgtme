@@ -247,7 +247,36 @@ func runDoctor(ctx context.Context, args []string) int {
 	_, source, err := github.ResolveToken(ctx)
 	report("github", err, "token from "+source)
 
-	fmt.Println("      agents: (checked by internal/agent; not wired yet)")
+	selected, err := lookupAgent(os.Getenv("LGTME_AGENT"))
+	if err != nil {
+		report("agent", err, "")
+	}
+	installed := 0
+	for _, a := range agentCLIs {
+		path := a.path()
+		status, detail := "--  ", "not installed"
+		if path != "" {
+			installed++
+			status, detail = "ok  ", path
+			if v := a.version(ctx, path); v != "" {
+				detail += " (" + v + ")"
+			}
+		}
+		switch {
+		case a.harness == nil:
+			detail += "; not supported by LGTMe yet"
+		case a.id == selected.id:
+			detail += "; selected (LGTME_AGENT)"
+			if path == "" {
+				status, ok = "FAIL", false
+			}
+		}
+		fmt.Printf("%s  %-12s %s\n", status, a.name+":", detail)
+	}
+	if installed == 0 {
+		ok = false
+		fmt.Println("FAIL  no agent CLI found: install Claude Code, OpenCode or Gemini CLI")
+	}
 	if !ok {
 		return 1
 	}
