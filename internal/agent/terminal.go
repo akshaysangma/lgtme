@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os/exec"
 	"regexp"
 	"strings"
 )
@@ -25,6 +26,19 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// cliWord names an agent's binary in a terminal command: its usual name when
+// that is what PATH finds, else the binary LGTMe runs (LGTME_AGENT_BIN, an
+// installer's folder).
+func cliWord(bin, name string) string {
+	if bin == "" || bin == name {
+		return name
+	}
+	if p, err := exec.LookPath(name); err == nil && p == bin {
+		return name
+	}
+	return ShellQuote(bin)
+}
+
 // ResumeCommand: `claude --resume <id>` with the worktree attached the way
 // LGTMe attaches it (a permission, never --add-dir, which would load the
 // PR's skills and agent config). Claude Code finds the session by the
@@ -34,7 +48,7 @@ func (c *Claude) ResumeCommand(id, worktree string) string {
 	if !safeID.MatchString(id) || err != nil {
 		return ""
 	}
-	return "claude --resume " + id + " --settings " + ShellQuote(settings)
+	return cliWord(c.Binary, "claude") + " --resume " + id + " --settings " + ShellQuote(settings)
 }
 
 // ResumeCommand: `opencode -s <id>`. The worktree isn't attached: OpenCode
@@ -43,5 +57,5 @@ func (o *OpenCode) ResumeCommand(id, _ string) string {
 	if !safeID.MatchString(id) {
 		return ""
 	}
-	return "opencode -s " + id
+	return cliWord(o.Binary, "opencode") + " -s " + id
 }

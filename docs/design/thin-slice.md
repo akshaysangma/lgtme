@@ -537,7 +537,8 @@ reports it (no picker; a chip after the pill names Claude Code modes that ask le
   in LGTMe's checkout can be lost when the PR updates; make real fixes in your own clone."). The command is
   `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
   (never `--add-dir`, which would load the PR's skills and agent config) or
-  `cd '<agent folder>' && opencode -s <id>`; Codex gets the panel without it until its
+  `cd '<agent folder>' && opencode -s <id>` (the binary's path instead of its name when PATH
+  wouldn't find the one LGTMe runs); Codex gets the panel without it until its
   resume command is confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
   (title "wait for the answer to finish"). Copy first calls `POST …/terminal`; only when that succeeds
   is the command copied and the thread of the PR's latest message marked "Continued in terminal at
