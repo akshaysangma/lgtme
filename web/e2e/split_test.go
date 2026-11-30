@@ -128,6 +128,21 @@ func TestRenderedMarkdown(t *testing.T) {
 	h.noConsoleErrors()
 }
 
+// The rendered view opened while the checkout is still being prepared says
+// so, then shows the document once it is ready.
+func TestRenderedWhilePreparing(t *testing.T) {
+	h := quick(t, "rendered-preparing", devserver.Options{NoSeed: true, WithDoc: true}, "dark", "acme/payments/482")
+	h.allow = append(h.allow, "503")
+	card := `.file-card[data-path="` + devserver.DocPath + `"]`
+	h.waitJS("ready", `document.querySelector('.file-card')`)
+	h.srv.SetWorkspace("preparing", "")
+	h.click(card + ` button[data-act="rendered"]`)
+	h.waitJS("not ready", `(document.querySelector('`+card+` .file-note')?.textContent || '').includes("isn't ready yet")`)
+	h.srv.SetWorkspace("ready", "")
+	h.waitJS("rendered document", `document.querySelector('`+card+` .doc h1')`)
+	h.noConsoleErrors()
+}
+
 // The selection bar stays under the selected lines while the rows above it
 // move: here an answer streams into a thread higher up in the same file. (The
 // split view places the bar with the same code.)

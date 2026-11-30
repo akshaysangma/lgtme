@@ -735,9 +735,12 @@ func (s *Server) routes() {
 		s.mu.Lock()
 		ok := s.tokens[r.Header.Get("X-LGTMe-Token")]
 		s.mu.Unlock()
+		preparing := s.notPrepared()
 		switch {
 		case !ok:
 			fail(w, apiErr{status: http.StatusUnauthorized, code: "unauthorized", msg: "missing or invalid token"})
+		case preparing != nil:
+			fail(w, *preparing)
 		case r.URL.Query().Get("path") != "docs/retry-flow.png":
 			fail(w, apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such image"})
 		default:
@@ -1552,6 +1555,16 @@ func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool)
 	finish("done")
 }
 
+// notPrepared is the real server's answer for a file before the checkout is ready.
+func (s *Server) notPrepared() *apiErr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workspace.State != "ready" {
+		return &apiErr{status: http.StatusServiceUnavailable, code: "preparing", msg: "The PR checkout isn't ready yet"}
+	}
+	return nil
+}
+
 // fileText serves the Markdown document's text (new or old side).
 func (s *Server) fileText(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if _, _, e := s.pr(r); e != nil {
@@ -1559,6 +1572,9 @@ func (s *Server) fileText(w http.ResponseWriter, r *http.Request) (any, *apiErr)
 	}
 	if r.URL.Query().Get("path") != DocPath {
 		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "not in the PR"}
+	}
+	if e := s.notPrepared(); e != nil {
+		return nil, e
 	}
 	if r.URL.Query().Get("side") == "old" {
 		return map[string]string{"text": docOld}, nil

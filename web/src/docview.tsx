@@ -9,7 +9,7 @@ import { api } from "./api";
 import { Icon, Spinner } from "./bits";
 import { Extras, LineComposer } from "./diff";
 import { docBlocks, type DocBlock } from "./markdown";
-import { anchorsOf, pr, prRef, type Bucket, type FileModel } from "./store";
+import { anchorsOf, pr, prRef, workspace, type Bucket, type FileModel } from "./store";
 import { closeComposer, composer, openComposer, sel } from "./ui";
 
 /** Markdown files can be shown rendered. */
@@ -36,7 +36,10 @@ function loadText(path: string, head: string): Promise<Loaded> {
     const ref = prRef.value!;
     p = api.fileText(ref, path, "new").then(
       (r) => ({ text: r.text }),
-      (e: Error) => ({ error: e.message }),
+      (e: Error) => {
+        texts.delete(k); // not cached: the checkout may just not be ready yet
+        return { error: e.message };
+      },
     );
     texts.set(k, p);
   }
@@ -135,6 +138,7 @@ function blockRows(fm: FileModel, b: DocBlock): { lo: number; hi: number } | nul
 
 export function DocView({ fm }: { fm: FileModel }) {
   const head = pr.value?.headSha || "";
+  const ready = workspace.value.state === "ready";
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   useEffect(() => {
     let live = true;
@@ -143,7 +147,7 @@ export function DocView({ fm }: { fm: FileModel }) {
     return () => {
       live = false;
     };
-  }, [fm.f.path, head]);
+  }, [fm.f.path, head, ready]);
 
   const blocks = useMemo(() => (loaded && "text" in loaded ? docBlocks(loaded.text, imageFor(fm.f.path)) : []), [loaded, fm.f.path]);
   const added = useMemo(() => {
