@@ -112,23 +112,34 @@ func TestSubmitNullThreadGoesToBody(t *testing.T) {
 }
 
 func TestSubmitHeadMoved(t *testing.T) {
-	for name, mutate := range map[string]func(*Request){
-		"PR head moved":            func(r *Request) { r.ExpectedHead = "old000" },
-		"draft written on another": func(r *Request) { r.Drafts[0].CommitSHA = "old000" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFake(t)
-			j := &journal{}
-			req := request("COMMENT", threeDrafts()...)
-			mutate(&req)
-			res, err := run(t, f, req, j)
-			if !errors.Is(err, ErrHeadMoved) || res != nil {
-				t.Fatalf("Submit = %+v, %v; want ErrHeadMoved", res, err)
-			}
-			if n := f.mutationCount(); n != 0 || len(j.started)+len(j.items) != 0 {
-				t.Errorf("%d mutations, journal %+v", n, j)
-			}
-		})
+	f := newFake(t)
+	j := &journal{}
+	req := request("COMMENT", threeDrafts()...)
+	req.ExpectedHead = "old000"
+	res, err := run(t, f, req, j)
+	if !errors.Is(err, ErrHeadMoved) || res != nil {
+		t.Fatalf("Submit = %+v, %v; want ErrHeadMoved", res, err)
+	}
+	if n := f.mutationCount(); n != 0 || len(j.started)+len(j.items) != 0 {
+		t.Errorf("%d mutations, journal %+v", n, j)
+	}
+}
+
+// A draft written before the last push goes into the review body, since its
+// lines may have moved; the others are posted inline as usual.
+func TestSubmitOutdatedDraftGoesToBody(t *testing.T) {
+	f := newFake(t)
+	ds := threeDrafts()
+	ds[0].CommitSHA = "old000"
+	res, err := run(t, f, request("COMMENT", ds...), &journal{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it := res.Items[0]; it.Inline || it.ThreadID != "" || res.BodyNotes != 1 || len(f.threads) != 2 {
+		t.Fatalf("result %+v with %d threads", res, len(f.threads))
+	}
+	if !strings.Contains(f.reviews[0].body, note(ds[0])) {
+		t.Errorf("review body lacks the outdated draft:\n%s", f.reviews[0].body)
 	}
 }
 
@@ -354,6 +365,28 @@ func TestSubmitCommitMismatch(t *testing.T) {
 		}
 	}
 	assertPublished(t, f, map[int64]string{11: "Single line.", 12: "Multi line.", 13: "Whole file."})
+}
+
+// After the head moved while posting, a draft still written on the old head
+// goes into the body: its pending thread, which GitHub put on the new head,
+// is deleted rather than published at a line nobody checked.
+func TestSubmitCommitMismatchOutdatedDraft(t *testing.T) {
+	f := newFake(t)
+	f.threadCommit = "bbb222"
+	if _, err := run(t, f, request("COMMENT", threeDrafts()...), &journal{}); !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("err = %v, want ErrHeadMoved", err)
+	}
+	f.head, f.threadCommit = "bbb222", ""
+	req := request("COMMENT", threeDrafts()...)
+	req.ExpectedHead = "bbb222"
+	res, err := run(t, f, req, &journal{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.count("deletePullRequestReviewComment") != 1 || res.Items[0].Inline || res.BodyNotes != 1 {
+		t.Errorf("deletes %d, result %+v", f.count("deletePullRequestReviewComment"), res)
+	}
+	assertPublished(t, f, map[int64]string{12: "Multi line.", 13: "Whole file."})
 }
 
 func TestSubmitJournalFailureStops(t *testing.T) {

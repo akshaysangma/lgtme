@@ -298,12 +298,11 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		if !want[d.ID] {
 			continue
 		}
-		if d.Outdated {
-			return nil, errf(http.StatusConflict, "head_moved", "The PR has new commits since some drafts were written. Re-check them before submitting.")
-		}
 		an := toDiffAnchor(d.Anchor)
-		// GitHub accepts some invalid ranges (e.g. across hunks), so validate here.
-		if err := diff.Validate(files, an, ""); err != nil {
+		// GitHub accepts some invalid ranges (e.g. across hunks), so validate
+		// here. An outdated draft goes into the body, where its lines don't
+		// need to fit the new diff.
+		if err := diff.Validate(files, an, ""); err != nil && !d.Outdated {
 			return nil, errf(http.StatusConflict, "bad_anchor", "A draft on %s no longer fits the diff: %v", d.Anchor.Path, err)
 		}
 		drafts = append(drafts, submit.Draft{ID: d.ID, Anchor: an, Body: d.Body, CommitSHA: d.CommitSHA, Suggestion: d.Suggestion})

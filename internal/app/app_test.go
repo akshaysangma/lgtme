@@ -788,6 +788,31 @@ func TestOwnPRCanOnlyComment(t *testing.T) {
 	}
 }
 
+// A draft written before the last push doesn't block Submit: it goes to
+// GitHub (as a body note) even when its line is gone from the new diff. A
+// current draft must still fit the diff.
+func TestSubmitOutdatedDraft(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	off := store.Anchor{Path: "a.go", Side: "RIGHT", Line: 99}
+	old, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "x", Source: "you", CommitSHA: strings.Repeat("0", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ae *Error
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false); !errors.As(err, &ae) || ae.Code != "github" {
+		t.Fatalf("want the review sent to GitHub, got %v", err)
+	}
+	cur, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "y", Source: "you", CommitSHA: e.head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{cur.ID}, false); !errors.As(err, &ae) || ae.Code != "bad_anchor" {
+		t.Fatalf("a current draft off the diff: %v", err)
+	}
+}
+
 func TestFileTextAndImages(t *testing.T) {
 	e := newEnv(t, "someone")
 	ctx := context.Background()

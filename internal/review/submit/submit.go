@@ -55,13 +55,17 @@ type Draft struct {
 	Suggestion string
 }
 
+func (d Draft) outdated(head string) bool { return d.CommitSHA != "" && d.CommitSHA != head }
+
 type Request struct {
-	PR           github.PRRef
-	PRNodeID     string
-	Event        string // COMMENT | APPROVE | REQUEST_CHANGES
-	Body         string
-	Drafts       []Draft
-	ExpectedHead string // head SHA the drafts were made against
+	PR       github.PRRef
+	PRNodeID string
+	Event    string // COMMENT | APPROVE | REQUEST_CHANGES
+	Body     string
+	Drafts   []Draft
+	// ExpectedHead is the PR head the caller saw. A draft written on another
+	// commit goes into the review body: its lines may have moved.
+	ExpectedHead string
 	OwnPR        bool
 	// IncludeForeign publishes the comments in the viewer's pending review
 	// that weren't written in LGTMe. Without it Submit returns
@@ -268,15 +272,14 @@ func lockPR(ctx context.Context, ref github.PRRef) (func(), error) {
 
 // Submit posts req.Drafts as one review and submits it:
 //
-//  1. Re-read the PR head; if it isn't ExpectedHead (or a draft was written
-//     on another commit), return ErrHeadMoved.
+//  1. Re-read the PR head; if it isn't ExpectedHead, return ErrHeadMoved.
 //  2. On the viewer's own PR only COMMENT is allowed (ErrOwnPRVerdict).
 //  3. Reconcile with what is already on GitHub (see the package comment).
 //     If every draft is already in a submitted review, return it.
 //  4. Reuse the viewer's pending review, or create one. Delete its stale
 //     threads, update edited ones, and add each remaining draft as a
-//     thread. A draft GitHub can't anchor (thread null, no error) goes into
-//     the review body. The journal is told after the review is known and
+//     thread. A draft written on an older commit, or one GitHub can't
+//     anchor (thread null, no error), goes into the review body. The journal is told after the review is known and
 //     after every draft.
 //  5. If GitHub anchored a new thread on another commit, the head moved
 //     while posting: return ErrHeadMoved and leave the review pending.
@@ -367,6 +370,9 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 				}
 			}
 			item = ItemResult{DraftID: d.ID, ThreadID: th.id, Inline: true}
+		} else if d.outdated(s.head) {
+			item = ItemResult{DraftID: d.ID}
+			notes = append(notes, note(d))
 		} else {
 			item, err = addThread(ctx, gh, res.ReviewID, d, s.head)
 			if err != nil {
@@ -468,11 +474,6 @@ func read(ctx context.Context, gh *github.Client, req Request) (*snapshot, error
 	}
 	if s.head != req.ExpectedHead {
 		return nil, fmt.Errorf("%w (head is %.7s, drafts were written on %.7s)", ErrHeadMoved, s.head, req.ExpectedHead)
-	}
-	for _, d := range req.Drafts {
-		if d.CommitSHA != "" && d.CommitSHA != req.ExpectedHead {
-			return nil, fmt.Errorf("%w (draft %d was written on %.7s, head is %.7s)", ErrHeadMoved, d.ID, d.CommitSHA, s.head)
-		}
 	}
 	if req.PRNodeID != "" && req.PRNodeID != s.prID {
 		return nil, fmt.Errorf("submit: PR node id %s doesn't match %s (%s)", req.PRNodeID, req.PR, s.prID)
@@ -752,7 +753,7 @@ func makePlan(s *snapshot, req Request) plan {
 		d, wanted := drafts[id]
 		_, posted := p.posted[id]
 		_, dup := p.keep[id]
-		if !wanted || posted || dup || th.commit != s.head || !sameAnchor(th, d.Anchor) {
+		if !wanted || posted || dup || d.outdated(s.head) || th.commit != s.head || !sameAnchor(th, d.Anchor) {
 			p.remove = append(p.remove, th)
 			continue
 		}
