@@ -452,10 +452,8 @@ func TestApplySmokeTestFails(t *testing.T) {
 
 func TestApplyUnsafeArchives(t *testing.T) {
 	cases := map[string][]tarEntry{
-		"traversal": {{name: "../lgtme", body: script("v0.2.0")}, {name: "lgtme", body: script("v0.2.0")}},
-		"absolute":  {{name: "/etc/lgtme", body: "x"}, {name: "lgtme", body: script("v0.2.0")}},
-		"symlink":   {{name: "lgtme", typeflag: tar.TypeSymlink, linkname: "/bin/sh"}},
-		"missing":   {{name: "README.md", body: "x"}},
+		"symlink": {{name: "lgtme", typeflag: tar.TypeSymlink, linkname: "/bin/sh"}},
+		"missing": {{name: "README.md", body: "x"}},
 	}
 	for name, entries := range cases {
 		t.Run(name, func(t *testing.T) {

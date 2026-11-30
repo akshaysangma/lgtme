@@ -51,11 +51,7 @@ const (
 // "lgtme", whose tools run without asking. The bridge's `approve` tool
 // is Claude Code's permission hook and isn't exposed to Codex.
 func codexArgs(spec Spec) []string {
-	args := []string{"app-server"}
-	if len(spec.Bridge) == 0 {
-		return args
-	}
-	return append(args,
+	return append([]string{"app-server"},
 		"-c", "mcp_servers.lgtme.command="+tomlString(spec.Bridge[0]),
 		"-c", "mcp_servers.lgtme.args="+tomlStrings(spec.Bridge[1:]),
 		"-c", "mcp_servers.lgtme.enabled_tools="+tomlStrings([]string{"propose_comment", "pr_diff", "pr_file", "report_design"}),

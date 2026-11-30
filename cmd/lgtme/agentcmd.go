@@ -76,7 +76,7 @@ func agentCommand(ctx context.Context, st *store.Store, args []string, out, errO
 	switch {
 	case list:
 		for _, c := range agentCLIs {
-			if c.harness != nil && c.path() != "" {
+			if c.path() != "" {
 				fmt.Fprintln(out, c.id)
 			}
 		}
@@ -157,7 +157,7 @@ func savedAgent(ctx context.Context, st *store.Store) (c agentCLI, saved bool, e
 		return c, false, err
 	}
 	for _, a := range agentCLIs {
-		if a.harness != nil && a.path() != "" && a.build(nil).ID() == id {
+		if a.path() != "" && a.build(nil).ID() == id {
 			return a, true, nil
 		}
 	}

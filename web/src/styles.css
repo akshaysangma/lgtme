@@ -1024,10 +1024,6 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 @media (max-width: 1000px) {
   .wordmark { display: none; }
 }
-/* the Colours button keeps to its icon where the header is tight */
-@media (max-width: 1360px) {
-  [data-act="colours"] .lbl { display: none; }
-}
 
 /* rendered Markdown: the document as it reads, changed blocks marked in the gutter */
 .doc { padding: var(--s-3) var(--s-4) var(--s-4) 0; font: var(--fs-md)/1.6 var(--font-ui); max-width: 980px; }

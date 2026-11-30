@@ -189,9 +189,6 @@ func (l Line) has(side Side, line int) bool {
 
 // find returns the hunk and position of a line on one side, or -1, -1.
 func (f File) find(side Side, line int) (hunk, pos int) {
-	if line <= 0 {
-		return -1, -1
-	}
 	for hi, h := range f.Hunks {
 		for li, l := range h.Lines {
 			if l.has(side, line) {
