@@ -58,6 +58,10 @@ func remote(t *testing.T) (dir, head string) {
 
 const patch = "@@ -1,3 +1,3 @@\n package a\n \n-func A() int { return 1 }\n+func A() int { return 2 }"
 
+// threadCommit, when set, is the commit the fake GitHub anchors new review
+// threads on, as when the PR head moves while a review is posted.
+var threadCommit atomic.Value
+
 func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -72,7 +76,11 @@ func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Serve
 		case strings.Contains(q, "LgtmeAddReview"):
 			io.WriteString(w, `{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_1","url":"https://github.com/o/r/pull/1#pullrequestreview-1","state":"PENDING"}}}}`)
 		case strings.Contains(q, "LgtmeAddThread"):
-			fmt.Fprintf(w, `{"data":{"addPullRequestReviewThread":{"thread":{"id":"PRRT_1","comments":{"nodes":[{"id":"C_1","commit":{"oid":%q}}]}}}}}`, head.Load().(string))
+			commit := head.Load().(string)
+			if c, _ := threadCommit.Load().(string); c != "" {
+				commit = c
+			}
+			fmt.Fprintf(w, `{"data":{"addPullRequestReviewThread":{"thread":{"id":"PRRT_1","comments":{"nodes":[{"id":"C_1","commit":{"oid":%q}}]}}}}}`, commit)
 		case strings.Contains(q, "LgtmeSubmitReview"):
 			io.WriteString(w, `{"data":{"submitPullRequestReview":{"pullRequestReview":{"id":"PRR_1","url":"https://github.com/o/r/pull/1#pullrequestreview-1","state":"COMMENTED"}}}}`)
 		case strings.Contains(q, "viewer { login }"):
@@ -872,6 +880,15 @@ func TestSubmit(t *testing.T) {
 		if d.ID == inline || d.ID == outdated {
 			t.Errorf("draft %d is still a draft after posting", d.ID)
 		}
+	}
+
+	// The head moves while posting: the user hears that a pending review was
+	// left on GitHub, and how many comments to check.
+	threadCommit.Store(strings.Repeat("b", 40))
+	t.Cleanup(func() { threadCommit.Store("") })
+	_, err = e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{add(3, e.head)}, false, "")
+	if !errors.As(err, &ae) || ae.Code != "moved_while_posting" || !strings.Contains(ae.Msg, "left pending on GitHub (https://github.com/o/r/pull/1#pullrequestreview-1), with 1 comment(s)") {
+		t.Errorf("head moved while posting: %v", err)
 	}
 }
 

@@ -1257,6 +1257,9 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if strings.Contains(req.Body, "simulate:head_moved") {
 		return nil, &apiErr{status: http.StatusConflict, code: "head_moved", msg: "the PR has new commits since these drafts were written"}
 	}
+	if strings.Contains(req.Body, "simulate:moved_while_posting") {
+		return nil, &apiErr{status: http.StatusConflict, code: "moved_while_posting", msg: "The PR changed while posting: your review was left pending on GitHub (" + p.URL + "), with 1 comment(s) GitHub may have put on the wrong lines. Reload and submit again: they go into the review body."}
+	}
 	if strings.Contains(req.Body, "simulate:github") {
 		return nil, &apiErr{status: http.StatusBadGateway, code: "github", msg: "GitHub returned 502 Bad Gateway"}
 	}

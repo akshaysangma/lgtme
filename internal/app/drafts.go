@@ -316,6 +316,15 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 			return nil, &Error{Status: http.StatusConflict, Code: "foreign_pending", Msg: fmt.Sprintf(
 				"Your pending review on GitHub already has %d comment(s) you wrote there. Submit again including them, or remove them on GitHub first.", fe.Count),
 				Details: foreignDetails(fe)}
+		case errors.Is(err, submit.ErrHeadMoved) && res != nil && res.URL != "":
+			moved := 0
+			for _, it := range res.Items {
+				if it.Error != "" {
+					moved++
+				}
+			}
+			return nil, errf(http.StatusConflict, "moved_while_posting",
+				"The PR changed while posting: your review was left pending on GitHub (%s), with %d comment(s) GitHub may have put on the wrong lines. Reload and submit again: they go into the review body.", res.URL, moved)
 		case errors.Is(err, submit.ErrHeadMoved):
 			return nil, errf(http.StatusConflict, "head_moved", "The PR has new commits since these drafts were written. Reload and re-check them.")
 		case errors.Is(err, submit.ErrOwnPRVerdict):
