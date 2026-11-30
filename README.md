@@ -74,7 +74,7 @@ puts the problem better than I can.)
   types, signatures and the call flow, each linked to its lines.
 - **Helps you read:** code colours, split view, rendered Markdown, keyboard
   navigation, "viewed" progress, and tests, docs and generated files hidden
-  until you want them (hand-written code never is).
+  until you want them.
 - **Several reviews at once:** each PR keeps its own conversation, and you can
   carry one on in your own terminal.
 

@@ -394,18 +394,31 @@ export function inline(s: string): ComponentChildren[] {
 // A fenced code block: an opening fence line, then up to a closing fence of the same kind (or the end).
 const FENCED = /(^|\n) {0,3}(`{3,}|~{3,})[^\n`]*(?=\n|$)(?:\n[\s\S]*?)?(?:\n {0,3}\2[`~]*[ \t]*(?=\n|$)|$)/g;
 const CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
-const SPAN_OR_COMMENT = /(`+)(?!`)[\s\S]*?[^`]\1(?!`)|<!--[\s\S]*?-->/g;
+const COMMENT = /<!--[\s\S]*?-->/g;
 
-/** Replaces each closed HTML comment outside code with by(comment). */
+/** Replaces each closed HTML comment outside code with by(comment): fences,
+ * code spans and comments are taken in order, whichever starts first. */
 function dropComments(s: string, by: (comment: string) => string): string {
-  const prose = (p: string) => p.replace(SPAN_OR_COMMENT, (m) => (m.startsWith("<!--") ? by(m) : m));
+  const res = [COMMENT, FENCED, CODE_SPAN].map((r) => new RegExp(r.source, "g"));
+  const next: (RegExpExecArray | null | undefined)[] = [undefined, undefined, undefined];
   let out = "";
-  let last = 0;
-  for (const m of s.matchAll(FENCED)) {
-    out += prose(s.slice(last, m.index)) + m[0];
-    last = m.index! + m[0].length;
+  let i = 0;
+  for (;;) {
+    let best = -1;
+    res.forEach((re, k) => {
+      if (next[k] !== null && (next[k] === undefined || next[k]!.index < i)) {
+        re.lastIndex = i;
+        next[k] = re.exec(s);
+      }
+      const m = next[k];
+      if (m && (best < 0 || m.index < next[best]!.index)) best = k;
+    });
+    if (best < 0) break;
+    const m = next[best]!;
+    out += s.slice(i, m.index) + (best === 0 ? by(m[0]) : m[0]);
+    i = m.index + m[0].length;
   }
-  return out + prose(s.slice(last));
+  return out + s.slice(i);
 }
 
 /** Markdown markup off prose (not code): links, headings, quotes, and emphasis markers that are emphasis. */

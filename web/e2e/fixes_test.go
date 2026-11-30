@@ -597,11 +597,11 @@ func TestViewedFollowsTheDiff(t *testing.T) {
 func TestMarkdownComments(t *testing.T) {
 	h := quick(t, "md-comments", devserver.Options{}, "dark", "")
 	id := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/fetch.go", FileLevel: true}, "Comments?",
-		"HTML comments start with `<!--` and end with `-->`.\n\n```html\n<!-- header -->\n<p>x</p>\n```\n\nVisible<!-- hidden --> text.")
+		"HTML comments start with `<!--` and end with `-->`.\n\n```html\n<!-- header -->\n<p>x</p>\n```\n\nVisible<!-- hidden --> text.\n\n<!--\nExample:\n```sh\nmake test\n```\n-->\nEnd.")
 	h.open("acme/payments/482")
 	th := `[data-thread="` + id + `"]`
 	h.waitJS("thread", fmt.Sprintf(`document.querySelector(%q)`, th+" .mini-open"))
-	if got := h.text(th + " .mini-open .muted"); got != " · HTML comments start with <!-- and end with -->. [code] Visible text." {
+	if got := h.text(th + " .mini-open .muted"); got != " · HTML comments start with <!-- and end with -->. [code] Visible text. End." {
 		t.Errorf("preview %q", got)
 	}
 	h.click(th + " .mini-open")
@@ -613,7 +613,7 @@ func TestMarkdownComments(t *testing.T) {
 			t.Errorf("answer lacks %q: %q", want, got)
 		}
 	}
-	if strings.Contains(got, "hidden") {
+	if strings.Contains(got, "hidden") || strings.Contains(got, "make test") || !strings.Contains(got, "End.") {
 		t.Errorf("a closed comment shows: %q", got)
 	}
 	h.noConsoleErrors()
