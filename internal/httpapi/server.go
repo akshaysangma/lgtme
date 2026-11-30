@@ -266,7 +266,7 @@ func canonical(ref github.PRRef) github.PRRef {
 
 func prRef(r *http.Request) (github.PRRef, error) {
 	n, err := strconv.Atoi(r.PathValue("number"))
-	ref, perr := github.ParsePRRef(r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number"))
+	ref, perr := github.ParsePRInput(r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number"))
 	if err != nil || perr != nil || n <= 0 {
 		return github.PRRef{}, &app.Error{Status: http.StatusBadRequest, Code: "bad_pr", Msg: "Invalid PR reference"}
 	}
@@ -316,7 +316,7 @@ func (s *Server) handleCLIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if ref, err := github.ParsePRRef(req.PR); err == nil && req.LaunchDir != "" {
+	if ref, err := github.ParsePRInput(req.PR); err == nil && req.LaunchDir != "" {
 		s.App.SetLaunchDir(canonical(ref).Key(), req.LaunchDir)
 	} else if req.PR == "" && req.LaunchDir != "" {
 		s.App.SetDefaultLaunchDir(req.LaunchDir)
@@ -661,12 +661,13 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Body           string  `json:"body"`
 		DraftIDs       []int64 `json:"draftIds"`
 		IncludeForeign bool    `json:"includeForeign"`
+		HeadSHA        string  `json:"headSha"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	res, err := s.App.Submit(r.Context(), ref, req.Event, req.Body, req.DraftIDs, req.IncludeForeign)
+	res, err := s.App.Submit(r.Context(), ref, req.Event, req.Body, req.DraftIDs, req.IncludeForeign, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return

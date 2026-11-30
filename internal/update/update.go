@@ -423,7 +423,7 @@ func checksumFor(sums []byte, name string) (string, error) {
 }
 
 // extractBinary returns the contents of the regular file `name` at the root of
-// a tar.gz. Any entry with an absolute or escaping path fails the archive.
+// a tar.gz. Nothing is written by an entry's name, so other entries are skipped.
 func extractBinary(archive []byte, name string) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
@@ -438,13 +438,6 @@ func extractBinary(archive []byte, name string) ([]byte, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("reading archive: %w", err)
-		}
-		p := strings.TrimSuffix(strings.TrimPrefix(h.Name, "./"), "/")
-		if p == "" {
-			p = "."
-		}
-		if !fs.ValidPath(p) || strings.Contains(h.Name, `\`) {
-			return nil, fmt.Errorf("archive entry %q has an unsafe path", h.Name)
 		}
 		if path.Clean(h.Name) != name {
 			continue

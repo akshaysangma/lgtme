@@ -55,13 +55,17 @@ type Draft struct {
 	Suggestion string
 }
 
+func (d Draft) outdated(head string) bool { return d.CommitSHA != "" && d.CommitSHA != head }
+
 type Request struct {
-	PR           github.PRRef
-	PRNodeID     string
-	Event        string // COMMENT | APPROVE | REQUEST_CHANGES
-	Body         string
-	Drafts       []Draft
-	ExpectedHead string // head SHA the drafts were made against
+	PR       github.PRRef
+	PRNodeID string
+	Event    string // COMMENT | APPROVE | REQUEST_CHANGES
+	Body     string
+	Drafts   []Draft
+	// ExpectedHead is the PR head the caller saw. A draft written on another
+	// commit goes into the review body: its lines may have moved.
+	ExpectedHead string
 	OwnPR        bool
 	// IncludeForeign publishes the comments in the viewer's pending review
 	// that weren't written in LGTMe. Without it Submit returns
@@ -89,17 +93,6 @@ type Result struct {
 	Items                []ItemResult
 	BodyNotes            int
 }
-
-// Journal is persisted by the caller, so a crash can resume.
-type Journal interface {
-	ReviewStarted(reviewID string) error
-	ItemDone(r ItemResult) error
-}
-
-type nopJournal struct{}
-
-func (nopJournal) ReviewStarted(string) error { return nil }
-func (nopJournal) ItemDone(ItemResult) error  { return nil }
 
 var (
 	ErrHeadMoved    = errors.New("the PR has new commits since these drafts were written")
@@ -194,6 +187,12 @@ const maxForeignListed = 20
 
 func marker(id int64) string { return fmt.Sprintf("<!-- lgtme:draft:%d -->", id) }
 
+// bodyMarker identifies a review without drafts, which has no draft marker
+// to find it by after a lost response.
+func bodyMarker(req Request) string {
+	return fmt.Sprintf("<!-- lgtme:review:%s:%s -->", req.Event, req.ExpectedHead)
+}
+
 var markerRE = regexp.MustCompile(`<!-- lgtme:draft:(\d+) -->`)
 
 // draftID returns the draft of a comment body: its last marker, the one
@@ -268,23 +267,22 @@ func lockPR(ctx context.Context, ref github.PRRef) (func(), error) {
 
 // Submit posts req.Drafts as one review and submits it:
 //
-//  1. Re-read the PR head; if it isn't ExpectedHead (or a draft was written
-//     on another commit), return ErrHeadMoved.
+//  1. Re-read the PR head; if it isn't ExpectedHead, return ErrHeadMoved.
 //  2. On the viewer's own PR only COMMENT is allowed (ErrOwnPRVerdict).
 //  3. Reconcile with what is already on GitHub (see the package comment).
-//     If every draft is already in a submitted review, return it.
+//     If every draft is already in a submitted review (for a review without
+//     drafts: the latest, if it has the same body, event and head), return it.
 //  4. Reuse the viewer's pending review, or create one. Delete its stale
 //     threads, update edited ones, and add each remaining draft as a
-//     thread. A draft GitHub can't anchor (thread null, no error) goes into
-//     the review body. The journal is told after the review is known and
-//     after every draft.
+//     thread. A draft written on an older commit, or one GitHub can't
+//     anchor (thread null, no error), goes into the review body.
 //  5. If GitHub anchored a new thread on another commit, the head moved
 //     while posting: return ErrHeadMoved and leave the review pending.
 //  6. Submit the review with the body and notes.
 //
 // When a write fails, the error is returned with the partial result;
 // calling Submit again continues without duplicating anything.
-func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error) {
+func Submit(ctx context.Context, gh *github.Client, req Request) (*Result, error) {
 	switch req.Event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
@@ -292,9 +290,6 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 	}
 	if req.ExpectedHead == "" {
 		return nil, errors.New("submit: the expected head commit is required")
-	}
-	if j == nil {
-		j = nopJournal{}
 	}
 	seen := map[int64]bool{}
 	for _, d := range req.Drafts {
@@ -323,8 +318,8 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 			return nil, err
 		}
 		p = makePlan(s, req)
-		if len(req.Drafts) > 0 && len(p.posted) == len(req.Drafts) {
-			return alreadySubmitted(s, p, req, j)
+		if p.latest >= 0 && len(p.posted) == len(req.Drafts) {
+			return alreadySubmitted(s, p, req), nil
 		}
 		if s.pending != nil {
 			break
@@ -344,9 +339,6 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 		return nil, &ForeignPendingError{ReviewURL: s.pending.URL, Count: len(s.foreign), Comments: s.foreign[:n:n]}
 	}
 	res.ReviewID, res.URL = s.pending.ID, s.pending.URL
-	if err := j.ReviewStarted(res.ReviewID); err != nil {
-		return res, fmt.Errorf("journal: %w", err)
-	}
 
 	for _, th := range p.remove {
 		if err := deleteComment(ctx, gh, th.commentID); err != nil {
@@ -367,6 +359,9 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 				}
 			}
 			item = ItemResult{DraftID: d.ID, ThreadID: th.id, Inline: true}
+		} else if d.outdated(s.head) {
+			item = ItemResult{DraftID: d.ID}
+			notes = append(notes, note(d))
 		} else {
 			item, err = addThread(ctx, gh, res.ReviewID, d, s.head)
 			if err != nil {
@@ -378,9 +373,6 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 		}
 		headMoved = headMoved || item.Error != ""
 		res.Items = append(res.Items, item)
-		if err := j.ItemDone(item); err != nil {
-			return res, fmt.Errorf("journal: %w", err)
-		}
 	}
 	res.BodyNotes = countNotes(res.Items)
 	if headMoved {
@@ -388,7 +380,7 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 	}
 
 	// 6. Submit.
-	rev, err := submitReview(ctx, gh, res.ReviewID, req.Event, reviewBody(req.Body, notes))
+	rev, err := submitReview(ctx, gh, res.ReviewID, req.Event, submittedBody(req, notes))
 	if err != nil {
 		// The submit may have been applied with the response lost: if the
 		// review is no longer pending, it went through.
@@ -406,22 +398,15 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 }
 
 // alreadySubmitted is the result when every draft is in a submitted review.
-func alreadySubmitted(s *snapshot, p plan, req Request, j Journal) (*Result, error) {
+func alreadySubmitted(s *snapshot, p plan, req Request) *Result {
 	rev := s.submitted[p.latest]
 	res := &Result{ReviewID: rev.ID, URL: rev.URL, State: rev.State}
-	if err := j.ReviewStarted(rev.ID); err != nil {
-		return res, fmt.Errorf("journal: %w", err)
-	}
 	for _, d := range req.Drafts {
 		at := p.posted[d.ID]
-		item := ItemResult{DraftID: d.ID, ThreadID: at.threadID, Inline: at.threadID != "", AlreadyPosted: true}
-		res.Items = append(res.Items, item)
-		if err := j.ItemDone(item); err != nil {
-			return res, fmt.Errorf("journal: %w", err)
-		}
+		res.Items = append(res.Items, ItemResult{DraftID: d.ID, ThreadID: at.threadID, Inline: at.threadID != "", AlreadyPosted: true})
 	}
 	res.BodyNotes = countNotes(res.Items)
-	return res, nil
+	return res
 }
 
 func countNotes(items []ItemResult) int {
@@ -468,11 +453,6 @@ func read(ctx context.Context, gh *github.Client, req Request) (*snapshot, error
 	}
 	if s.head != req.ExpectedHead {
 		return nil, fmt.Errorf("%w (head is %.7s, drafts were written on %.7s)", ErrHeadMoved, s.head, req.ExpectedHead)
-	}
-	for _, d := range req.Drafts {
-		if d.CommitSHA != "" && d.CommitSHA != req.ExpectedHead {
-			return nil, fmt.Errorf("%w (draft %d was written on %.7s, head is %.7s)", ErrHeadMoved, d.ID, d.CommitSHA, s.head)
-		}
 	}
 	if req.PRNodeID != "" && req.PRNodeID != s.prID {
 		return nil, fmt.Errorf("submit: PR node id %s doesn't match %s (%s)", req.PRNodeID, req.PR, s.prID)
@@ -719,7 +699,7 @@ type plan struct {
 	posted map[int64]postedAt // in a submitted review
 	keep   map[int64]thread   // pending threads still matching their draft (body aside)
 	remove []thread           // pending threads to delete
-	latest int                // the most recent submitted review holding a posted draft
+	latest int                // the latest submitted review holding a posted draft, or this body-only review
 }
 
 func makePlan(s *snapshot, req Request) plan {
@@ -738,6 +718,13 @@ func makePlan(s *snapshot, req Request) plan {
 		p.posted[d.ID] = at
 		p.latest = max(p.latest, at.review)
 	}
+	// A review without drafts is already posted only if it is the viewer's
+	// latest: an earlier one with the same body may have been followed by
+	// another verdict that this one now replaces, or dismissed.
+	if n := len(s.submitted); len(req.Drafts) == 0 && n > 0 && s.submitted[n-1].State != "DISMISSED" &&
+		normalize(s.submitted[n-1].Body) == normalize(submittedBody(req, nil)) {
+		p.latest = n - 1
+	}
 	if s.pending == nil {
 		return p
 	}
@@ -752,7 +739,7 @@ func makePlan(s *snapshot, req Request) plan {
 		d, wanted := drafts[id]
 		_, posted := p.posted[id]
 		_, dup := p.keep[id]
-		if !wanted || posted || dup || th.commit != s.head || !sameAnchor(th, d.Anchor) {
+		if !wanted || posted || dup || d.outdated(s.head) || th.commit != s.head || !sameAnchor(th, d.Anchor) {
 			p.remove = append(p.remove, th)
 			continue
 		}
@@ -980,6 +967,13 @@ func note(d Draft) string {
 		body += "\n\n" + suggestion(d.Suggestion, false)
 	}
 	return fmt.Sprintf("**`%s`**\n\n%s\n\n%s", location(d.Anchor), body, marker(d.ID))
+}
+
+func submittedBody(req Request, notes []string) string {
+	if len(req.Drafts) == 0 {
+		return strings.TrimSpace(strings.TrimSpace(req.Body) + "\n\n" + bodyMarker(req))
+	}
+	return reviewBody(req.Body, notes)
 }
 
 func reviewBody(body string, notes []string) string {

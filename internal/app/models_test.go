@@ -350,8 +350,8 @@ func (s modeSession) PermissionMode() string { return s.mode }
 // answer) doesn't erase it.
 func TestNoteMode(t *testing.T) {
 	e := newEnv(t, "someone")
-	e.app.noteMode(modeSession{mode: "acceptEdits"})
-	e.app.noteMode(modeSession{})
+	e.app.noteMode(e.h, modeSession{mode: "acceptEdits"})
+	e.app.noteMode(e.h, modeSession{})
 	e.restart(t)
 	if m := e.app.Agent().PermissionMode; m != "acceptEdits" {
 		t.Fatalf("mode = %q", m)

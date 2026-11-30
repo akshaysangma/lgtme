@@ -198,6 +198,12 @@ func TestResolveHomeAgentConfig(t *testing.T) {
 			run(t, clone, "add", ".")
 			run(t, clone, "commit", "-qm", "local")
 		}, "differs from origin/main"},
+		{"committed nested AGENTS.override.md", func(t *testing.T, clone string) {
+			os.MkdirAll(filepath.Join(clone, "pkg"), 0o755)
+			os.WriteFile(filepath.Join(clone, "pkg", "AGENTS.override.md"), []byte("x"), 0o644)
+			run(t, clone, "add", ".")
+			run(t, clone, "commit", "-qm", "local")
+		}, "differs from origin/main"},
 		{"committed .mcp.json", func(t *testing.T, clone string) {
 			os.WriteFile(filepath.Join(clone, ".mcp.json"), []byte("{}"), 0o644)
 			run(t, clone, "add", ".")

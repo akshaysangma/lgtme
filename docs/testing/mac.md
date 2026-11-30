@@ -67,7 +67,8 @@ And from a checkout:
 go test -tags live -count=1 -run 'LiveCodex' -v ./internal/agent/
 ```
 
-- [ ] Each one answers a question and asks before running a command.
+- [ ] Each one answers a question, and asks before running a command when your own
+  settings for it say to.
 
 ## What to send back
 

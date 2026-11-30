@@ -74,7 +74,7 @@ puts the problem better than I can.)
   types, signatures and the call flow, each linked to its lines.
 - **Helps you read:** code colours, split view, rendered Markdown, keyboard
   navigation, "viewed" progress, and tests, docs and generated files hidden
-  until you want them (code that runs is never hidden).
+  until you want them.
 - **Several reviews at once:** each PR keeps its own conversation, and you can
   carry one on in your own terminal.
 
@@ -151,8 +151,7 @@ its own provider, as it does in your terminal.
 
 ## Status
 
-LGTMe is young: v0.2.0 is its second release, and I use it to review its own
-pull requests. Things will change, and I'd love to hear what gets in your way.
+LGTMe is young, and I use it to review its own pull requests. Things will change, and I'd love to hear what gets in your way.
 
 OpenCode works as an agent now. OpenAI's Codex CLI is wired up and tested
 against fakes, but not yet tried against the real CLI, so treat it as

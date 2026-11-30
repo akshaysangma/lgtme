@@ -57,7 +57,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Feature | Priority |
 |---|---|
 | **One persistent Claude Code session per PR**: reopening the PR resumes the same conversation | MVP |
-| Runs your real local agent CLI (Claude Code; OpenCode via ACP; Codex via its own `codex app-server` protocol; chosen with `LGTME_AGENT`; built, Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
+| Runs your real local agent CLI (Claude Code; OpenCode via ACP; Codex via its own `codex app-server` protocol; chosen at install, on the home page or with `lgtme agent`, and `LGTME_AGENT` overrides it; built, Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
 | Each question carries the selection: file, side, line range, the code, and the PR context | MVP |
 | Quick questions: *Is this necessary?*, *Overengineered?*, *Error cases covered?*, *Tests cover this?*, *Security risk?*, *Simpler alternative?* (editable list) | MVP |
 | Questions about the whole PR or a whole file, with no selection | MVP |
@@ -65,7 +65,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Stop button (interrupts Claude cleanly) | MVP |
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
-| Permissions: the agent runs with your own CLI permission settings and full environment, like a session in your terminal; whenever it would ask you, the request shows in the thread with the full command or input, to allow once or deny. LGTMe adds no rules of its own | MVP |
+| Permissions: the agent runs with your own CLI permission settings and full environment, like a session in your terminal; whenever it would ask you, the request shows in the thread with the full command (long file contents and tool input are shortened), to allow once or deny. LGTMe adds no rules of its own | MVP |
 | Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode and Codex report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
 | Effort picker per PR | v1 |
 | On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |
@@ -82,7 +82,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |
 | Drafts shown in the diff as pending comments | MVP |
 | Suggested changes (GitHub ```` ```suggestion ```` blocks) | Done |
-| Drafts kept across restarts and across new pushes to the PR (marked **outdated** if the code changed) | MVP |
+| Drafts kept across restarts and across new pushes to the PR (marked **outdated** after a new push; they go into the review body) | MVP |
 
 ## 6. Submitting the review
 | Feature | Priority |
@@ -109,9 +109,9 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | Phase 2 |
 | **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click. Shown as a small diff on the finding and the draft, editable before posting; posted as a suggestion only where GitHub can apply it (lines in the PR's new version), otherwise as plain text in the comment | Done |
 | **Author mode:** on your own PR, **Discuss with AI** on each posted review comment (read-only, like a reviewer's thread); then **Make a plan** across the discussed comments; the agent applies it in the PR worktree only after you approve the plan; you review the diff and confirm the push. The plan can also be copied to apply elsewhere | Phase 2 |
-| Drafts on code that changed are marked **outdated, never lost** | MVP |
+| Drafts written before a new push are marked **outdated, never lost** | MVP |
 | Clear message when Claude fails (including the usage limit) | MVP |
-| New commits mid-review: move the worktree and tell the agent; drafts on changed lines marked outdated | MVP |
+| New commits mid-review: move the worktree and tell the agent; earlier drafts marked outdated | MVP |
 | New commits mid-review: banner and full re-anchoring UI for threads and drafts | Phase 2 |
 | Usage-limit display with reset time and queued questions | Phase 2 |
 | **Why did CI fail?** Claude reads the failing job's log on your PRs | Phase 2 |

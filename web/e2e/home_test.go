@@ -197,6 +197,13 @@ func TestHomeAgentCard(t *testing.T) {
 	if modes != "(settings),acceptEdits,auto,bypassPermissions,manual,dontAsk,plan = (settings)" {
 		t.Errorf("modes %s", modes)
 	}
+	var labels string
+	h.eval(`[...document.querySelectorAll('#mode-choice option')].map(o => o.textContent).join("|")`, &labels)
+	for _, want := range []string{"bypassPermissions (allows everything)", "dontAsk (denies unless allowed)"} {
+		if !strings.Contains(labels, want) {
+			t.Errorf("mode labels %s lack %q", labels, want)
+		}
+	}
 	var opts string
 	h.eval(`[...document.querySelectorAll('#default-model option')].map(o => o.value || "(agent)").join(",") + " = " + (document.getElementById('default-model').value || "(agent)")`, &opts)
 	if opts != "(agent),sonnet,opus,haiku = (agent)" {

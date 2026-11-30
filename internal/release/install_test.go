@@ -1161,12 +1161,12 @@ func TestInstallAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("anonymous private", func(t *testing.T) {
+	t.Run("anonymous, repo not visible", func(t *testing.T) {
 		t.Parallel()
 		f := newFakeGitHub(t, private)
 		f.release("v0.2.0")
 		for _, args := range [][]string{nil, {"--channel", "rc"}, {"--version", "v0.2.0"}} {
-			r := f.install(t, installOpts{args: args}).fails(t, "The repository is private for now", "gh auth login")
+			r := f.install(t, installOpts{args: args}).fails(t, "wasn't found on GitHub. Check LGTME_REPO", "gh auth login")
 			notInstalled(t, r.bin)
 		}
 	})

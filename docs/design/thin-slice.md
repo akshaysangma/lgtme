@@ -61,7 +61,8 @@ type Spec struct {
   time a session opens), else Claude Code. A session opened with another agent or mode is
   reopened on the PR's next question, resuming that agent's conversation. `lgtme doctor` lists
   every row (Claude Code, OpenCode, Codex) with path and version, and for Codex
-  whether `codex login status` says it is logged in.
+  whether `codex login status` says it is logged in; the agent the server would use fails the
+  check when it isn't installed or logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
   (no client fs or terminal), `session/new` with `cwd` = `Spec.Cwd` and LGTMe's bridge in
   `mcpServers`, `additionalDirectories: [worktree]` when advertised, `session/resume` when
@@ -151,8 +152,8 @@ not verified yet**: run `go test -tags live -run LiveCodex -v ./internal/agent/`
 where `codex login` has been done.
 
 - **Process:** one `codex app-server` per PR session, started in the agent folder
-  (`Spec.Cwd`, never the worktree), in its own process group, with the agent environment
-  (no GitHub tokens; `CODEX_*`, `OPENAI_*`, `AZURE_OPENAI_*`, `AWS_*` kept). The reader never
+  (`Spec.Cwd`, never the worktree), in its own process group, with your whole environment,
+  as in a terminal (`claude.AgentEnv`). The reader never
   blocks (notifications are queued); Close sends stdin EOF, then SIGTERM, then SIGKILL; a stop
   that Codex ignores for 5 s kills it. Exit → `ErrSessionDead` (the app resumes the thread).
 - **Flow:** `initialize` → `initialized` → `account/read` → `thread/start {cwd,
@@ -169,8 +170,8 @@ where `codex login` has been done.
   `enabled_tools=["propose_comment","pr_diff","pr_file","report_design"]` (the bridge's `approve` tool is
   Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
   servers still load, as with every agent.
-- **Permissions:** LGTMe sends no `approvalPolicy` or `sandbox`: the user's own
-  `~/.codex/config.toml` (and profile) apply, and the thread's `approvalPolicy` and `sandbox`
+- **Permissions:** LGTMe sends no `sandbox`, and an `approvalPolicy` only when one is chosen in
+  LGTMe; otherwise the user's own `~/.codex/config.toml` (and profile) apply, and the thread's `approvalPolicy` and `sandbox`
   from `thread/start` are reported as the permission mode ("approval on-request, sandbox
   workspace-write"). Approval requests go to `Spec.Approve`, one card per request:
   `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
@@ -273,15 +274,11 @@ type ItemResult struct {
     Error         string // the thread was anchored on another commit than ExpectedHead
 }
 type Result struct { ReviewID, URL, State string; Items []ItemResult; BodyNotes int } // BodyNotes: items not inline
-type Journal interface {                       // persisted by the caller, so a crash can resume
-    ReviewStarted(reviewID string) error
-    ItemDone(r ItemResult) error
-}
 var ErrHeadMoved = errors.New("the PR has new commits since these drafts were written")
 var ErrOwnPRVerdict = errors.New("GitHub doesn't allow approving or requesting changes on your own PR")
 type ForeignComment struct { Path string; Line int; Body string } // Body shortened; Line 0 = file-level
 type ForeignPendingError struct { ReviewURL string; Count int; Comments []ForeignComment } // first 20
-func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error)
+func Submit(ctx context.Context, gh *github.Client, req Request) (*Result, error)
 ```
 Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are serialised in-process.
 1. Re-read the PR head; if it ≠ `ExpectedHead` → `ErrHeadMoved` (mapping comes in M5).
@@ -292,7 +289,9 @@ Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are seria
    - A draft whose marker **and text** are in a submitted review (a submit whose response was
      lost) is not posted again: its item has `AlreadyPosted`. The text must match because
      draft IDs can be reused after a posted draft is deleted. If **every** draft is already
-     posted, return that review (URL, state) without writing anything.
+     posted, return that review (URL, state) without writing anything. A review without
+     drafts ends its body with `<!-- lgtme:review:<event>:<head> -->` and is found the same
+     way, by its whole body.
    - Reuse the viewer's PENDING review (`reviews(states:[PENDING])`). A thread carrying a
      requested draft's marker is kept: `updatePullRequestReviewComment` if the draft's text
      changed; deleted and re-added if its anchor or commit no longer match. Threads for drafts
@@ -305,7 +304,6 @@ Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are seria
 4. Each remaining draft: `addPullRequestReviewThread{pullRequestReviewId, path, line, side,
    startLine?, startSide?, subjectType LINE|FILE, body + "\n\n<!-- lgtme:draft:<id> -->"}`.
    `thread == null` (no error) → not inline: add `path:Lx–Ly` + body to the review body notes.
-   Call `Journal.ItemDone` after every item (already-posted ones too).
 5. If a new thread's `commit.oid` ≠ head (the head moved while posting) → `ErrHeadMoved` with the
    partial result; the review stays pending and the next call reconciles it.
 6. `submitPullRequestReview{pullRequestReviewId, event, body (+ notes)}`; return URL. If it fails,
@@ -355,7 +353,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `GET /api/prs/{o}/{r}/{n}/file?path=…&side=new\|old` | → `{text}`: a PR file's text in the PR or at the merge base (UTF-8, ≤ 1 MB), for rendering Markdown |
 | `GET /api/prs/{o}/{r}/{n}/highlight?path=…` | → `{old?, new?, skip?}`: code colours of a file's diff lines. The whole file is tokenized with Chroma at the merge base and the head, then only the diff's lines are kept: `old` has the removed lines, `new` the added and context lines, each `{line: [role, length, role, length…]}` with lengths in UTF-16 units, neighbouring runs of a role merged and a trailing plain run left out. Roles: 0 plain, 1 keyword, 2 string, 3 comment, 4 number or constant, 5 type, 6 function, 7 tag or attribute. Nothing is coloured (`skip` says why) for lock files, generated and minified code, files over 1 MB or 10,000 lines and unknown languages; lines over 1,000 characters stay plain. Cached by merge base, head and path. `503 preparing` until the checkout is ready at the current head |
 | `GET /api/prs/{o}/{r}/{n}/image?path=…` | → image bytes (PNG, JPEG, GIF, WebP only; no SVG), from the PR checkout; the UI fetches with its token and shows a `blob:` URL |
-| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
+| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?, headSha?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved` (also when `headSha` isn't the current head), `moved_while_posting` (GitHub put a new thread on another commit: the review was left pending; the message gives its URL and how many comments to check), `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
 
 ```ts
 PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headSha, isOwn, body, viewer},
@@ -379,7 +377,7 @@ ModelState = {model,                             // what the next question uses;
               source: "pr"|"env"|"default"|"agent", default, env?, agentDefault?,
               active?,                           // the model the open session reports
               available: {id, name?, description?}[], custom,   // custom: other names may be typed
-              switch?: "live"|"resume"|"new"|"none", error?,    // what a switch does; why a model was refused
+              switch?: "live"|"resume"|"none", error?,    // what a switch does; why a model was refused
               resumeKeepsModel?}                 // a resume with no model keeps the last one (Claude Code)
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?,
               state: "pending"|"allowed"|"denied"|"cancelled"}
@@ -526,7 +524,7 @@ card to allow once or deny (see "One approval path").
   filter combobox when there are more than 8; a typed-in model the list lacks is shown too),
   ↑ ↓ Home End move, Enter/Space choose, Esc and outside clicks close and focus returns to the
   chip; keys typed inside never reach the page shortcuts. Below: an Other field when `custom`, the
-  switch note (warning for `new` and `none`), "the answer being written keeps its model" while
+  switch note (warning for `none`), "the answer being written keeps its model" while
   busy, the last refusal, "Default: …" with "Use as default" and (for a PR's own choice) "Follow
   default", and a note when `LGTME_AGENT_MODEL` replaces the default. Answers show their model in
   the footer.
@@ -539,7 +537,8 @@ reports it (no picker; a chip after the pill names Claude Code modes that ask le
   in LGTMe's checkout can be lost when the PR updates; make real fixes in your own clone."). The command is
   `cd '<agent folder>' && claude --resume <id> --settings '{"permissions":{"additionalDirectories":["<PR checkout>"]}}'`
   (never `--add-dir`, which would load the PR's skills and agent config) or
-  `cd '<agent folder>' && opencode -s <id>`; Codex gets the panel without it until its
+  `cd '<agent folder>' && opencode -s <id>` (the binary's path instead of its name when PATH
+  wouldn't find the one LGTMe runs); Codex gets the panel without it until its
   resume command is confirmed live (#50). Copy is `aria-disabled` while an answer streams or waits
   (title "wait for the answer to finish"). Copy first calls `POST …/terminal`; only when that succeeds
   is the command copied and the thread of the PR's latest message marked "Continued in terminal at

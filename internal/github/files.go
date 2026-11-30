@@ -39,11 +39,7 @@ func (c *Client) PRFiles(ctx context.Context, ref PRRef) ([]diff.File, error) {
 			return nil, err
 		}
 		for _, rf := range batch {
-			f, err := toDiffFile(rf)
-			if err != nil {
-				return nil, err
-			}
-			files = append(files, f)
+			files = append(files, toDiffFile(rf))
 		}
 		if len(batch) < filesPerPage {
 			break
@@ -55,7 +51,7 @@ func (c *Client) PRFiles(ctx context.Context, ref PRRef) ([]diff.File, error) {
 	return files, nil
 }
 
-func toDiffFile(rf restFile) (diff.File, error) {
+func toDiffFile(rf restFile) diff.File {
 	f := diff.File{
 		Path:      rf.Filename,
 		PrevPath:  rf.PreviousFilename,
@@ -84,5 +80,5 @@ func toDiffFile(rf restFile) (diff.File, error) {
 	default:
 		f.TooLarge = true
 	}
-	return f, nil
+	return f
 }

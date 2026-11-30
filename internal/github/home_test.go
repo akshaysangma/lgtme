@@ -24,6 +24,7 @@ func TestParsePRInput(t *testing.T) {
 		"http://www.github.com/acme/payments/pull/9":           {Owner: "acme", Repo: "payments", Number: 9},
 		"github.com/acme/payments/pull/9":                      {Owner: "acme", Repo: "payments", Number: 9},
 		"<https://github.com/acme/payments/pull/9>":            {Owner: "acme", Repo: "payments", Number: 9},
+		"a.b/c-d#1": {Owner: "a.b", Repo: "c-d", Number: 1},
 	}
 	for in, want := range ok {
 		got, err := ParsePRInput(in)
@@ -35,7 +36,7 @@ func TestParsePRInput(t *testing.T) {
 		"", "acme/payments", "acme/payments#0", "acme/payments#-1", "../etc#1", "acme/..#1",
 		"https://github.com/acme/payments/issues/4", "https://evil.example/acme/payments/pull/4",
 		"https://github.com.evil.example/acme/payments/pull/4", "https://github.com/acme/payments/pull/12abc",
-		"acme/payments#4 extra", "a/b/c#1",
+		"acme/payments#4 extra", "a/b/c#1", "./x#1",
 	} {
 		if r, err := ParsePRInput(in); err == nil {
 			t.Errorf("ParsePRInput(%q) = %+v, want an error", in, r)

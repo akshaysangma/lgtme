@@ -58,6 +58,10 @@ func remote(t *testing.T) (dir, head string) {
 
 const patch = "@@ -1,3 +1,3 @@\n package a\n \n-func A() int { return 1 }\n+func A() int { return 2 }"
 
+// threadCommit, when set, is the commit the fake GitHub anchors new review
+// threads on, as when the PR head moves while a review is posted.
+var threadCommit atomic.Value
+
 func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -68,6 +72,17 @@ func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Serve
 		body, _ := io.ReadAll(r.Body)
 		q := string(body)
 		switch {
+		// The review mutations Submit sends (its reads find nothing posted yet).
+		case strings.Contains(q, "LgtmeAddReview"):
+			io.WriteString(w, `{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_1","url":"https://github.com/o/r/pull/1#pullrequestreview-1","state":"PENDING"}}}}`)
+		case strings.Contains(q, "LgtmeAddThread"):
+			commit := head.Load().(string)
+			if c, _ := threadCommit.Load().(string); c != "" {
+				commit = c
+			}
+			fmt.Fprintf(w, `{"data":{"addPullRequestReviewThread":{"thread":{"id":"PRRT_1","comments":{"nodes":[{"id":"C_1","commit":{"oid":%q}}]}}}}}`, commit)
+		case strings.Contains(q, "LgtmeSubmitReview"):
+			io.WriteString(w, `{"data":{"submitPullRequestReview":{"pullRequestReview":{"id":"PRR_1","url":"https://github.com/o/r/pull/1#pullrequestreview-1","state":"COMMENTED"}}}}`)
 		case strings.Contains(q, "viewer { login }"):
 			io.WriteString(w, `{"data":{"viewer":{"login":"me"}}}`)
 		case strings.Contains(q, "defaultBranchRef"):
@@ -94,6 +109,7 @@ type fakeHarness struct {
 	closes atomic.Int32
 	lostOn atomic.Bool                // first Ask of a resumed session reports session lost
 	dieOn  atomic.Bool                // next Ask reports the process died
+	dieMid atomic.Bool                // next Ask streams some text, then the process dies
 	block  bool                       // Ask blocks until cancelled
 	script func(on func(agent.Event)) // if set, Ask sends these events instead
 	mu     sync.Mutex
@@ -132,6 +148,10 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 	}
 	if s.f.dieOn.CompareAndSwap(true, false) {
 		return agent.Result{IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
+	}
+	if s.f.dieMid.CompareAndSwap(true, false) {
+		on(agent.Event{Kind: agent.TextDelta, Text: "Half an ans"})
+		return agent.Result{Text: "Half an ans", IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
 	}
 	if s.f.block {
 		<-ctx.Done()
@@ -619,6 +639,32 @@ func TestDeadSessionIsResumed(t *testing.T) {
 	}
 }
 
+// A process that dies mid-answer ends it as an error, keeping what streamed;
+// the question isn't asked again.
+func TestDeadSessionMidAnswer(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	e.h.dieMid.Store(true)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *store.Thread
+	waitFor(t, "answer", func() bool {
+		got, _ = e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && got.Messages[1].Status != "queued" && got.Messages[1].Status != "streaming"
+	})
+	if m := got.Messages[1]; m.Status != "error" || m.Text != "Half an ans" {
+		t.Errorf("message %q %q", m.Status, m.Text)
+	}
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if len(e.h.asked) != 1 {
+		t.Errorf("asked %d times", len(e.h.asked))
+	}
+}
+
 // Whatever Claude Code asks about becomes a card, including what LGTMe used
 // to decide alone (a read in the PR worktree, a write outside its folders);
 // the agent gets the user's answer.
@@ -781,10 +827,68 @@ func TestIdlePRsAreForgotten(t *testing.T) {
 func TestOwnPRCanOnlyComment(t *testing.T) {
 	e := newEnv(t, "me")
 	e.view(t)
-	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false)
+	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false, "")
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Code != "own_pr" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Submit posts the chosen drafts and marks them posted; it refuses before
+// writing anything when a draft no longer fits the diff or no longer
+// exists, when there is nothing to post, or on a push the user hasn't seen.
+func TestSubmit(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	add := func(line int, commit string) int64 {
+		t.Helper()
+		d, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: store.Anchor{Path: "a.go", Side: "RIGHT", Line: line}, Severity: "minor", Body: "x", Source: "you", CommitSHA: commit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.ID
+	}
+	var ae *Error
+	for name, c := range map[string]struct {
+		body   string
+		drafts []int64
+		seen   string
+		code   string
+	}{
+		"off the diff": {drafts: []int64{add(99, e.head)}, code: "bad_anchor"},
+		"gone":         {drafts: []int64{12345}, code: "drafts"},
+		"empty":        {code: "empty"},
+		"unseen push":  {drafts: []int64{add(3, e.head)}, seen: strings.Repeat("9", 40), code: "head_moved"},
+	} {
+		if _, err := e.app.Submit(ctx, e.ref, "COMMENT", c.body, c.drafts, false, c.seen); !errors.As(err, &ae) || ae.Code != c.code {
+			t.Errorf("%s: %v, want %s", name, err, c.code)
+		}
+	}
+	// A draft written before the last push goes into the body even when its
+	// line is gone from the new diff.
+	inline, outdated := add(3, e.head), add(99, strings.Repeat("0", 40))
+	res, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{inline, outdated}, false, e.head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Inline != 1 || res.BodyNotes != 1 {
+		t.Errorf("result %+v", res)
+	}
+	left, _ := e.app.cfg.Store.Drafts(ctx, e.ref.Key())
+	for _, d := range left {
+		if d.ID == inline || d.ID == outdated {
+			t.Errorf("draft %d is still a draft after posting", d.ID)
+		}
+	}
+
+	// The head moves while posting: the user hears that a pending review was
+	// left on GitHub, and how many comments to check.
+	threadCommit.Store(strings.Repeat("b", 40))
+	t.Cleanup(func() { threadCommit.Store("") })
+	_, err = e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{add(3, e.head)}, false, "")
+	if !errors.As(err, &ae) || ae.Code != "moved_while_posting" || !strings.Contains(ae.Msg, "left pending on GitHub (https://github.com/o/r/pull/1#pullrequestreview-1), with 1 comment(s)") {
+		t.Errorf("head moved while posting: %v", err)
 	}
 }
 

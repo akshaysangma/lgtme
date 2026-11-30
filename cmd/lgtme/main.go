@@ -249,9 +249,9 @@ func runDoctor(ctx context.Context, args []string) int {
 	_, source, err := github.ResolveToken(ctx)
 	report("github", err, "token from "+source)
 
-	selected, err := lookupAgent(os.Getenv("LGTME_AGENT"))
+	selected, source, err := selectedAgent(ctx)
 	if err != nil {
-		report("agent", fmt.Errorf("LGTME_AGENT=%s: %w", os.Getenv("LGTME_AGENT"), err), "")
+		report("agent", err, "")
 	}
 	installed := 0
 	for _, a := range agentCLIs {
@@ -270,11 +270,8 @@ func runDoctor(ctx context.Context, args []string) int {
 				}
 			}
 		}
-		switch {
-		case a.harness == nil:
-			detail += "; not supported by LGTMe yet"
-		case a.id == selected.id:
-			detail += "; selected (LGTME_AGENT)"
+		if a.id == selected.id {
+			detail += "; selected (" + source + ")"
 			if path == "" {
 				status, ok = "FAIL", false
 			}

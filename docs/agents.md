@@ -44,7 +44,8 @@ Your agent's own permission mode, rules and config decide what runs and what
 asks; LGTMe adds no rules of its own, and the agent sees your full environment
 ([SECURITY.md](../SECURITY.md) says what that means for other people's PRs).
 Whenever the agent would ask you, LGTMe shows the request in the thread, with
-the full command or input, to allow once or deny. The agent panel and the home
+the full command (long file contents and tool input are shortened), to allow
+once or deny. The agent panel and the home
 page's Agent card show the permission mode the agent reports.
 
 - **Claude Code:** the mode you choose is passed as `--permission-mode`; with

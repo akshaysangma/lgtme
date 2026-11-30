@@ -243,23 +243,12 @@ type SubmitResult struct {
 	BodyNotes int    `json:"bodyNotes"`
 }
 
-type journal struct {
-	a  *App
-	id int64
-}
-
-func (j journal) ReviewStarted(reviewID string) error {
-	return j.a.cfg.Store.SetSubmissionReview(context.Background(), j.id, reviewID)
-}
-
-func (j journal) ItemDone(r submit.ItemResult) error {
-	return j.a.cfg.Store.SubmissionItem(context.Background(), j.id, r.DraftID, r.ThreadID, r.Inline, r.Error)
-}
-
 // Submit posts the chosen drafts as one GitHub review.
 // includeForeign publishes comments the user started on github.com in the
-// same pending review (they're refused, with details, otherwise).
-func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, draftIDs []int64, includeForeign bool) (*SubmitResult, error) {
+// same pending review (they're refused, with details, otherwise). seenHead is
+// the head the user is looking at: a push they haven't seen refuses the
+// review rather than post a verdict on code they didn't read.
+func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, draftIDs []int64, includeForeign bool, seenHead string) (*SubmitResult, error) {
 	switch event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
@@ -281,6 +270,9 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 	ps.mu.Lock()
 	meta, files := ps.meta, ps.files
 	ps.mu.Unlock()
+	if seenHead != "" && seenHead != meta.HeadSHA {
+		return nil, errf(http.StatusConflict, "head_moved", "This PR has new commits since you loaded it. Reload to see them.")
+	}
 	own := meta.Author == a.viewer
 	if own && event != "COMMENT" {
 		return nil, errf(http.StatusBadRequest, "own_pr", "GitHub doesn't allow approving or requesting changes on your own PR; submit as Comment")
@@ -298,12 +290,11 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		if !want[d.ID] {
 			continue
 		}
-		if d.Outdated {
-			return nil, errf(http.StatusConflict, "head_moved", "The PR has new commits since some drafts were written. Re-check them before submitting.")
-		}
 		an := toDiffAnchor(d.Anchor)
-		// GitHub accepts some invalid ranges (e.g. across hunks), so validate here.
-		if err := diff.Validate(files, an, ""); err != nil {
+		// GitHub accepts some invalid ranges (e.g. across hunks), so validate
+		// here. An outdated draft goes into the body, where its lines don't
+		// need to fit the new diff.
+		if err := diff.Validate(files, an, ""); err != nil && !d.Outdated {
 			return nil, errf(http.StatusConflict, "bad_anchor", "A draft on %s no longer fits the diff: %v", d.Anchor.Path, err)
 		}
 		drafts = append(drafts, submit.Draft{ID: d.ID, Anchor: an, Body: d.Body, CommitSHA: d.CommitSHA, Suggestion: d.Suggestion})
@@ -314,22 +305,26 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 	if len(drafts) == 0 && strings.TrimSpace(body) == "" && event != "APPROVE" {
 		return nil, errf(http.StatusBadRequest, "empty", "Add a summary or include at least one comment")
 	}
-	subID, err := a.cfg.Store.StartSubmission(ctx, ps.key, event)
-	if err != nil {
-		return nil, err
-	}
 	res, err := submit.Submit(ctx, a.cfg.GitHub, submit.Request{
 		PR: ref, PRNodeID: meta.NodeID, Event: event, Body: body, Drafts: drafts, ExpectedHead: meta.HeadSHA, OwnPR: own,
 		IncludeForeign: includeForeign,
-	}, journal{a: a, id: subID})
+	})
 	if err != nil {
-		_ = a.cfg.Store.FinishSubmission(context.Background(), subID, "failed", "")
 		var fe *submit.ForeignPendingError
 		switch {
 		case errors.As(err, &fe):
 			return nil, &Error{Status: http.StatusConflict, Code: "foreign_pending", Msg: fmt.Sprintf(
 				"Your pending review on GitHub already has %d comment(s) you wrote there. Submit again including them, or remove them on GitHub first.", fe.Count),
 				Details: foreignDetails(fe)}
+		case errors.Is(err, submit.ErrHeadMoved) && res != nil && res.URL != "":
+			moved := 0
+			for _, it := range res.Items {
+				if it.Error != "" {
+					moved++
+				}
+			}
+			return nil, errf(http.StatusConflict, "moved_while_posting",
+				"The PR changed while posting: your review was left pending on GitHub (%s), with %d comment(s) GitHub may have put on the wrong lines. Reload and submit again: they go into the review body.", res.URL, moved)
 		case errors.Is(err, submit.ErrHeadMoved):
 			return nil, errf(http.StatusConflict, "head_moved", "The PR has new commits since these drafts were written. Reload and re-check them.")
 		case errors.Is(err, submit.ErrOwnPRVerdict):
@@ -337,7 +332,6 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		}
 		return nil, errf(http.StatusBadGateway, "github", "GitHub rejected the review: %v. Submitting again continues where it stopped.", err)
 	}
-	_ = a.cfg.Store.FinishSubmission(context.Background(), subID, "done", res.URL)
 	ids := make([]int64, len(drafts))
 	for i, d := range drafts {
 		ids[i] = d.ID

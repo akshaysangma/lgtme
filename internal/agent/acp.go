@@ -38,9 +38,6 @@ const (
 // openACP starts the agent, opens (or resumes) a session with LGTMe's MCP
 // bridge, and returns it.
 func openACP(ctx context.Context, cfg acpAgent, spec Spec) (Session, error) {
-	if len(spec.Bridge) == 0 {
-		return nil, errors.New("no MCP bridge command")
-	}
 	if cfg.cancelGrace == 0 {
 		cfg.cancelGrace = acpCancelGrace
 	}
