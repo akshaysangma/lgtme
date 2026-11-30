@@ -61,7 +61,8 @@ type Spec struct {
   time a session opens), else Claude Code. A session opened with another agent or mode is
   reopened on the PR's next question, resuming that agent's conversation. `lgtme doctor` lists
   every row (Claude Code, OpenCode, Codex) with path and version, and for Codex
-  whether `codex login status` says it is logged in.
+  whether `codex login status` says it is logged in; the agent the server would use fails the
+  check when it isn't installed or logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
   (no client fs or terminal), `session/new` with `cwd` = `Spec.Cwd` and LGTMe's bridge in
   `mcpServers`, `additionalDirectories: [worktree]` when advertised, `session/resume` when

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -129,14 +130,8 @@ func agentCommand(ctx context.Context, st *store.Store, args []string, out, errO
 
 // showAgent prints the chosen agent (else the default) and its mode.
 func showAgent(ctx context.Context, st *store.Store, out, errOut io.Writer) int {
-	c, _ := lookupAgent("")
-	if id, err := st.Setting(ctx, app.AgentSetting); err == nil {
-		for _, a := range agentCLIs {
-			if a.harness != nil && a.build(nil).ID() == id {
-				c = a
-			}
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
+	c, _, err := savedAgent(ctx, st)
+	if err != nil {
 		fmt.Fprintln(errOut, "lgtme agent:", err)
 		return 1
 	}
@@ -147,4 +142,54 @@ func showAgent(ctx context.Context, st *store.Store, out, errOut io.Writer) int 
 	}
 	fmt.Fprintf(out, "%s (%s), permission mode: %s\n", c.id, c.name, mode)
 	return 0
+}
+
+// savedAgent is the agent chosen with `lgtme agent`, the installer or the
+// home page, if it is installed (the server ignores it otherwise), else the
+// default.
+func savedAgent(ctx context.Context, st *store.Store) (c agentCLI, saved bool, err error) {
+	c, _ = lookupAgent("")
+	id, err := st.Setting(ctx, app.AgentSetting)
+	if errors.Is(err, store.ErrNotFound) {
+		return c, false, nil
+	}
+	if err != nil {
+		return c, false, err
+	}
+	for _, a := range agentCLIs {
+		if a.harness != nil && a.path() != "" && a.build(nil).ID() == id {
+			return a, true, nil
+		}
+	}
+	return c, false, nil
+}
+
+// selectedAgent is the agent the server would use, and why: LGTME_AGENT,
+// else the saved choice ("chosen"), else the default.
+func selectedAgent(ctx context.Context) (agentCLI, string, error) {
+	if env := os.Getenv("LGTME_AGENT"); strings.TrimSpace(env) != "" {
+		c, err := lookupAgent(env)
+		if err != nil {
+			return c, "", fmt.Errorf("LGTME_AGENT=%s: %w", env, err)
+		}
+		return c, "LGTME_AGENT", nil
+	}
+	c, _ := lookupAgent("")
+	l, err := paths.Default()
+	if err != nil {
+		return c, "", err
+	}
+	if _, err := os.Stat(l.DB()); errors.Is(err, fs.ErrNotExist) {
+		return c, "default", nil
+	}
+	st, err := store.Open(l.DB())
+	if err != nil {
+		return c, "", err
+	}
+	defer st.Close()
+	c, saved, err := savedAgent(ctx, st)
+	if saved {
+		return c, "chosen", err
+	}
+	return c, "default", err
 }
