@@ -43,6 +43,10 @@ func main() {
 
 func build(dir string) error {
 	root, err := filepath.Abs(dir)
+	if err == nil {
+		// esbuild reports real paths, which must sit under dist below.
+		root, err = filepath.EvalSymlinks(root)
+	}
 	if err != nil {
 		return err
 	}
@@ -76,6 +80,14 @@ func build(dir string) error {
 	if len(res.Errors) > 0 {
 		return fmt.Errorf("esbuild failed with %d error(s)", len(res.Errors))
 	}
+	written := map[string][]byte{}
+	for _, f := range res.OutputFiles {
+		rel, err := filepath.Rel(dist, f.Path)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return fmt.Errorf("unexpected output path %s", f.Path)
+		}
+		written[rel] = f.Contents
+	}
 
 	if err := os.RemoveAll(dist); err != nil {
 		return err
@@ -93,14 +105,6 @@ func build(dir string) error {
 		return err
 	}
 	defer out.Close()
-	written := map[string][]byte{}
-	for _, f := range res.OutputFiles {
-		rel, err := filepath.Rel(dist, f.Path)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return fmt.Errorf("unexpected output path %s", f.Path)
-		}
-		written[rel] = f.Contents
-	}
 	for _, name := range static {
 		b, err := src.ReadFile(name)
 		if err != nil {
