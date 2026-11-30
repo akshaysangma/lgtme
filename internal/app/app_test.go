@@ -94,6 +94,7 @@ type fakeHarness struct {
 	closes atomic.Int32
 	lostOn atomic.Bool                // first Ask of a resumed session reports session lost
 	dieOn  atomic.Bool                // next Ask reports the process died
+	dieMid atomic.Bool                // next Ask streams some text, then the process dies
 	block  bool                       // Ask blocks until cancelled
 	script func(on func(agent.Event)) // if set, Ask sends these events instead
 	mu     sync.Mutex
@@ -132,6 +133,10 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 	}
 	if s.f.dieOn.CompareAndSwap(true, false) {
 		return agent.Result{IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
+	}
+	if s.f.dieMid.CompareAndSwap(true, false) {
+		on(agent.Event{Kind: agent.TextDelta, Text: "Half an ans"})
+		return agent.Result{Text: "Half an ans", IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
 	}
 	if s.f.block {
 		<-ctx.Done()
@@ -619,6 +624,32 @@ func TestDeadSessionIsResumed(t *testing.T) {
 	}
 }
 
+// A process that dies mid-answer ends it as an error, keeping what streamed;
+// the question isn't asked again.
+func TestDeadSessionMidAnswer(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	e.h.dieMid.Store(true)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *store.Thread
+	waitFor(t, "answer", func() bool {
+		got, _ = e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && got.Messages[1].Status != "queued" && got.Messages[1].Status != "streaming"
+	})
+	if m := got.Messages[1]; m.Status != "error" || m.Text != "Half an ans" {
+		t.Errorf("message %q %q", m.Status, m.Text)
+	}
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if len(e.h.asked) != 1 {
+		t.Errorf("asked %d times", len(e.h.asked))
+	}
+}
+
 // Whatever Claude Code asks about becomes a card, including what LGTMe used
 // to decide alone (a read in the PR worktree, a write outside its folders);
 // the agent gets the user's answer.
@@ -781,10 +812,39 @@ func TestIdlePRsAreForgotten(t *testing.T) {
 func TestOwnPRCanOnlyComment(t *testing.T) {
 	e := newEnv(t, "me")
 	e.view(t)
-	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false)
+	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false, "")
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Code != "own_pr" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A draft written before the last push doesn't block Submit: it goes to
+// GitHub (as a body note) even when its line is gone from the new diff. A
+// current draft must still fit the diff.
+func TestSubmitOutdatedDraft(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	off := store.Anchor{Path: "a.go", Side: "RIGHT", Line: 99}
+	old, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "x", Source: "you", CommitSHA: strings.Repeat("0", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ae *Error
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false, ""); !errors.As(err, &ae) || ae.Code != "github" {
+		t.Fatalf("want the review sent to GitHub, got %v", err)
+	}
+	// A push the user hasn't seen refuses the review.
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false, strings.Repeat("9", 40)); !errors.As(err, &ae) || ae.Code != "head_moved" {
+		t.Fatalf("submit on an unseen head: %v", err)
+	}
+	cur, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "y", Source: "you", CommitSHA: e.head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{cur.ID}, false, ""); !errors.As(err, &ae) || ae.Code != "bad_anchor" {
+		t.Fatalf("a current draft off the diff: %v", err)
 	}
 }
 

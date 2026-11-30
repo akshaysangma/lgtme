@@ -219,6 +219,7 @@ type SubmitRequest struct {
 	Body           string `json:"body"`
 	DraftIDs       []any  `json:"draftIds"`
 	IncludeForeign bool   `json:"includeForeign"`
+	HeadSha        string `json:"headSha"`
 }
 
 // ForeignComment is a comment written on github.com in the user's pending review.
@@ -1239,6 +1240,9 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
 		return nil, &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "event must be COMMENT, APPROVE or REQUEST_CHANGES"}
+	}
+	if e := headMoved(p, req.HeadSha); e != nil {
+		return nil, e
 	}
 	if p.IsOwn && req.Event != "COMMENT" {
 		return nil, &apiErr{status: http.StatusUnprocessableEntity, code: "own_pr", msg: "GitHub doesn't allow approving or requesting changes on your own PR"}

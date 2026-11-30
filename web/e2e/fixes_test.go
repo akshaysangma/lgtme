@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,17 @@ func TestNewCommits(t *testing.T) {
 		t.Error("a question on the old head was accepted")
 	}
 	h.shot("stale")
+	// So is a review: its verdict would land on code the reviewer hasn't seen.
+	h.click(`[data-act="open-submit"]`)
+	h.waitJS("submit dialog", `document.getElementById('submit-dialog')`)
+	h.click(`#submit-dialog input[name=verdict][value="COMMENT"]`)
+	h.click(`#submit-dialog button[data-act="submit"]`)
+	h.waitJS("review refused", `(document.querySelector('#submit-dialog .alert.danger')?.textContent || '').includes('New commits were pushed')`)
+	if n := len(h.srv.Submits()); n != 0 {
+		t.Errorf("%d reviews posted on the old head", n)
+	}
+	h.key(kb.Escape)
+	h.waitJS("dialog closed", `!document.getElementById('submit-dialog')`)
 	h.click(`[data-act="reload-latest"]`)
 	h.waitJS("reloaded", `!document.querySelector('[data-banner="stale"]') && document.querySelector('.pr-intro').textContent.includes('abcdef0')`)
 	if n := h.text(`[data-act="drafts"] .count`); n != "2" {
@@ -541,5 +553,40 @@ func TestEnterSends(t *testing.T) {
 	before := h.str(`document.querySelector('[data-act="drafts"] .count').textContent`)
 	h.key(kb.Enter)
 	h.waitJS("own draft", `!document.querySelector('.line-composer.comment') && document.querySelector('[data-act="drafts"] .count').textContent !== `+fmt.Sprintf("%q", before))
+	h.noConsoleErrors()
+}
+
+// A file marked viewed stays viewed across a push that leaves its diff alone,
+// and is unmarked by one that changes a line's text, even with the same hunk
+// sizes.
+func TestViewedFollowsTheDiff(t *testing.T) {
+	h := quick(t, "viewed-diff", devserver.Options{}, "dark", "acme/payments/482")
+	fs := h.srv.Files()
+	box := card(fs[0].Path) + ` input[data-act="viewed"]`
+	h.click(box)
+	h.waitJS("viewed", fmt.Sprintf(`document.querySelector(%q).checked`, box))
+	viewedAfter := func(sha string) bool {
+		h.t.Helper()
+		h.srv.SetHead(sha)
+		h.run(chromedp.Reload())
+		h.waitJS("diff", fmt.Sprintf(`document.querySelector(%q)`, box))
+		var on bool
+		h.eval(fmt.Sprintf(`document.querySelector(%q).checked`, box), &on)
+		return on
+	}
+	if !viewedAfter("1111111111111111111111111111111111111111") {
+		t.Fatal("a push that left the file alone unmarked it")
+	}
+	f0 := fs[0]
+	hk := f0.Hunks[0]
+	hk.Lines = slices.Clone(hk.Lines)
+	i := slices.IndexFunc(hk.Lines, func(l devserver.Line) bool { return l.K == "add" })
+	hk.Lines[i].T += " // changed"
+	f0.Hunks = append([]devserver.Hunk{hk}, f0.Hunks[1:]...)
+	fs[0] = f0
+	h.srv.SetFiles(fs)
+	if viewedAfter("2222222222222222222222222222222222222222") {
+		t.Error("a changed line kept the file viewed")
+	}
 	h.noConsoleErrors()
 }

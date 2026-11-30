@@ -258,8 +258,10 @@ func (j journal) ItemDone(r submit.ItemResult) error {
 
 // Submit posts the chosen drafts as one GitHub review.
 // includeForeign publishes comments the user started on github.com in the
-// same pending review (they're refused, with details, otherwise).
-func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, draftIDs []int64, includeForeign bool) (*SubmitResult, error) {
+// same pending review (they're refused, with details, otherwise). seenHead is
+// the head the user is looking at: a push they haven't seen refuses the
+// review rather than post a verdict on code they didn't read.
+func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, draftIDs []int64, includeForeign bool, seenHead string) (*SubmitResult, error) {
 	switch event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
@@ -281,6 +283,9 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 	ps.mu.Lock()
 	meta, files := ps.meta, ps.files
 	ps.mu.Unlock()
+	if seenHead != "" && seenHead != meta.HeadSHA {
+		return nil, errf(http.StatusConflict, "head_moved", "This PR has new commits since you loaded it. Reload to see them.")
+	}
 	own := meta.Author == a.viewer
 	if own && event != "COMMENT" {
 		return nil, errf(http.StatusBadRequest, "own_pr", "GitHub doesn't allow approving or requesting changes on your own PR; submit as Comment")
@@ -298,12 +303,11 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		if !want[d.ID] {
 			continue
 		}
-		if d.Outdated {
-			return nil, errf(http.StatusConflict, "head_moved", "The PR has new commits since some drafts were written. Re-check them before submitting.")
-		}
 		an := toDiffAnchor(d.Anchor)
-		// GitHub accepts some invalid ranges (e.g. across hunks), so validate here.
-		if err := diff.Validate(files, an, ""); err != nil {
+		// GitHub accepts some invalid ranges (e.g. across hunks), so validate
+		// here. An outdated draft goes into the body, where its lines don't
+		// need to fit the new diff.
+		if err := diff.Validate(files, an, ""); err != nil && !d.Outdated {
 			return nil, errf(http.StatusConflict, "bad_anchor", "A draft on %s no longer fits the diff: %v", d.Anchor.Path, err)
 		}
 		drafts = append(drafts, submit.Draft{ID: d.ID, Anchor: an, Body: d.Body, CommitSHA: d.CommitSHA, Suggestion: d.Suggestion})

@@ -661,12 +661,13 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Body           string  `json:"body"`
 		DraftIDs       []int64 `json:"draftIds"`
 		IncludeForeign bool    `json:"includeForeign"`
+		HeadSHA        string  `json:"headSha"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, err)
 		return
 	}
-	res, err := s.App.Submit(r.Context(), ref, req.Event, req.Body, req.DraftIDs, req.IncludeForeign)
+	res, err := s.App.Submit(r.Context(), ref, req.Event, req.Body, req.DraftIDs, req.IncludeForeign, req.HeadSHA)
 	if err != nil {
 		writeError(w, err)
 		return

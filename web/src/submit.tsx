@@ -81,7 +81,7 @@ export function SubmitDialog() {
     setPhase("sending");
     setError(null);
     try {
-      const r = await api.submit(ref, verdict, summary.trim(), ids, includeForeign);
+      const r = await api.submit(ref, verdict, summary.trim(), ids, pr.value?.headSha || "", includeForeign);
       postedDrafts(ids);
       if (!mounted.current) {
         const href = safeHref(r.url);

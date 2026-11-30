@@ -10,7 +10,7 @@ import { CATEGORIES, parseCategories, type Category } from "./filters";
 interface Prefs {
   /** thread id → collapsed. Threads you never toggled follow the default. */
   threads: Record<string, boolean>;
-  /** path → the file's diff signature when you marked it viewed; a new diff unmarks it. */
+  /** path → a hash of the file's diff when you marked it viewed; a changed diff unmarks it. */
   viewed: Record<string, string>;
   /** Kinds of files hidden in this PR; unset follows your default. */
   hide?: Category[];

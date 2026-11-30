@@ -61,7 +61,8 @@ type Spec struct {
   time a session opens), else Claude Code. A session opened with another agent or mode is
   reopened on the PR's next question, resuming that agent's conversation. `lgtme doctor` lists
   every row (Claude Code, OpenCode, Codex) with path and version, and for Codex
-  whether `codex login status` says it is logged in.
+  whether `codex login status` says it is logged in; the agent the server would use fails the
+  check when it isn't installed or logged in.
 - **ACP client** (`internal/acp`): newline-delimited JSON-RPC over the agent's stdio; initialize
   (no client fs or terminal), `session/new` with `cwd` = `Spec.Cwd` and LGTMe's bridge in
   `mcpServers`, `additionalDirectories: [worktree]` when advertised, `session/resume` when
@@ -292,7 +293,9 @@ Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are seria
    - A draft whose marker **and text** are in a submitted review (a submit whose response was
      lost) is not posted again: its item has `AlreadyPosted`. The text must match because
      draft IDs can be reused after a posted draft is deleted. If **every** draft is already
-     posted, return that review (URL, state) without writing anything.
+     posted, return that review (URL, state) without writing anything. A review without
+     drafts ends its body with `<!-- lgtme:review:<event>:<head> -->` and is found the same
+     way, by its whole body.
    - Reuse the viewer's PENDING review (`reviews(states:[PENDING])`). A thread carrying a
      requested draft's marker is kept: `updatePullRequestReviewComment` if the draft's text
      changed; deleted and re-added if its anchor or commit no longer match. Threads for drafts
@@ -355,7 +358,7 @@ Bodies are JSON, at most 1 MiB, unknown fields rejected. Errors: status 4xx/5xx 
 | `GET /api/prs/{o}/{r}/{n}/file?path=…&side=new\|old` | → `{text}`: a PR file's text in the PR or at the merge base (UTF-8, ≤ 1 MB), for rendering Markdown |
 | `GET /api/prs/{o}/{r}/{n}/highlight?path=…` | → `{old?, new?, skip?}`: code colours of a file's diff lines. The whole file is tokenized with Chroma at the merge base and the head, then only the diff's lines are kept: `old` has the removed lines, `new` the added and context lines, each `{line: [role, length, role, length…]}` with lengths in UTF-16 units, neighbouring runs of a role merged and a trailing plain run left out. Roles: 0 plain, 1 keyword, 2 string, 3 comment, 4 number or constant, 5 type, 6 function, 7 tag or attribute. Nothing is coloured (`skip` says why) for lock files, generated and minified code, files over 1 MB or 10,000 lines and unknown languages; lines over 1,000 characters stay plain. Cached by merge base, head and path. `503 preparing` until the checkout is ready at the current head |
 | `GET /api/prs/{o}/{r}/{n}/image?path=…` | → image bytes (PNG, JPEG, GIF, WebP only; no SVG), from the PR checkout; the UI fetches with its token and shows a `blob:` URL |
-| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved`, `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
+| `POST /api/prs/{o}/{r}/{n}/submit` | `{event, body, draftIds, includeForeign?, headSha?}` → `{url, inline, bodyNotes}`. Error codes: `head_moved` (also when `headSha` isn't the current head), `own_pr`, `submitting` (one at a time per PR), `foreign_pending` (`details: {reviewUrl, count, comments: [{path, line, body}]}`: the user's pending review on github.com already has comments; resend with `includeForeign: true` to publish them too), `drafts`, `bad_anchor`, `empty`, `github` |
 
 ```ts
 PRView = { pr: {owner, repo, number, title, url, author, baseRef, headRef, headSha, isOwn, body, viewer},

@@ -58,7 +58,7 @@ export interface FileModel {
   /** "add" or "del" when every line is added (new file) or removed. */
   only: "" | "add" | "del";
   sig: string;
-  /** A short hash of sig, stored when the file is marked viewed. */
+  /** A short hash of sig and every line, stored when the file is marked viewed. */
   vkey: string;
 }
 
@@ -80,12 +80,15 @@ function fileModel(f: DiffFile, idx: number): FileModel {
   const rowByKey = new Map<string, number>();
   let adds = 0;
   let dels = 0;
+  const sig = fileSig(f);
+  let vh = fnv(FNV_BASIS, sig);
   (f.hunks || []).forEach((h, hi) => {
     hunkStart.push(rows.length);
     for (const line of h.lines || []) {
       const i = rows.length;
       const side: Side = line.k === "del" ? "LEFT" : "RIGHT";
       rows.push({ line, hunk: hi, i, side, num: (side === "LEFT" ? line.o : line.n) || 0 });
+      vh = fnv(vh, `\n${line.k}${line.t}`);
       if (line.k === "add") adds++;
       else if (line.k === "del") dels++;
       for (const k of lineKeys(line)) if (!rowByKey.has(k)) rowByKey.set(k, i);
@@ -94,9 +97,8 @@ function fileModel(f: DiffFile, idx: number): FileModel {
     for (let s = hunkStart[hi]; s < rows.length; s += CHUNK) chunks.push({ hunk: hi, start: s, end: Math.min(rows.length, s + CHUNK) - 1 });
   });
   const only = rows.length && adds === rows.length ? "add" : rows.length && dels === rows.length ? "del" : "";
-  const sig = fileSig(f);
   const { pairs, pairChunks, pairOfRow } = splitRows(rows, hunkStart.length);
-  return { f, idx, rows, hunkStart, hunkEnd, chunks, pairs, pairChunks, pairOfRow, rowByKey, only, sig, vkey: hash(sig) };
+  return { f, idx, rows, hunkStart, hunkEnd, chunks, pairs, pairChunks, pairOfRow, rowByKey, only, sig, vkey: hex(vh) };
 }
 
 /** Pairs each run of removed lines with the added lines that follow it (as
@@ -149,12 +151,13 @@ export function splitRows(rows: Row[], nHunks: number): { pairs: Pair[]; pairChu
   return { pairs, pairChunks, pairOfRow };
 }
 
-/** FNV-1a, 32 bits, as hex. */
-function hash(s: string): string {
-  let h = 0x811c9dc5;
+/** FNV-1a, 32 bits. */
+const FNV_BASIS = 0x811c9dc5;
+function fnv(h: number, s: string): number {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(16);
+  return h;
 }
+const hex = (h: number) => (h >>> 0).toString(16);
 
 // ---------------------------------------------------------------- stores
 
