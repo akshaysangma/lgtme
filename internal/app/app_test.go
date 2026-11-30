@@ -94,6 +94,7 @@ type fakeHarness struct {
 	closes atomic.Int32
 	lostOn atomic.Bool                // first Ask of a resumed session reports session lost
 	dieOn  atomic.Bool                // next Ask reports the process died
+	dieMid atomic.Bool                // next Ask streams some text, then the process dies
 	block  bool                       // Ask blocks until cancelled
 	script func(on func(agent.Event)) // if set, Ask sends these events instead
 	mu     sync.Mutex
@@ -132,6 +133,10 @@ func (s *fakeSession) Ask(ctx context.Context, prompt string, on func(agent.Even
 	}
 	if s.f.dieOn.CompareAndSwap(true, false) {
 		return agent.Result{IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
+	}
+	if s.f.dieMid.CompareAndSwap(true, false) {
+		on(agent.Event{Kind: agent.TextDelta, Text: "Half an ans"})
+		return agent.Result{Text: "Half an ans", IsError: true, ErrorKind: "session_dead"}, agent.ErrSessionDead
 	}
 	if s.f.block {
 		<-ctx.Done()
@@ -616,6 +621,32 @@ func TestDeadSessionIsResumed(t *testing.T) {
 	defer e.h.mu.Unlock()
 	if e.h.opens.Load() != 2 || e.h.specs[1].ResumeID == "" {
 		t.Fatalf("want a resume of the first session, got specs %+v", e.h.specs)
+	}
+}
+
+// A process that dies mid-answer ends it as an error, keeping what streamed;
+// the question isn't asked again.
+func TestDeadSessionMidAnswer(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.view(t)
+	e.h.dieMid.Store(true)
+	th, err := e.app.CreateThread(ctx, e.ref, nil, "hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *store.Thread
+	waitFor(t, "answer", func() bool {
+		got, _ = e.app.cfg.Store.Thread(ctx, th.ID)
+		return len(got.Messages) == 2 && got.Messages[1].Status != "queued" && got.Messages[1].Status != "streaming"
+	})
+	if m := got.Messages[1]; m.Status != "error" || m.Text != "Half an ans" {
+		t.Errorf("message %q %q", m.Status, m.Text)
+	}
+	e.h.mu.Lock()
+	defer e.h.mu.Unlock()
+	if len(e.h.asked) != 1 {
+		t.Errorf("asked %d times", len(e.h.asked))
 	}
 }
 

@@ -406,8 +406,12 @@ func (a *App) run(ps *prState, j *job) {
 }
 
 // sessionTurn answers a job in the PR's session, replacing or resuming the
-// session once if it was lost or its process died.
+// session once if it was lost or its process died. A process that died after
+// text or a tool streamed ends the answer instead: a retry would ask again,
+// repeating the answer and its tool calls.
 func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
+	text, tools := m.Text, len(m.Tools)
+	untouched := func() bool { return m.Text == text && len(m.Tools) == tools }
 	res, err := a.turn(ctx, ps, j, m)
 	if errors.Is(err, agent.ErrSessionLost) {
 		// The agent no longer has the session: start a new one and retry once.
@@ -415,7 +419,7 @@ func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Mes
 		a.forgetSession(ps)
 		res, err = a.turn(ctx, ps, j, m)
 	}
-	if errors.Is(err, agent.ErrSessionDead) && ctx.Err() == nil {
+	if errors.Is(err, agent.ErrSessionDead) && ctx.Err() == nil && untouched() {
 		// The process died (not because the user stopped it): reopen it,
 		// resuming the conversation, and retry once.
 		a.log.Warn("agent process died; resuming", "pr", ps.key, "err", err)
