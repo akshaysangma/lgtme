@@ -196,10 +196,11 @@ func (a *App) modelState(prModel *string, sess agent.Session, modelErr string) *
 	return st
 }
 
-// noteModels keeps what an agent reported about its models, so the menu
-// lists them before the next session opens (and after a restart).
-func (a *App) noteModels(sess agent.Session) {
-	if _, static := a.harness().(agent.ModelLister); static {
+// noteModels keeps what h's session reported about its models, so the menu
+// lists them before the next session opens (and after a restart). Another
+// agent may have been chosen meanwhile: its menu is left alone.
+func (a *App) noteModels(h agent.Harness, sess agent.Session) {
+	if _, static := h.(agent.ModelLister); static || h.ID() != a.harness().ID() {
 		return
 	}
 	ml, ok := sess.(agent.ModelLister)
@@ -225,16 +226,17 @@ func (a *App) noteModels(sess agent.Session) {
 	a.catalog = cat
 	a.modelMu.Unlock()
 	if changed {
-		if err := a.cfg.Store.PutSetting(context.Background(), catalogKey(a.harness().ID()), string(b)); err != nil {
+		if err := a.cfg.Store.PutSetting(context.Background(), catalogKey(h.ID()), string(b)); err != nil {
 			a.log.Warn("save model list", "err", err)
 		}
 	}
 }
 
-// noteMode keeps the permission mode the agent reported, for the home page.
-func (a *App) noteMode(sess agent.Session) {
+// noteMode keeps the permission mode h's session reported, for the home
+// page, unless another agent was chosen meanwhile.
+func (a *App) noteMode(h agent.Harness, sess agent.Session) {
 	mr, ok := sess.(agent.ModeReporter)
-	if !ok {
+	if !ok || h.ID() != a.harness().ID() {
 		return
 	}
 	m := mr.PermissionMode()
@@ -245,7 +247,7 @@ func (a *App) noteMode(sess agent.Session) {
 	}
 	a.modelMu.Unlock()
 	if changed {
-		if err := a.cfg.Store.PutSetting(context.Background(), modeKey(a.harness().ID()), m); err != nil {
+		if err := a.cfg.Store.PutSetting(context.Background(), modeKey(h.ID()), m); err != nil {
 			a.log.Warn("save permission mode", "err", err)
 		}
 	}

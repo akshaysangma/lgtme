@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/akshaysangma/lgtme/internal/agent"
+	"github.com/akshaysangma/lgtme/internal/store"
 )
 
 // otherHarness is a second agent that records its sessions in the same fake.
@@ -149,5 +150,30 @@ func TestAgentChosenOutsideTheServer(t *testing.T) {
 	e.ask(t, "second")
 	if s := e.spec(t, 1); s.ResumeID != "" || s.PermissionMode != "auto" {
 		t.Errorf("second session %+v", s)
+	}
+}
+
+// Choosing another agent while one answers leaves the other agent's stored
+// conversation alone: the answer is filed under the agent that gave it.
+func TestAgentChosenMidAnswer(t *testing.T) {
+	e := newEnv(t, "someone")
+	ctx := context.Background()
+	e.app.cfg.Harnesses = []agent.Harness{e.h, otherHarness{e.h}}
+	e.view(t)
+	if err := e.app.cfg.Store.PutAgentSession(ctx, store.AgentSession{PRKey: e.ref.Key(), Harness: "other", SessionID: "other-sess"}); err != nil {
+		t.Fatal(err)
+	}
+	e.h.script = func(on func(agent.Event)) {
+		if _, err := e.app.ChooseAgent(ctx, "other"); err != nil {
+			t.Error(err)
+		}
+		on(agent.Event{Kind: agent.TextDelta, Text: "ok"})
+	}
+	e.ask(t, "first")
+	if s, err := e.app.cfg.Store.AgentSession(ctx, e.ref.Key(), "other"); err != nil || s.SessionID != "other-sess" {
+		t.Errorf("the other agent's session = %+v, %v", s, err)
+	}
+	if s, err := e.app.cfg.Store.AgentSession(ctx, e.ref.Key(), "fake"); err != nil || s.SessionID == "" || s.SessionID == "other-sess" {
+		t.Errorf("the answering agent's session = %+v, %v", s, err)
 	}
 }

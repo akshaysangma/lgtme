@@ -374,21 +374,21 @@ func (a *App) run(ps *prState, j *job) {
 	if j.fresh {
 		answer = a.freshTurn
 	}
-	res, err := answer(ctx, ps, j, m)
+	res, h, err := answer(ctx, ps, j, m)
 	var modelErr *agent.ModelError
 	errors.As(err, &modelErr)
 	switch {
 	case modelErr != nil:
 		a.setModelErr(ps, modelErr.Msg)
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "error", friendlyAgentError(a.harness().Name(), "model", modelErr.Msg), nil)
+		a.finish(ps, m, "error", friendlyAgentError(h.Name(), "model", modelErr.Msg), nil)
 	case err != nil && ctx.Err() == nil:
 		kind := "other"
 		if errors.Is(err, agent.ErrAgentNotFound) {
 			kind = "not_found"
 		}
 		a.setAgentState(ps, "error", err.Error())
-		a.finish(ps, m, "error", friendlyAgentError(a.harness().Name(), kind, err.Error()), nil)
+		a.finish(ps, m, "error", friendlyAgentError(h.Name(), kind, err.Error()), nil)
 	case res.ErrorKind == "cancelled" || ctx.Err() != nil:
 		a.setAgentState(ps, "idle", "")
 		a.finish(ps, m, "stopped", "Stopped", &res)
@@ -397,7 +397,7 @@ func (a *App) run(ps *prState, j *job) {
 			a.setModelErr(ps, res.Error)
 		}
 		a.setAgentState(ps, "idle", "")
-		a.finish(ps, m, "error", friendlyAgentError(a.harness().Name(), res.ErrorKind, res.Error), &res)
+		a.finish(ps, m, "error", friendlyAgentError(h.Name(), res.ErrorKind, res.Error), &res)
 	default:
 		a.setModelErr(ps, "")
 		a.setAgentState(ps, "idle", "")
@@ -409,22 +409,22 @@ func (a *App) run(ps *prState, j *job) {
 // session once if it was lost or its process died. A process that died after
 // text or a tool streamed ends the answer instead: a retry would ask again,
 // repeating the answer and its tool calls.
-func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
+func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, agent.Harness, error) {
 	text, tools := m.Text, len(m.Tools)
 	untouched := func() bool { return m.Text == text && len(m.Tools) == tools }
-	res, err := a.turn(ctx, ps, j, m)
+	res, h, err := a.turn(ctx, ps, j, m)
 	if errors.Is(err, agent.ErrSessionLost) {
 		// The agent no longer has the session: start a new one and retry once.
 		ps.closeSession()
-		a.forgetSession(ps)
-		res, err = a.turn(ctx, ps, j, m)
+		a.forgetSession(ps, h)
+		res, h, err = a.turn(ctx, ps, j, m)
 	}
 	if errors.Is(err, agent.ErrSessionDead) && ctx.Err() == nil && untouched() {
 		// The process died (not because the user stopped it): reopen it,
 		// resuming the conversation, and retry once.
 		a.log.Warn("agent process died; resuming", "pr", ps.key, "err", err)
 		ps.closeSession()
-		res, err = a.turn(ctx, ps, j, m)
+		res, h, err = a.turn(ctx, ps, j, m)
 	}
 	var modelErr *agent.ModelError
 	if err != nil && !errors.As(err, &modelErr) {
@@ -432,7 +432,7 @@ func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Mes
 		// (and resumes) a fresh one. A refused model leaves it usable.
 		ps.closeSession()
 	}
-	return res, err
+	return res, h, err
 }
 
 // freshTurn answers a job in a new session that hasn't seen the PR's
@@ -441,10 +441,10 @@ func (a *App) sessionTurn(ctx context.Context, ps *prState, j *job, m *store.Mes
 // never stored or resumed, and the PR's own session is left as it is. Fresh
 // jobs run in the PR's queue like any other, so a finding or permission
 // request from it lands in its thread.
-func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
+func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, agent.Harness, error) {
 	h := a.useHarness()
 	if err := a.ensurePRModel(ctx, ps); err != nil {
-		return agent.Result{}, err
+		return agent.Result{}, h, err
 	}
 	want := a.wantedModel(ps)
 	ps.mu.Lock()
@@ -453,7 +453,7 @@ func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Messa
 	a.setAgentState(ps, "starting", "")
 	sess, err := h.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, "", a.modeChoice(h)))
 	if err != nil {
-		return agent.Result{}, err
+		return agent.Result{}, h, err
 	}
 	defer func() {
 		if err := sess.Close(); err != nil {
@@ -463,18 +463,18 @@ func (a *App) freshTurn(ctx context.Context, ps *prState, j *job, m *store.Messa
 	a.setAgentState(ps, "busy", "")
 	p := prContext(meta, co.MergeBase, files, "").Message() + "\n\n" + j.prompt
 	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
-	a.noteMode(sess)
+	a.noteMode(h, sess)
 	if res.Model == "" {
 		res.Model = want
 	}
-	return res, err
+	return res, h, err
 }
 
 // turn makes sure a session exists, adds PR context when needed, and asks.
-func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, error) {
-	sess, contextMsg, toldHead, err := a.session(ctx, ps)
+func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (agent.Result, agent.Harness, error) {
+	sess, h, contextMsg, toldHead, err := a.session(ctx, ps)
 	if err != nil {
-		return agent.Result{}, err
+		return agent.Result{}, h, err
 	}
 	a.setAgentState(ps, "busy", "")
 	p := j.prompt
@@ -482,14 +482,14 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		p = contextMsg + "\n\n" + p
 	}
 	res, err := sess.Ask(ctx, p, a.streamer(ps, j, m))
-	a.noteMode(sess)
+	a.noteMode(h, sess)
 	if res.Model == "" {
 		// The agent didn't say: record the model LGTMe asked for.
 		ps.mu.Lock()
 		res.Model = ps.sessModel
 		ps.mu.Unlock()
 	}
-	a.noteModels(sess)
+	a.noteModels(h, sess)
 	if err == nil && !res.IsError && toldHead != "" {
 		// Record the head the agent was told about, not the current one: if the
 		// head moved during the turn, the next question announces it.
@@ -497,9 +497,9 @@ func (a *App) turn(ctx context.Context, ps *prState, j *job, m *store.Message) (
 		ps.sessHead = toldHead
 		home := ps.home
 		ps.mu.Unlock()
-		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: a.harness().ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
+		_ = a.cfg.Store.PutAgentSession(context.Background(), store.AgentSession{PRKey: ps.key, Harness: h.ID(), SessionID: sess.ID(), Cwd: home.Dir, HeadSHA: toldHead})
 	}
-	return res, err
+	return res, h, err
 }
 
 // streamer applies a turn's events to the message being answered.
@@ -552,13 +552,14 @@ func (a *App) streamer(ps *prState, j *job, m *store.Message) func(agent.Event) 
 
 // session returns the PR's live agent session (opening or resuming it), the
 // PR-context message to prepend if the agent hasn't seen the current head, and
-// the head that message describes ("" when no context is sent).
-func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, string, error) {
+// the head that message describes ("" when no context is sent), and the agent
+// it is a session of.
+func (a *App) session(ctx context.Context, ps *prState) (agent.Session, agent.Harness, string, string, error) {
 	ps.sessMu.Lock()
 	defer ps.sessMu.Unlock()
 	h := a.useHarness()
 	if err := a.ensurePRModel(ctx, ps); err != nil {
-		return nil, "", "", err
+		return nil, h, "", "", err
 	}
 	want := a.wantedModel(ps)
 	mode := a.modeChoice(h)
@@ -590,7 +591,7 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 			ps.mu.Lock()
 			ps.sessModel, ps.modelErr = want, ""
 			ps.mu.Unlock()
-			a.noteModels(sess)
+			a.noteModels(h, sess)
 		case errors.Is(err, agent.ErrModelRestart):
 			a.log.Info("reopening the agent session for another model", "pr", ps.key, "model", want)
 			ps.mu.Lock()
@@ -599,7 +600,7 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 			_ = sess.Close()
 			sess = nil
 		default:
-			return nil, "", "", err
+			return nil, h, "", "", err
 		}
 	}
 	if sess == nil {
@@ -613,11 +614,11 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		sess, err = h.Open(ctx, a.sessionSpec(ps, home.Dir, co.Dir, want, resumeID, mode))
 		var me *agent.ModelError
 		if errors.As(err, &me) {
-			return nil, "", "", err
+			return nil, h, "", "", err
 		}
 		if err != nil {
 			a.setAgentState(ps, "error", err.Error())
-			return nil, "", "", err
+			return nil, h, "", "", err
 		}
 		// Save the id now, so the conversation survives a stop or restart
 		// before the first answer completes.
@@ -626,13 +627,13 @@ func (a *App) session(ctx context.Context, ps *prState) (agent.Session, string, 
 		ps.sess, ps.sessHead, ps.sessModel, ps.sessAgent = sess, sessHead, want, agentKey
 		ps.lastSess, ps.lastLoaded = &store.AgentSession{PRKey: ps.key, Harness: h.ID(), SessionID: sess.ID(), Cwd: home.Dir}, true
 		ps.mu.Unlock()
-		a.noteModels(sess)
-		a.noteMode(sess)
+		a.noteModels(h, sess)
+		a.noteMode(h, sess)
 	}
 	if sessHead == meta.HeadSHA {
-		return sess, "", "", nil
+		return sess, h, "", "", nil
 	}
-	return sess, prContext(meta, co.MergeBase, files, sessHead).Message(), meta.HeadSHA, nil
+	return sess, h, prContext(meta, co.MergeBase, files, sessHead).Message(), meta.HeadSHA, nil
 }
 
 // sessionSpec describes a PR's agent session: the agent's folder, the PR
@@ -666,12 +667,12 @@ func prContext(meta *github.PR, mergeBase string, files []diff.File, previousHea
 	}
 }
 
-func (a *App) forgetSession(ps *prState) {
+func (a *App) forgetSession(ps *prState, h agent.Harness) {
 	ps.mu.Lock()
 	ps.sessHead = ""
 	ps.lastSess, ps.lastLoaded = nil, true
 	ps.mu.Unlock()
-	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, a.harness().ID())
+	_ = a.cfg.Store.DeleteAgentSession(context.Background(), ps.key, h.ID())
 }
 
 // Stop interrupts a thread's running question and drops its queued ones.
