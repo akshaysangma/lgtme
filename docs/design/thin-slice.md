@@ -292,7 +292,9 @@ Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are seria
    - A draft whose marker **and text** are in a submitted review (a submit whose response was
      lost) is not posted again: its item has `AlreadyPosted`. The text must match because
      draft IDs can be reused after a posted draft is deleted. If **every** draft is already
-     posted, return that review (URL, state) without writing anything.
+     posted, return that review (URL, state) without writing anything. A review without
+     drafts ends its body with `<!-- lgtme:review:<event>:<head> -->` and is found the same
+     way, by its whole body.
    - Reuse the viewer's PENDING review (`reviews(states:[PENDING])`). A thread carrying a
      requested draft's marker is kept: `updatePullRequestReviewComment` if the draft's text
      changed; deleted and re-added if its anchor or commit no longer match. Threads for drafts

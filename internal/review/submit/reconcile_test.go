@@ -62,6 +62,42 @@ func lostSubmit(f *fakeGitHub, confirm bool) {
 	}
 }
 
+// A review without drafts whose submit was applied but lost, with the
+// read-back failing too, isn't posted again by the retry. Another body or
+// event is a new review.
+func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
+	f := newFake(t)
+	lostSubmit(f, false)
+	req := request("APPROVE")
+	req.Body = "Looks good."
+	if _, err := run(t, f, req, &journal{}); err == nil {
+		t.Fatal("the lost submit reported success")
+	}
+	res, err := run(t, f, req, &journal{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reviews) != 1 || res.ReviewID != f.reviews[0].id || res.State != "APPROVED" {
+		t.Fatalf("result %+v with %d reviews", res, len(f.reviews))
+	}
+	if b := f.reviews[0].body; !strings.HasPrefix(b, "Looks good.\n\n<!-- lgtme:review:") {
+		t.Errorf("body %q", b)
+	}
+	for _, change := range []func(*Request){
+		func(r *Request) { r.Body = "Ship it." },
+		func(r *Request) { r.Event = "COMMENT" },
+	} {
+		next := req
+		change(&next)
+		if _, err := run(t, f, next, &journal{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.reviews) != 3 {
+		t.Errorf("%d reviews, want 3", len(f.reviews))
+	}
+}
+
 func noteDraft() Draft {
 	return Draft{ID: 14, Anchor: diff.Anchor{Path: "bad.go", FileLevel: true}, Body: "Not in the PR."}
 }

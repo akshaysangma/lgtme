@@ -198,6 +198,12 @@ const maxForeignListed = 20
 
 func marker(id int64) string { return fmt.Sprintf("<!-- lgtme:draft:%d -->", id) }
 
+// bodyMarker identifies a review without drafts, which has no draft marker
+// to find it by after a lost response.
+func bodyMarker(req Request) string {
+	return fmt.Sprintf("<!-- lgtme:review:%s:%s -->", req.Event, req.ExpectedHead)
+}
+
 var markerRE = regexp.MustCompile(`<!-- lgtme:draft:(\d+) -->`)
 
 // draftID returns the draft of a comment body: its last marker, the one
@@ -275,7 +281,8 @@ func lockPR(ctx context.Context, ref github.PRRef) (func(), error) {
 //  1. Re-read the PR head; if it isn't ExpectedHead, return ErrHeadMoved.
 //  2. On the viewer's own PR only COMMENT is allowed (ErrOwnPRVerdict).
 //  3. Reconcile with what is already on GitHub (see the package comment).
-//     If every draft is already in a submitted review, return it.
+//     If every draft is already in a submitted review (for a review without
+//     drafts: one with the same body, event and head), return it.
 //  4. Reuse the viewer's pending review, or create one. Delete its stale
 //     threads, update edited ones, and add each remaining draft as a
 //     thread. A draft written on an older commit, or one GitHub can't
@@ -326,7 +333,7 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 			return nil, err
 		}
 		p = makePlan(s, req)
-		if len(req.Drafts) > 0 && len(p.posted) == len(req.Drafts) {
+		if p.latest >= 0 && len(p.posted) == len(req.Drafts) {
 			return alreadySubmitted(s, p, req, j)
 		}
 		if s.pending != nil {
@@ -394,7 +401,7 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 	}
 
 	// 6. Submit.
-	rev, err := submitReview(ctx, gh, res.ReviewID, req.Event, reviewBody(req.Body, notes))
+	rev, err := submitReview(ctx, gh, res.ReviewID, req.Event, submittedBody(req, notes))
 	if err != nil {
 		// The submit may have been applied with the response lost: if the
 		// review is no longer pending, it went through.
@@ -720,7 +727,7 @@ type plan struct {
 	posted map[int64]postedAt // in a submitted review
 	keep   map[int64]thread   // pending threads still matching their draft (body aside)
 	remove []thread           // pending threads to delete
-	latest int                // the most recent submitted review holding a posted draft
+	latest int                // the latest submitted review holding a posted draft, or this body-only review
 }
 
 func makePlan(s *snapshot, req Request) plan {
@@ -738,6 +745,14 @@ func makePlan(s *snapshot, req Request) plan {
 		}
 		p.posted[d.ID] = at
 		p.latest = max(p.latest, at.review)
+	}
+	if len(req.Drafts) == 0 {
+		want := normalize(submittedBody(req, nil))
+		for i, r := range s.submitted {
+			if normalize(r.Body) == want {
+				p.latest = i
+			}
+		}
 	}
 	if s.pending == nil {
 		return p
@@ -981,6 +996,13 @@ func note(d Draft) string {
 		body += "\n\n" + suggestion(d.Suggestion, false)
 	}
 	return fmt.Sprintf("**`%s`**\n\n%s\n\n%s", location(d.Anchor), body, marker(d.ID))
+}
+
+func submittedBody(req Request, notes []string) string {
+	if len(req.Drafts) == 0 {
+		return strings.TrimSpace(strings.TrimSpace(req.Body) + "\n\n" + bodyMarker(req))
+	}
+	return reviewBody(req.Body, notes)
 }
 
 func reviewBody(body string, notes []string) string {
