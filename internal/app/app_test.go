@@ -68,6 +68,13 @@ func fakeGitHub(t *testing.T, head *atomic.Value, author string) *httptest.Serve
 		body, _ := io.ReadAll(r.Body)
 		q := string(body)
 		switch {
+		// The review mutations Submit sends (its reads find nothing posted yet).
+		case strings.Contains(q, "LgtmeAddReview"):
+			io.WriteString(w, `{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_1","url":"https://github.com/o/r/pull/1#pullrequestreview-1","state":"PENDING"}}}}`)
+		case strings.Contains(q, "LgtmeAddThread"):
+			fmt.Fprintf(w, `{"data":{"addPullRequestReviewThread":{"thread":{"id":"PRRT_1","comments":{"nodes":[{"id":"C_1","commit":{"oid":%q}}]}}}}}`, head.Load().(string))
+		case strings.Contains(q, "LgtmeSubmitReview"):
+			io.WriteString(w, `{"data":{"submitPullRequestReview":{"pullRequestReview":{"id":"PRR_1","url":"https://github.com/o/r/pull/1#pullrequestreview-1","state":"COMMENTED"}}}}`)
 		case strings.Contains(q, "viewer { login }"):
 			io.WriteString(w, `{"data":{"viewer":{"login":"me"}}}`)
 		case strings.Contains(q, "defaultBranchRef"):
@@ -819,32 +826,52 @@ func TestOwnPRCanOnlyComment(t *testing.T) {
 	}
 }
 
-// A draft written before the last push doesn't block Submit: it goes to
-// GitHub (as a body note) even when its line is gone from the new diff. A
-// current draft must still fit the diff.
-func TestSubmitOutdatedDraft(t *testing.T) {
+// Submit posts the chosen drafts and marks them posted; it refuses before
+// writing anything when a draft no longer fits the diff or no longer
+// exists, when there is nothing to post, or on a push the user hasn't seen.
+func TestSubmit(t *testing.T) {
 	e := newEnv(t, "someone")
 	ctx := context.Background()
 	e.view(t)
-	off := store.Anchor{Path: "a.go", Side: "RIGHT", Line: 99}
-	old, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "x", Source: "you", CommitSHA: strings.Repeat("0", 40)})
-	if err != nil {
-		t.Fatal(err)
+	add := func(line int, commit string) int64 {
+		t.Helper()
+		d, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: store.Anchor{Path: "a.go", Side: "RIGHT", Line: line}, Severity: "minor", Body: "x", Source: "you", CommitSHA: commit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.ID
 	}
 	var ae *Error
-	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false, ""); !errors.As(err, &ae) || ae.Code != "github" {
-		t.Fatalf("want the review sent to GitHub, got %v", err)
+	for name, c := range map[string]struct {
+		body   string
+		drafts []int64
+		seen   string
+		code   string
+	}{
+		"off the diff": {drafts: []int64{add(99, e.head)}, code: "bad_anchor"},
+		"gone":         {drafts: []int64{12345}, code: "drafts"},
+		"empty":        {code: "empty"},
+		"unseen push":  {drafts: []int64{add(3, e.head)}, seen: strings.Repeat("9", 40), code: "head_moved"},
+	} {
+		if _, err := e.app.Submit(ctx, e.ref, "COMMENT", c.body, c.drafts, false, c.seen); !errors.As(err, &ae) || ae.Code != c.code {
+			t.Errorf("%s: %v, want %s", name, err, c.code)
+		}
 	}
-	// A push the user hasn't seen refuses the review.
-	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false, strings.Repeat("9", 40)); !errors.As(err, &ae) || ae.Code != "head_moved" {
-		t.Fatalf("submit on an unseen head: %v", err)
-	}
-	cur, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "y", Source: "you", CommitSHA: e.head})
+	// A draft written before the last push goes into the body even when its
+	// line is gone from the new diff.
+	inline, outdated := add(3, e.head), add(99, strings.Repeat("0", 40))
+	res, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{inline, outdated}, false, e.head)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{cur.ID}, false, ""); !errors.As(err, &ae) || ae.Code != "bad_anchor" {
-		t.Fatalf("a current draft off the diff: %v", err)
+	if res.Inline != 1 || res.BodyNotes != 1 {
+		t.Errorf("result %+v", res)
+	}
+	left, _ := e.app.cfg.Store.Drafts(ctx, e.ref.Key())
+	for _, d := range left {
+		if d.ID == inline || d.ID == outdated {
+			t.Errorf("draft %d is still a draft after posting", d.ID)
+		}
 	}
 }
 

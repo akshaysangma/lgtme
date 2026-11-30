@@ -100,6 +100,30 @@ func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
 	}
 }
 
+// A submit that GitHub refused leaves the review pending; the retry keeps
+// every pending thread, the multi-line one included, and only submits.
+func TestSubmitRetryKeepsPendingThreads(t *testing.T) {
+	f := newFake(t)
+	f.fail = func(op string, n int) int {
+		if op == "submitPullRequestReview" && n == 1 {
+			return http.StatusBadGateway
+		}
+		return 0
+	}
+	req := request("COMMENT", threeDrafts()...)
+	if _, err := run(t, f, req); err == nil {
+		t.Fatal("the refused submit reported success")
+	}
+	from := f.mark()
+	if _, err := run(t, f, req); err != nil {
+		t.Fatal(err)
+	}
+	if ops := f.ops(from); ops != "submitPullRequestReview" {
+		t.Errorf("the retry sent %q, want only the submit", ops)
+	}
+	assertPublished(t, f, map[int64]string{11: "Single line.", 12: "Multi line.", 13: "Whole file."})
+}
+
 func noteDraft() Draft {
 	return Draft{ID: 14, Anchor: diff.Anchor{Path: "bad.go", FileLevel: true}, Body: "Not in the PR."}
 }
