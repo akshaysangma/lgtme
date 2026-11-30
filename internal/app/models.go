@@ -39,7 +39,7 @@ type ModelState struct {
 	Active    string        `json:"active,omitempty"`
 	Available []agent.Model `json:"available"`
 	Custom    bool          `json:"custom"`           // other names may be typed in
-	Switch    string        `json:"switch,omitempty"` // live | resume | new | none
+	Switch    string        `json:"switch,omitempty"` // live | resume | none
 	// ResumeKeepsModel: with no model named, a resumed conversation keeps the
 	// one it last used (Claude Code), so "the agent's own default" only
 	// switches back when AgentDefault is known.

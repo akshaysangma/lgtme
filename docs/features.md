@@ -57,7 +57,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Feature | Priority |
 |---|---|
 | **One persistent Claude Code session per PR**: reopening the PR resumes the same conversation | MVP |
-| Runs your real local agent CLI (Claude Code; OpenCode via ACP; Codex via its own `codex app-server` protocol; chosen with `LGTME_AGENT`; built, Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
+| Runs your real local agent CLI (Claude Code; OpenCode via ACP; Codex via its own `codex app-server` protocol; chosen at install, on the home page or with `lgtme agent`, and `LGTME_AGENT` overrides it; built, Codex not yet verified live) **in your clone (on the default branch with matching agent config; otherwise LGTMe says why) or a clean LGTMe folder**, with the repo's default-branch `CLAUDE.md`/`AGENTS.md`, skills and your settings; the **PR worktree is attached** for reading and running checks (never the working folder) | MVP |
 | Each question carries the selection: file, side, line range, the code, and the PR context | MVP |
 | Quick questions: *Is this necessary?*, *Overengineered?*, *Error cases covered?*, *Tests cover this?*, *Security risk?*, *Simpler alternative?* (editable list) | MVP |
 | Questions about the whole PR or a whole file, with no selection | MVP |
@@ -65,7 +65,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Stop button (interrupts Claude cleanly) | MVP |
 | Chat history saved per PR, with a divider between earlier visits | MVP |
 | Claude can link to code: `file:line` in answers jumps to that place in the diff | v1 |
-| Permissions: the agent runs with your own CLI permission settings and full environment, like a session in your terminal; whenever it would ask you, the request shows in the thread with the full command or input, to allow once or deny. LGTMe adds no rules of its own | MVP |
+| Permissions: the agent runs with your own CLI permission settings and full environment, like a session in your terminal; whenever it would ask you, the request shows in the thread with the full command (long file contents and tool input are shortened), to allow once or deny. LGTMe adds no rules of its own | MVP |
 | Model picker per PR: a chip in the header, the agent's own models (Claude Code's aliases or any name; the list OpenCode and Codex report), "Use as default" per agent (`LGTME_AGENT_MODEL` replaces it while set), the model of each answer shown; switching keeps the conversation (built) | MVP |
 | Effort picker per PR | v1 |
 | On a feature branch, give the agent a worktree of the default branch with the clone's agent config | Phase 2 |

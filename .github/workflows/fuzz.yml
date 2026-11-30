@@ -25,6 +25,7 @@ jobs:
           - { pkg: ./internal/update, target: FuzzCompareVersions }
           - { pkg: ./internal/github, target: FuzzParsePRRef }
           - { pkg: ./internal/claude, target: FuzzEventDecode }
+          - { pkg: ./internal/diff, target: FuzzParsePatch }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -154,8 +154,8 @@ func (w *Workspace) Prepare(ctx context.Context, pr PR) (*Checkout, error) {
 			return nil, err
 		}
 	}
-	// Check out the PR's symlinks as small files holding the link target:
-	// a link could point anywhere, and the policy checks paths lexically.
+	// Check out the PR's symlinks as small files holding the link target: a
+	// link could point anywhere, and file reads check paths lexically.
 	if v, _ := w.git(ctx, "--git-dir="+cache, "config", "--get", "core.symlinks"); v != "false" {
 		if _, err := w.git(ctx, "--git-dir="+cache, "config", "core.symlinks", "false"); err != nil {
 			return nil, err

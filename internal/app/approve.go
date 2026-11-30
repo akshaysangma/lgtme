@@ -14,7 +14,7 @@ type Permission struct {
 	MessageID int64  `json:"messageId"`
 	Tool      string `json:"tool"`
 	Summary   string `json:"summary"`
-	Detail    string `json:"detail,omitempty"` // everything being approved, untruncated
+	Detail    string `json:"detail,omitempty"` // what is being approved; long content shortened (callDetail)
 	State     string `json:"state"`            // pending | allowed | denied | cancelled
 
 	prKey  string

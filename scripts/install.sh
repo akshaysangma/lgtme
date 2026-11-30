@@ -347,11 +347,11 @@ api_fail() {
 	esac
 }
 
-# not_found tells "the repo is private" apart from "no such release".
+# not_found tells "the repo isn't visible" apart from "no such release".
 not_found() {
 	if ! api_get "repos/$LGTME_REPO" "$WORK/repo.json"; then
 		if [ "$AUTHED" = no ]; then
-			die "$LGTME_REPO wasn't found. The repository is private for now, so you need GitHub access:
+			die "$LGTME_REPO wasn't found on GitHub. Check LGTME_REPO; for a private copy,
   run \`gh auth login\` (or set GH_TOKEN) with an account that can read $LGTME_REPO, then run the installer again."
 		fi
 		die "$LGTME_REPO isn't visible to the token from $AUTH_SOURCE. Check that this account has access (\`gh auth status\`)."

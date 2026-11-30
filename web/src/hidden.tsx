@@ -1,8 +1,8 @@
 // Hidden files never bury what matters: a banner at the top of the diff names
 // the hidden files that hold threads or drafts (sticky while something there
 // waits for you), and a new AI finding or permission request in a hidden file
-// says so in a notice. Permission cards that run PR code and the submit
-// dialog name the hidden files you haven't opened.
+// says so in a notice. The submit dialog names the hidden files you haven't
+// opened.
 import { effect, untracked, type ReadonlySignal } from "@preact/signals";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./bits";

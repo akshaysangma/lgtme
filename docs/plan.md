@@ -640,12 +640,12 @@ type Session interface {
 - **Bind** 127.0.0.1 only. **Host** header must be `127.0.0.1:<port>` or
   `localhost:<port>` (blocks DNS rebinding). **Origin** must match on all
   non-GET requests.
-- **Session:** the browser is opened at `/?k=<one-time key>`. The server swaps
-  it for an `HttpOnly; SameSite=Strict` cookie and redirects (key removed from the URL). All `/api/*` requires the cookie.
+- **Session:** the browser is opened with a one-time key in the URL fragment. The page swaps
+  it for a session token kept in `sessionStorage` and sent as `X-LGTMe-Token`; all `/api/*`
+  requires it.
 - **CSP:** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'`.
-- **Markdown:** rendered with goldmark on the server and sanitized with
-  bluemonday (UGC policy), or rendered client-side with a sanitizer;
-  untrusted content never touches `innerHTML` unsanitized.
+- **Markdown:** rendered client-side to Preact elements, with no raw HTML;
+  untrusted content never touches `innerHTML`.
 - **SSE** `/api/prs/{owner}/{repo}/{n}/events`: thread updates, streaming
   answers, permission requests, PR updates. One stream per open PR tab;
   reconnects resume from `Last-Event-ID`.
@@ -749,8 +749,8 @@ Settings UI writes the same file.
 |---|---|
 | A malicious PR ships agent config (hooks, MCP, plugins) | D5: the PR worktree is never the working folder (tested for Claude Code and OpenCode); a conformance test for every adapter |
 | Prompt injection in PR code or docs | Instructions label PR content as untrusted; findings are proposals; tool actions beyond reads need your approval; nothing is posted without you |
-| Another website calls the local API | 127.0.0.1 only, Host and Origin checks, an HttpOnly SameSite=Strict cookie, CSP |
-| XSS via PR text, comments or agent output | Sanitized markdown, CSP without inline script, no unsanitized `innerHTML` |
+| Another website calls the local API | 127.0.0.1 only, Host, Origin and Sec-Fetch-Site checks, a session token in a header, CSP |
+| XSS via PR text, comments or agent output | Markdown rendered without raw HTML, CSP without inline script, no `innerHTML` |
 | Token leakage | Token never logged, stored or put in an agent's environment; git gets it through environment config, not arguments |
 | Another local process uses the MCP bridge | Unix socket mode 0600 plus a per-session token |
 | A tampered update | ed25519-signed checksums, SHA-256 check, smoke test, atomic swap, rollback |

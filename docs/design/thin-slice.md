@@ -152,8 +152,8 @@ not verified yet**: run `go test -tags live -run LiveCodex -v ./internal/agent/`
 where `codex login` has been done.
 
 - **Process:** one `codex app-server` per PR session, started in the agent folder
-  (`Spec.Cwd`, never the worktree), in its own process group, with the agent environment
-  (no GitHub tokens; `CODEX_*`, `OPENAI_*`, `AZURE_OPENAI_*`, `AWS_*` kept). The reader never
+  (`Spec.Cwd`, never the worktree), in its own process group, with your whole environment,
+  as in a terminal (`claude.AgentEnv`). The reader never
   blocks (notifications are queued); Close sends stdin EOF, then SIGTERM, then SIGKILL; a stop
   that Codex ignores for 5 s kills it. Exit → `ErrSessionDead` (the app resumes the thread).
 - **Flow:** `initialize` → `initialized` → `account/read` → `thread/start {cwd,
@@ -170,8 +170,8 @@ where `codex login` has been done.
   `enabled_tools=["propose_comment","pr_diff","pr_file","report_design"]` (the bridge's `approve` tool is
   Claude's hook and is hidden) and `default_tools_approval_mode="approve"`. Your own Codex MCP
   servers still load, as with every agent.
-- **Permissions:** LGTMe sends no `approvalPolicy` or `sandbox`: the user's own
-  `~/.codex/config.toml` (and profile) apply, and the thread's `approvalPolicy` and `sandbox`
+- **Permissions:** LGTMe sends no `sandbox`, and an `approvalPolicy` only when one is chosen in
+  LGTMe; otherwise the user's own `~/.codex/config.toml` (and profile) apply, and the thread's `approvalPolicy` and `sandbox`
   from `thread/start` are reported as the permission mode ("approval on-request, sandbox
   workspace-write"). Approval requests go to `Spec.Approve`, one card per request:
   `item/commandExecution/requestApproval` → `Bash {command, cwd}` (the `bash -lc '…'`
@@ -382,7 +382,7 @@ ModelState = {model,                             // what the next question uses;
               source: "pr"|"env"|"default"|"agent", default, env?, agentDefault?,
               active?,                           // the model the open session reports
               available: {id, name?, description?}[], custom,   // custom: other names may be typed
-              switch?: "live"|"resume"|"new"|"none", error?,    // what a switch does; why a model was refused
+              switch?: "live"|"resume"|"none", error?,    // what a switch does; why a model was refused
               resumeKeepsModel?}                 // a resume with no model keeps the last one (Claude Code)
 Permission = {id /* string */, threadId, messageId, tool, summary, detail?,
               state: "pending"|"allowed"|"denied"|"cancelled"}
@@ -529,7 +529,7 @@ card to allow once or deny (see "One approval path").
   filter combobox when there are more than 8; a typed-in model the list lacks is shown too),
   ↑ ↓ Home End move, Enter/Space choose, Esc and outside clicks close and focus returns to the
   chip; keys typed inside never reach the page shortcuts. Below: an Other field when `custom`, the
-  switch note (warning for `new` and `none`), "the answer being written keeps its model" while
+  switch note (warning for `none`), "the answer being written keeps its model" while
   busy, the last refusal, "Default: …" with "Use as default" and (for a PR's own choice) "Follow
   default", and a note when `LGTME_AGENT_MODEL` replaces the default. Answers show their model in
   the footer.
