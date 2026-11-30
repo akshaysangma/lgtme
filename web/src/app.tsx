@@ -91,7 +91,10 @@ export function PRPage({ route }: { route: PRRef }) {
     prRef.value = route;
     return connect(route);
   }, [route.owner, route.repo, route.number]);
-  useEffect(() => {
+  // A layout effect: Preact runs a passive effect's cleanup after the next
+  // paint, so the previous PR's page removed the shared onKey after this page
+  // had added it, leaving none. A layout cleanup runs as the page unmounts.
+  useLayoutEffect(() => {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);

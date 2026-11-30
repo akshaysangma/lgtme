@@ -35,11 +35,13 @@ export function Dialog({
   children: ComponentChildren;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Read on the first render, not in the effect: by then a click may already
+  // have moved focus into the dialog.
+  const opener = useRef(document.activeElement);
   const state = useRef({ onClose, canClose });
   state.current = { onClose, canClose };
 
   useEffect(() => {
-    const opener = document.activeElement;
     const box = ref.current!;
     const first = (initialFocus && box.querySelector<HTMLElement>(initialFocus)) || focusables(box)[0] || box;
     first.focus();
@@ -69,7 +71,7 @@ export function Dialog({
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
-      restoreFocus(opener);
+      restoreFocus(opener.current);
     };
   }, []);
 

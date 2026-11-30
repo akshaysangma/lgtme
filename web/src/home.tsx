@@ -3,7 +3,7 @@
 // move, Enter opens, r refreshes.
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { modeText } from "./agentinfo";
 import { api, ApiError } from "./api";
 import { Icon, Logo, Spinner } from "./bits";
@@ -122,12 +122,16 @@ function onKey(e: KeyboardEvent) {
 }
 
 export function Home() {
+  // A layout effect, as for the PR page's keys (app.tsx).
+  useLayoutEffect(() => {
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   useEffect(() => {
     document.title = "LGTMe";
     loadRecent();
     loadAgent();
     loadLists(false).then((h) => h?.stale && !h.error && loadLists(true));
-    document.addEventListener("keydown", onKey);
     const tick = setInterval(() => (now.value = Date.now()), 30_000);
     // Back to the tab after a while: refresh quietly.
     const onVisible = () => {
@@ -136,7 +140,6 @@ export function Home() {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVisible);
       clearInterval(tick);
     };

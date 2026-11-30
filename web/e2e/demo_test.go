@@ -669,11 +669,6 @@ func (r *recorder) pastePR(ref string) {
 	r.pause(500 * time.Millisecond)
 	r.h.key("/")
 	r.h.waitJS("paste box", `document.activeElement && document.activeElement.id === 'paste'`)
-	// The key that focused the box can land in it too.
-	if r.h.str(`document.getElementById('paste').value`) != "" {
-		r.h.eval(`document.getElementById('paste').select(), ""`, new(string))
-		r.h.key(kb.Backspace)
-	}
 	r.pause(500 * time.Millisecond)
 	r.typeText(ref)
 	r.pause(700 * time.Millisecond)
