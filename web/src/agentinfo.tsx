@@ -14,7 +14,7 @@ import { toast, toastError } from "./ui";
 export const agentMenuOpen = signal(false);
 
 /** Claude Code's modes that ask less than its default, by what they mean. */
-const MODES: Record<string, string> = { bypassPermissions: "doesn't ask", acceptEdits: "accepts edits", auto: "auto mode", plan: "plan mode", dontAsk: "doesn't ask" };
+const MODES: Record<string, string> = { bypassPermissions: "allows everything", acceptEdits: "accepts edits", auto: "auto mode", plan: "plan mode", dontAsk: "denies unless allowed" };
 
 /** The permission mode as the agent CLI reports it, with what a Claude Code mode means. */
 export const modeText = (m: string) => (MODES[m] ? `${m} (${MODES[m]})` : m);
