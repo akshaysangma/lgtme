@@ -149,10 +149,7 @@ const QUOTE = /^ {0,3}> ?(.*)$/;
 function parseBlocks(src: string, doc: boolean): DocBlock[] {
   // HTML comments (PR templates are full of them) are dropped, keeping their
   // newlines so line numbers still match the file.
-  const lines = src
-    .replace(/\r\n?/g, "\n")
-    .replace(/<!--[\s\S]*?(-->|$)/g, (m) => m.replace(/[^\n]/g, ""))
-    .split("\n");
+  const lines = dropComments(src.replace(/\r\n?/g, "\n"), (m) => m.replace(/[^\n]/g, "")).split("\n");
   const out: DocBlock[] = [];
   const add = (start: number, end: number, node: VNode) => out.push({ start: start + 1, end: end + 1, node });
   let i = 0;
@@ -396,7 +393,35 @@ export function inline(s: string): ComponentChildren[] {
 
 // A fenced code block: an opening fence line, then up to a closing fence of the same kind (or the end).
 const FENCED = /(^|\n) {0,3}(`{3,}|~{3,})[^\n`]*(?=\n|$)(?:\n[\s\S]*?)?(?:\n {0,3}\2[`~]*[ \t]*(?=\n|$)|$)/g;
-const CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
+const COMMENT = /<!--[\s\S]*?-->/g;
+/** A code span, kept inside one paragraph: a stray backtick can't pair with
+ * one paragraphs later and swallow the text in between. */
+const CODE_SPAN = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
+
+/** Replaces each closed HTML comment outside code with by(comment): fences,
+ * code spans and comments are taken in order, whichever starts first. */
+function dropComments(s: string, by: (comment: string) => string): string {
+  const res = [COMMENT, FENCED, CODE_SPAN].map((r) => new RegExp(r.source, "g"));
+  const next: (RegExpExecArray | null | undefined)[] = [undefined, undefined, undefined];
+  let out = "";
+  let i = 0;
+  for (;;) {
+    let best = -1;
+    res.forEach((re, k) => {
+      if (next[k] !== null && (next[k] === undefined || next[k]!.index < i)) {
+        re.lastIndex = i;
+        next[k] = re.exec(s);
+      }
+      const m = next[k];
+      if (m && (best < 0 || m.index < next[best]!.index)) best = k;
+    });
+    if (best < 0) break;
+    const m = next[best]!;
+    out += s.slice(i, m.index) + (best === 0 ? by(m[0]) : m[0]);
+    i = m.index + m[0].length;
+  }
+  return out + s.slice(i);
+}
 
 /** Markdown markup off prose (not code): links, headings, quotes, and emphasis markers that are emphasis. */
 function plainProse(s: string): string {
@@ -414,7 +439,7 @@ function plainProse(s: string): string {
  * stays), and a fenced block shows as "[code]".
  */
 export function plain(s: string): string {
-  s = s.replace(/<!--[\s\S]*?(-->|$)/g, " ").replace(FENCED, "$1 [code] ");
+  s = dropComments(s, () => " ").replace(FENCED, "$1 [code] ");
   let out = "";
   let last = 0;
   for (const m of s.matchAll(CODE_SPAN)) {

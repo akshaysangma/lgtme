@@ -270,10 +270,7 @@ func runDoctor(ctx context.Context, args []string) int {
 				}
 			}
 		}
-		switch {
-		case a.harness == nil:
-			detail += "; not supported by LGTMe yet"
-		case a.id == selected.id:
+		if a.id == selected.id {
 			detail += "; selected (" + source + ")"
 			if path == "" {
 				status, ok = "FAIL", false

@@ -236,7 +236,7 @@ mid-day) and the named Go libraries. Accepted changes:
 5. **A security review at the end of M4**, not only at M8.
 6. A **second GitHub account** is needed to test review requests, forks and replies from another person.
 
-**Known code fixes (from the review):** `ParsePRRef` must reject `.`/`..`;
+**Known code fixes (from the review):** the PR reference parser must reject `.`/`..`;
 GraphQL mutations must not be retried; keep partial GraphQL data; the agent
 environment must exclude GitHub tokens (today `session.go` passes `os.Environ()`).
 
@@ -640,12 +640,12 @@ type Session interface {
 - **Bind** 127.0.0.1 only. **Host** header must be `127.0.0.1:<port>` or
   `localhost:<port>` (blocks DNS rebinding). **Origin** must match on all
   non-GET requests.
-- **Session:** the browser is opened at `/?k=<one-time key>`. The server swaps
-  it for an `HttpOnly; SameSite=Strict` cookie and redirects (key removed from the URL). All `/api/*` requires the cookie.
+- **Session:** the browser is opened with a one-time key in the URL fragment. The page swaps
+  it for a session token kept in `sessionStorage` and sent as `X-LGTMe-Token`; all `/api/*`
+  requires it.
 - **CSP:** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; connect-src 'self'; frame-ancestors 'none'`.
-- **Markdown:** rendered with goldmark on the server and sanitized with
-  bluemonday (UGC policy), or rendered client-side with a sanitizer;
-  untrusted content never touches `innerHTML` unsanitized.
+- **Markdown:** rendered client-side to Preact elements, with no raw HTML;
+  untrusted content never touches `innerHTML`.
 - **SSE** `/api/prs/{owner}/{repo}/{n}/events`: thread updates, streaming
   answers, permission requests, PR updates. One stream per open PR tab;
   reconnects resume from `Last-Event-ID`.
@@ -660,8 +660,6 @@ type Session interface {
 - Tables: `meta(schema_version)`, `prs_cache`, `repo_homes(repo, path, source, updated_at)`,
   `agent_sessions(pr_key, harness, session_id, cwd, created_at, last_used_at, summary)`,
   `threads`, `messages`, `proposals`, `drafts`,
-  `submissions(id, pr_key, pending_review_id, state, created_at)`,
-  `submission_items(submission_id, draft_id, thread_id, state, error)`,
   `review_marks(pr_key, last_reviewed_commit, at)`,
   `settings(key, value)`,
   `events(id, at, kind, payload)` (learning; **written only if Learning is on**).
@@ -749,8 +747,8 @@ Settings UI writes the same file.
 |---|---|
 | A malicious PR ships agent config (hooks, MCP, plugins) | D5: the PR worktree is never the working folder (tested for Claude Code and OpenCode); a conformance test for every adapter |
 | Prompt injection in PR code or docs | Instructions label PR content as untrusted; findings are proposals; tool actions beyond reads need your approval; nothing is posted without you |
-| Another website calls the local API | 127.0.0.1 only, Host and Origin checks, an HttpOnly SameSite=Strict cookie, CSP |
-| XSS via PR text, comments or agent output | Sanitized markdown, CSP without inline script, no unsanitized `innerHTML` |
+| Another website calls the local API | 127.0.0.1 only, Host, Origin and Sec-Fetch-Site checks, a session token in a header, CSP |
+| XSS via PR text, comments or agent output | Markdown rendered without raw HTML, CSP without inline script, no `innerHTML` |
 | Token leakage | Token never logged, stored or put in an agent's environment; git gets it through environment config, not arguments |
 | Another local process uses the MCP bridge | Unix socket mode 0600 plus a per-session token |
 | A tampered update | ed25519-signed checksums, SHA-256 check, smoke test, atomic swap, rollback |

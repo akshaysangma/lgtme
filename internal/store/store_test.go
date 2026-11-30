@@ -230,7 +230,7 @@ func TestMigrateDesignReports(t *testing.T) {
 		t.Fatalf("no backup before migrating: %v", err)
 	}
 	var v int
-	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 10 {
+	if err := s.db.QueryRow(`SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil || v != len(migrations) || v != 11 {
 		t.Fatalf("schema_version = %d, %v", v, err)
 	}
 	if _, err := s.PutDesignReport(ctx, DesignReport{PRKey: "o/r/1", HeadSHA: "a", JSON: "{}"}); err != nil {

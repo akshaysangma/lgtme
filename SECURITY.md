@@ -7,8 +7,7 @@ says how.
 ## Reporting a problem
 
 Please don't open a public issue for a security problem. Use GitHub's private
-vulnerability reporting ("Report a vulnerability" on the Security tab) once the
-repository is public; until then, contact the maintainer directly through GitHub.
+vulnerability reporting ("Report a vulnerability" on the Security tab).
 I'll acknowledge reports within a few days and keep you posted while it's fixed.
 
 ## How LGTMe protects you
@@ -34,7 +33,7 @@ I'll acknowledge reports within a few days and keep you posted while it's fixed.
   permission mode and rules, OpenCode with your config and default agent, and
   Codex with the approval policy and sandbox from your `~/.codex/config.toml`.
   Whenever your agent would ask you, LGTMe shows the request in the thread with
-  the full command or input, and passes on your answer (allow once or deny);
+  the full command (long file contents and tool input are shortened), and passes on your answer (allow once or deny);
   it never grants anything "for the session". The agent and anything it runs
   use your own CLI permission settings and see your full environment (GitHub
   tokens, the SSH agent, cloud credentials), so the same settings now apply to
@@ -62,7 +61,7 @@ Every pull request and release build runs a `security` job alongside the tests:
 | `gosec` | Insecure patterns; fails on medium severity and up. Each `#nosec` carries a justification |
 | `gitleaks` | Secrets in the full git history (pinned, checksum-verified binary) |
 | `zizmor` | Insecure GitHub Actions workflows and Dependabot config |
-| Go fuzzing (nightly) | Panics and broken invariants in version parsing, PR references and agent stream decoding |
+| Go fuzzing (nightly) | Panics and broken invariants in version parsing, PR references, diff parsing and agent stream decoding |
 
 All tool versions are pinned. Third-party actions are pinned to full commit SHAs,
 and checkouts don't keep credentials, except in the release job, which pushes the

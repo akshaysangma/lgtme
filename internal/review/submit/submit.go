@@ -94,17 +94,6 @@ type Result struct {
 	BodyNotes            int
 }
 
-// Journal is persisted by the caller, so a crash can resume.
-type Journal interface {
-	ReviewStarted(reviewID string) error
-	ItemDone(r ItemResult) error
-}
-
-type nopJournal struct{}
-
-func (nopJournal) ReviewStarted(string) error { return nil }
-func (nopJournal) ItemDone(ItemResult) error  { return nil }
-
 var (
 	ErrHeadMoved    = errors.New("the PR has new commits since these drafts were written")
 	ErrOwnPRVerdict = errors.New("GitHub doesn't allow approving or requesting changes on your own PR")
@@ -286,15 +275,14 @@ func lockPR(ctx context.Context, ref github.PRRef) (func(), error) {
 //  4. Reuse the viewer's pending review, or create one. Delete its stale
 //     threads, update edited ones, and add each remaining draft as a
 //     thread. A draft written on an older commit, or one GitHub can't
-//     anchor (thread null, no error), goes into the review body. The journal is told after the review is known and
-//     after every draft.
+//     anchor (thread null, no error), goes into the review body.
 //  5. If GitHub anchored a new thread on another commit, the head moved
 //     while posting: return ErrHeadMoved and leave the review pending.
 //  6. Submit the review with the body and notes.
 //
 // When a write fails, the error is returned with the partial result;
 // calling Submit again continues without duplicating anything.
-func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error) {
+func Submit(ctx context.Context, gh *github.Client, req Request) (*Result, error) {
 	switch req.Event {
 	case "COMMENT", "APPROVE", "REQUEST_CHANGES":
 	default:
@@ -302,9 +290,6 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 	}
 	if req.ExpectedHead == "" {
 		return nil, errors.New("submit: the expected head commit is required")
-	}
-	if j == nil {
-		j = nopJournal{}
 	}
 	seen := map[int64]bool{}
 	for _, d := range req.Drafts {
@@ -334,7 +319,7 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 		}
 		p = makePlan(s, req)
 		if p.latest >= 0 && len(p.posted) == len(req.Drafts) {
-			return alreadySubmitted(s, p, req, j)
+			return alreadySubmitted(s, p, req), nil
 		}
 		if s.pending != nil {
 			break
@@ -354,9 +339,6 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 		return nil, &ForeignPendingError{ReviewURL: s.pending.URL, Count: len(s.foreign), Comments: s.foreign[:n:n]}
 	}
 	res.ReviewID, res.URL = s.pending.ID, s.pending.URL
-	if err := j.ReviewStarted(res.ReviewID); err != nil {
-		return res, fmt.Errorf("journal: %w", err)
-	}
 
 	for _, th := range p.remove {
 		if err := deleteComment(ctx, gh, th.commentID); err != nil {
@@ -391,9 +373,6 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 		}
 		headMoved = headMoved || item.Error != ""
 		res.Items = append(res.Items, item)
-		if err := j.ItemDone(item); err != nil {
-			return res, fmt.Errorf("journal: %w", err)
-		}
 	}
 	res.BodyNotes = countNotes(res.Items)
 	if headMoved {
@@ -419,22 +398,15 @@ func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Re
 }
 
 // alreadySubmitted is the result when every draft is in a submitted review.
-func alreadySubmitted(s *snapshot, p plan, req Request, j Journal) (*Result, error) {
+func alreadySubmitted(s *snapshot, p plan, req Request) *Result {
 	rev := s.submitted[p.latest]
 	res := &Result{ReviewID: rev.ID, URL: rev.URL, State: rev.State}
-	if err := j.ReviewStarted(rev.ID); err != nil {
-		return res, fmt.Errorf("journal: %w", err)
-	}
 	for _, d := range req.Drafts {
 		at := p.posted[d.ID]
-		item := ItemResult{DraftID: d.ID, ThreadID: at.threadID, Inline: at.threadID != "", AlreadyPosted: true}
-		res.Items = append(res.Items, item)
-		if err := j.ItemDone(item); err != nil {
-			return res, fmt.Errorf("journal: %w", err)
-		}
+		res.Items = append(res.Items, ItemResult{DraftID: d.ID, ThreadID: at.threadID, Inline: at.threadID != "", AlreadyPosted: true})
 	}
 	res.BodyNotes = countNotes(res.Items)
-	return res, nil
+	return res
 }
 
 func countNotes(items []ItemResult) int {

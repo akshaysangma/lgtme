@@ -27,7 +27,7 @@ type agentCLI struct {
 	// it is logged in; login is the command that logs in.
 	loginStatus []string
 	login       string
-	// harness builds the adapter; nil means LGTMe can't drive it yet.
+	// harness builds the adapter.
 	harness func(bin string, log *slog.Logger) agent.Harness
 }
 
@@ -55,9 +55,6 @@ func lookupAgent(id string) (agentCLI, error) {
 	}
 	var ids []string
 	for _, a := range agentCLIs {
-		if a.harness == nil {
-			continue
-		}
 		ids = append(ids, a.id)
 		if a.id == id {
 			return a, nil
@@ -117,7 +114,7 @@ func newHarnesses(log *slog.Logger) (def agent.Harness, all []agent.Harness, fix
 		switch {
 		case c.id == a.id:
 			all = append(all, def)
-		case c.harness != nil && c.path() != "":
+		case c.path() != "":
 			all = append(all, c.build(log))
 		}
 	}

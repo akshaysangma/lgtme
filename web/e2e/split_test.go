@@ -25,6 +25,10 @@ func TestSplitView(t *testing.T) {
 	if h.str(`document.querySelector('[data-act="split"]').getAttribute('aria-pressed')`) != "true" {
 		t.Error("the Split button isn't pressed")
 	}
+	// A removed line and the line replacing it share a row.
+	if h.str(`String([...document.querySelectorAll('table.diff.split tr')].some(tr => tr.querySelector('td.code.del') && tr.querySelector('td.code.add')))`) != "true" {
+		t.Error("no removed line sits beside its replacement")
+	}
 	// New files keep one column; a modified file is split.
 	if h.count(`.only-add table.diff.split`) != 0 {
 		t.Error("an all-added file was split")
@@ -125,6 +129,21 @@ func TestRenderedMarkdown(t *testing.T) {
 	// Back to the code view.
 	h.click(card + ` button[data-act="rendered"]`)
 	h.waitJS("code view", `!document.querySelector('`+card+` .doc') && document.querySelector('`+card+` table.diff')`)
+	h.noConsoleErrors()
+}
+
+// The rendered view opened while the checkout is still being prepared says
+// so, then shows the document once it is ready.
+func TestRenderedWhilePreparing(t *testing.T) {
+	h := quick(t, "rendered-preparing", devserver.Options{NoSeed: true, WithDoc: true}, "dark", "acme/payments/482")
+	h.allow = append(h.allow, "503")
+	card := `.file-card[data-path="` + devserver.DocPath + `"]`
+	h.waitJS("ready", `document.querySelector('.file-card')`)
+	h.srv.SetWorkspace("preparing", "")
+	h.click(card + ` button[data-act="rendered"]`)
+	h.waitJS("not ready", `(document.querySelector('`+card+` .file-note')?.textContent || '').includes("isn't ready yet")`)
+	h.srv.SetWorkspace("ready", "")
+	h.waitJS("rendered document", `document.querySelector('`+card+` .doc h1')`)
 	h.noConsoleErrors()
 }
 

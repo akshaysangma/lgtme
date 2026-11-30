@@ -749,7 +749,6 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 .msg-q { display: grid; grid-template-columns: auto 1fr auto; gap: var(--s-2); align-items: baseline; }
 .who { font-size: var(--fs-xs); font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .qtext { white-space: pre-wrap; font-weight: 500; }
-.queued { font-size: var(--fs-xs); color: var(--warning); }
 .msg-a { display: flex; flex-direction: column; gap: var(--s-2); min-width: 0; padding-left: var(--s-3); border-left: 2px solid var(--accent-tint-2); }
 .tools { display: flex; flex-direction: column; gap: 1px; }
 .tool { display: flex; gap: var(--s-2); align-items: baseline; font-size: var(--fs-sm); color: var(--text-muted); min-width: 0; }
@@ -1023,10 +1022,6 @@ button.mini:hover, .mini:hover { border-color: var(--border-strong); color: var(
 }
 @media (max-width: 1000px) {
   .wordmark { display: none; }
-}
-/* the Colours button keeps to its icon where the header is tight */
-@media (max-width: 1360px) {
-  [data-act="colours"] .lbl { display: none; }
 }
 
 /* rendered Markdown: the document as it reads, changed blocks marked in the gutter */

@@ -32,6 +32,8 @@ function explain(err: unknown): Problem {
           text: "New commits were pushed since your drafts were written, so nothing was posted. Reload to see the new changes and check that your drafts still apply.",
           reload: true,
         };
+      case "moved_while_posting":
+        return { title: "The PR changed while posting", text: err.message, reload: true };
       case "own_pr":
         return { title: "Not allowed on your own PR", text: "GitHub doesn't let you approve or request changes on your own pull request. Choose Comment instead." };
       case "github":
@@ -106,7 +108,7 @@ export function SubmitDialog() {
       else {
         setForeign(null);
         setError(explain(err));
-        if (err instanceof ApiError && err.code === "head_moved" && !staleHead.value) staleHead.value = {};
+        if (err instanceof ApiError && (err.code === "head_moved" || err.code === "moved_while_posting") && !staleHead.value) staleHead.value = {};
       }
       setPhase("edit");
     }

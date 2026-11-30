@@ -471,23 +471,3 @@ func (f *fakeGitHub) assertNoRetries(from int) {
 		seen[m] = true
 	}
 }
-
-// journal records what Submit reports.
-type journal struct {
-	started []string
-	items   []ItemResult
-	failAt  int // ItemDone call (1-based) that fails; 0 = never
-}
-
-func (j *journal) ReviewStarted(id string) error {
-	j.started = append(j.started, id)
-	return nil
-}
-
-func (j *journal) ItemDone(r ItemResult) error {
-	j.items = append(j.items, r)
-	if len(j.items) == j.failAt {
-		return fmt.Errorf("disk full")
-	}
-	return nil
-}

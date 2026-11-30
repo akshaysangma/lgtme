@@ -509,6 +509,12 @@ func TestOwnPRLightThemeAndErrors(t *testing.T) {
 		t.Errorf("head_moved message %q", s)
 	}
 	h.shot("head-moved")
+	// Moved while posting: a pending review was left on GitHub, so the
+	// dialog says so instead of "nothing was posted".
+	h.run(chromedp.SetValue(`#summary`, "", chromedp.ByQuery))
+	h.run(chromedp.SendKeys(`#summary`, "simulate:moved_while_posting", chromedp.ByQuery))
+	h.click(`#submit-dialog button[data-act="submit"]`)
+	h.waitJS("pending note", `(document.querySelector('#submit-dialog .alert.danger')?.textContent || '').includes('left pending on GitHub')`)
 	h.key(kb.Escape)
 	h.waitJS("dialog closed", `!document.getElementById('submit-dialog')`)
 

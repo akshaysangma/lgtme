@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -56,6 +58,19 @@ func TestClaudeResumeCommand(t *testing.T) {
 func TestOpenCodeResumeCommand(t *testing.T) {
 	if got := (&OpenCode{}).ResumeCommand("ses_dd823523dffeARZG0HfNB538YZ", "/wt"); got != "opencode -s ses_dd823523dffeARZG0HfNB538YZ" {
 		t.Fatalf("command = %s", got)
+	}
+	dir := t.TempDir()
+	onPath := filepath.Join(dir, "opencode")
+	if err := os.WriteFile(onPath, []byte("#!/bin/sh\n"), 0o700); err != nil { // #nosec G306 -- test fake, must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if got := (&OpenCode{Binary: onPath}).ResumeCommand("ses_1", "/wt"); got != "opencode -s ses_1" {
+		t.Errorf("the binary PATH finds: %q", got)
+	}
+	// Installed outside PATH (~/.opencode/bin), or LGTME_OPENCODE_BIN: that binary.
+	if got := (&OpenCode{Binary: "/home/me/.opencode/bin/opencode"}).ResumeCommand("ses_1", "/wt"); got != "'/home/me/.opencode/bin/opencode' -s ses_1" {
+		t.Errorf("command = %q", got)
 	}
 	if got := (&OpenCode{}).ResumeCommand("ses x", "/wt"); got != "" {
 		t.Fatalf("unsafe id gave %s", got)

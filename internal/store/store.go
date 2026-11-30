@@ -191,6 +191,10 @@ var migrations = []string{
 	// threads answered in a fresh session.
 	`ALTER TABLE proposals ADD COLUMN side_remark INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE threads ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;`,
+	// 11: the submission journal had no reader; reconcile with GitHub is what
+	// resumes a submit.
+	`DROP TABLE IF EXISTS submission_items;
+	DROP TABLE IF EXISTS submissions;`,
 }
 
 // Open opens (and migrates) the database at path. Before applying migrations
@@ -735,33 +739,6 @@ func (s *Store) DeleteDraft(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return tx.Commit()
-}
-
-// ---- submissions
-
-func (s *Store) StartSubmission(ctx context.Context, prKey, event string) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO submissions(pr_key, event, state, created_at) VALUES(?, ?, 'running', ?)`, prKey, event, now())
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
-}
-
-func (s *Store) SetSubmissionReview(ctx context.Context, id int64, reviewID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE submissions SET review_id = ? WHERE id = ?`, reviewID, id)
-	return err
-}
-
-func (s *Store) SubmissionItem(ctx context.Context, id, draftID int64, threadID string, inline bool, errText string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO submission_items(submission_id, draft_id, thread_id, inline, error) VALUES(?, ?, ?, ?, ?)
-		ON CONFLICT(submission_id, draft_id) DO UPDATE SET thread_id = excluded.thread_id, inline = excluded.inline, error = excluded.error`,
-		id, draftID, threadID, inline, errText)
-	return err
-}
-
-func (s *Store) FinishSubmission(ctx context.Context, id int64, state, url string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE submissions SET state = ?, url = ? WHERE id = ?`, state, url, id)
-	return err
 }
 
 // MarkPosted removes drafts that were posted to GitHub and marks the

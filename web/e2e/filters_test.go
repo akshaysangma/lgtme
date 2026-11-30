@@ -51,7 +51,7 @@ func TestCategorize(t *testing.T) {
 		"internal/agents/registry.go": "", "internal/agents/registry_test.go": "tests", "web/src/commands/run.ts": "",
 		"internal/skills/testdata/a.json": "tests",
 		// never hidden: files that run commands on their own
-		".vscode/tasks.json": "", ".vscode/launch.json": "", ".devcontainer/devcontainer.json": "", ".devcontainer.json": "",
+		".vscode/tasks.json": "", ".vscode/launch.json": "", ".devcontainer/devcontainer.json": "", ".devcontainer.json": "", ".devcontainer/post-create.sh": "", ".vscode/extension.ts": "",
 		".pre-commit-config.yaml": "", ".husky/pre-commit": "", ".husky/commit-msg": "", "lefthook.yml": "", "lefthook.yaml": "",
 		// never hidden: config and build files that are code (they run when tests or builds run)
 		"eslint.config.js": "", "eslint.config.mjs": "", "vite.config.ts": "", "web/vitest.config.mts": "", "jest.config.cjs": "",

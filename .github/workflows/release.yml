@@ -122,7 +122,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: v2.20.3
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -142,7 +142,7 @@ jobs:
 
   # Installs the previous release of the same channel and runs `lgtme update`
   # against the release just published, so a broken updater or release is
-  # caught before users hit it.
+  # caught right after it is out.
   upgrade-test:
     name: upgrade-test (${{ matrix.os }})
     needs: release
@@ -153,7 +153,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: read # list and download releases of this private repo
+      contents: read # list and download releases
     env:
       GH_TOKEN: ${{ github.token }}
       LGTME_NO_UPDATE_CHECK: "1"

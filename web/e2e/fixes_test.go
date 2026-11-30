@@ -590,3 +590,52 @@ func TestViewedFollowsTheDiff(t *testing.T) {
 	}
 	h.noConsoleErrors()
 }
+
+// An HTML comment is hidden only when it is closed and outside code: a
+// `<!--` in a code span, or a comment in a fenced block, stays. The same
+// goes for the collapsed thread's one-line preview.
+func TestMarkdownComments(t *testing.T) {
+	h := quick(t, "md-comments", devserver.Options{}, "dark", "")
+	id := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/fetch.go", FileLevel: true}, "Comments?",
+		"HTML comments start with `<!--` and end with `-->`.\n\n```html\n<!-- header -->\n<p>x</p>\n```\n\nVisible<!-- hidden --> text.\n\n<!--\nExample:\n```sh\nmake test\n```\n-->\nEnd. Press the ` key.\n\n<!-- Describe your change -->\n\nRun `go test`.")
+	h.open("acme/payments/482")
+	th := `[data-thread="` + id + `"]`
+	h.waitJS("thread", fmt.Sprintf(`document.querySelector(%q)`, th+" .mini-open"))
+	if got := h.text(th + " .mini-open .muted"); got != " · HTML comments start with <!-- and end with -->. [code] Visible text. End. Press the ` key. Run go test." {
+		t.Errorf("preview %q", got)
+	}
+	h.click(th + " .mini-open")
+	h.waitJS("answer", fmt.Sprintf(`document.querySelector(%q)`, th+" .md pre"))
+	var got string
+	h.eval(fmt.Sprintf(`[...document.querySelectorAll(%q)].pop().textContent`, th+" .md"), &got)
+	for _, want := range []string{"start with <!-- and end with -->.", "<!-- header -->", "Visible text."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("answer lacks %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "hidden") || strings.Contains(got, "make test") || strings.Contains(got, "Describe your change") || !strings.Contains(got, "Run go test.") {
+		t.Errorf("a closed comment shows: %q", got)
+	}
+	h.noConsoleErrors()
+}
+
+// A question asked while the agent answers another waits behind it, with
+// the queued note the real server's placeholder answer shows.
+func TestQueuedQuestion(t *testing.T) {
+	h := quick(t, "queued", devserver.Options{}, "dark", "acme/payments/482")
+	ask := func(row int) {
+		h.t.Helper()
+		h.selectRows(0, row, row)
+		h.blur()
+		h.key("a")
+		h.waitJS("composer", `document.querySelector('.line-composer.ask textarea')`)
+		h.run(chromedp.SendKeys(`.line-composer.ask textarea`, "Why?", chromedp.ByQuery))
+		h.key(kb.Enter)
+		h.waitJS("sent", `!document.querySelector('.line-composer.ask textarea')`)
+	}
+	ask(20)
+	h.waitJS("first answering", `document.querySelector('.msg-a.st-streaming')`)
+	ask(30)
+	h.waitJS("second queued", `[...document.querySelectorAll('.msg-a.st-queued')].some(e => e.textContent.includes("Queued: the agent will answer when it's free."))`)
+	h.noConsoleErrors()
+}

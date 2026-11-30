@@ -88,7 +88,6 @@ export const api = {
   /** The home page's GitHub lists; refresh asks GitHub instead of returning earlier results. */
   home: (refresh = false) => call<HomeLists>("GET", `/api/home/prs${refresh ? "?refresh=1" : ""}`),
   recent: () => call<RecentPR[] | null>("GET", "/api/home/recent"),
-  /** Resolves a pasted owner/repo#N or PR link and loads the PR. */
   agent: () => call<AgentOverview>("GET", "/api/agent"),
   /** Saves the agent's default model ("" = the agent's own), like "Use as default" on a PR. */
   setDefaultModel: (model: string) => call<AgentOverview>("PUT", "/api/agent/model", { model }),
@@ -96,6 +95,7 @@ export const api = {
   chooseAgent: (agent: string) => call<AgentOverview>("PUT", "/api/agent/agent", { agent }),
   /** Saves the agent's permission mode ("" = its CLI's own settings). */
   chooseMode: (mode: string) => call<AgentOverview>("PUT", "/api/agent/mode", { mode }),
+  /** Resolves a pasted owner/repo#N or PR link and loads the PR. */
   open: (input: string) => call<PRRef & { title: string }>("POST", "/api/open", { input }),
   /** A PR file's text as it is in the PR ("new") or before it ("old"). */
   fileText: (r: PRRef, path: string, side: "new" | "old") => call<{ text: string }>("GET", `${prPath(r)}/file?path=${encodeURIComponent(path)}&side=${side}`),

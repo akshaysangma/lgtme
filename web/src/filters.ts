@@ -222,7 +222,7 @@ export function categorize(path: string): Category | null {
   // spec/ is RSpec's folder: Ruby files only.
   if (dirs.includes("spec") && e === "rb") return "tests";
 
-  if (CONFIG_NAMES.has(name) || CONFIG_RE.test(name) || CONFIG_DIRS.has(dirs[0])) return "config";
+  if (CONFIG_NAMES.has(name) || CONFIG_RE.test(name) || (CONFIG_DIRS.has(dirs[0]) && !source)) return "config";
   if (dirs[0] === ".github" && (dirs[1] === "ISSUE_TEMPLATE" || dirs[1] === "DISCUSSION_TEMPLATE")) return "config";
   if (path === ".github/dependabot.yml" || path === ".github/dependabot.yaml") return "config";
 
