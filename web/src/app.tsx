@@ -91,13 +91,12 @@ export function PRPage({ route }: { route: PRRef }) {
     prRef.value = route;
     return connect(route);
   }, [route.owner, route.repo, route.number]);
-  useEffect(() => {
-    // A function of this page's own: the previous PR's page can unmount after
-    // this one mounted, and removing a shared onKey would leave none, since
-    // adding the same function twice registers it once.
-    const on = (e: KeyboardEvent) => onKey(e);
-    document.addEventListener("keydown", on);
-    return () => document.removeEventListener("keydown", on);
+  // A layout effect: Preact runs a passive effect's cleanup after the next
+  // paint, so the previous PR's page removed the shared onKey after this page
+  // had added it, leaving none. A layout cleanup runs as the page unmounts.
+  useLayoutEffect(() => {
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, []);
   const info = pr.value;
   useTitle();
