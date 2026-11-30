@@ -597,11 +597,11 @@ func TestViewedFollowsTheDiff(t *testing.T) {
 func TestMarkdownComments(t *testing.T) {
 	h := quick(t, "md-comments", devserver.Options{}, "dark", "")
 	id := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/fetch.go", FileLevel: true}, "Comments?",
-		"HTML comments start with `<!--` and end with `-->`.\n\n```html\n<!-- header -->\n<p>x</p>\n```\n\nVisible<!-- hidden --> text.\n\n<!--\nExample:\n```sh\nmake test\n```\n-->\nEnd.")
+		"HTML comments start with `<!--` and end with `-->`.\n\n```html\n<!-- header -->\n<p>x</p>\n```\n\nVisible<!-- hidden --> text.\n\n<!--\nExample:\n```sh\nmake test\n```\n-->\nEnd. Press the ` key.\n\n<!-- Describe your change -->\n\nRun `go test`.")
 	h.open("acme/payments/482")
 	th := `[data-thread="` + id + `"]`
 	h.waitJS("thread", fmt.Sprintf(`document.querySelector(%q)`, th+" .mini-open"))
-	if got := h.text(th + " .mini-open .muted"); got != " · HTML comments start with <!-- and end with -->. [code] Visible text. End." {
+	if got := h.text(th + " .mini-open .muted"); got != " · HTML comments start with <!-- and end with -->. [code] Visible text. End. Press the ` key. Run go test." {
 		t.Errorf("preview %q", got)
 	}
 	h.click(th + " .mini-open")
@@ -613,7 +613,7 @@ func TestMarkdownComments(t *testing.T) {
 			t.Errorf("answer lacks %q: %q", want, got)
 		}
 	}
-	if strings.Contains(got, "hidden") || strings.Contains(got, "make test") || !strings.Contains(got, "End.") {
+	if strings.Contains(got, "hidden") || strings.Contains(got, "make test") || strings.Contains(got, "Describe your change") || !strings.Contains(got, "Run go test.") {
 		t.Errorf("a closed comment shows: %q", got)
 	}
 	h.noConsoleErrors()

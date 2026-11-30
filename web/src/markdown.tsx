@@ -393,8 +393,10 @@ export function inline(s: string): ComponentChildren[] {
 
 // A fenced code block: an opening fence line, then up to a closing fence of the same kind (or the end).
 const FENCED = /(^|\n) {0,3}(`{3,}|~{3,})[^\n`]*(?=\n|$)(?:\n[\s\S]*?)?(?:\n {0,3}\2[`~]*[ \t]*(?=\n|$)|$)/g;
-const CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
 const COMMENT = /<!--[\s\S]*?-->/g;
+/** A code span, kept inside one paragraph: a stray backtick can't pair with
+ * one paragraphs later and swallow the text in between. */
+const CODE_SPAN = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
 
 /** Replaces each closed HTML comment outside code with by(comment): fences,
  * code spans and comments are taken in order, whichever starts first. */
