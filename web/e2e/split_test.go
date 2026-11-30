@@ -25,6 +25,10 @@ func TestSplitView(t *testing.T) {
 	if h.str(`document.querySelector('[data-act="split"]').getAttribute('aria-pressed')`) != "true" {
 		t.Error("the Split button isn't pressed")
 	}
+	// A removed line and the line replacing it share a row.
+	if h.str(`String([...document.querySelectorAll('table.diff.split tr')].some(tr => tr.querySelector('td.code.del') && tr.querySelector('td.code.add')))`) != "true" {
+		t.Error("no removed line sits beside its replacement")
+	}
 	// New files keep one column; a modified file is split.
 	if h.count(`.only-add table.diff.split`) != 0 {
 		t.Error("an all-added file was split")
