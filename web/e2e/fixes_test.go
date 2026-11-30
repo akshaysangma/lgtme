@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -541,5 +542,40 @@ func TestEnterSends(t *testing.T) {
 	before := h.str(`document.querySelector('[data-act="drafts"] .count').textContent`)
 	h.key(kb.Enter)
 	h.waitJS("own draft", `!document.querySelector('.line-composer.comment') && document.querySelector('[data-act="drafts"] .count').textContent !== `+fmt.Sprintf("%q", before))
+	h.noConsoleErrors()
+}
+
+// A file marked viewed stays viewed across a push that leaves its diff alone,
+// and is unmarked by one that changes a line's text, even with the same hunk
+// sizes.
+func TestViewedFollowsTheDiff(t *testing.T) {
+	h := quick(t, "viewed-diff", devserver.Options{}, "dark", "acme/payments/482")
+	fs := h.srv.Files()
+	box := card(fs[0].Path) + ` input[data-act="viewed"]`
+	h.click(box)
+	h.waitJS("viewed", fmt.Sprintf(`document.querySelector(%q).checked`, box))
+	viewedAfter := func(sha string) bool {
+		h.t.Helper()
+		h.srv.SetHead(sha)
+		h.run(chromedp.Reload())
+		h.waitJS("diff", fmt.Sprintf(`document.querySelector(%q)`, box))
+		var on bool
+		h.eval(fmt.Sprintf(`document.querySelector(%q).checked`, box), &on)
+		return on
+	}
+	if !viewedAfter("1111111111111111111111111111111111111111") {
+		t.Fatal("a push that left the file alone unmarked it")
+	}
+	f0 := fs[0]
+	hk := f0.Hunks[0]
+	hk.Lines = slices.Clone(hk.Lines)
+	i := slices.IndexFunc(hk.Lines, func(l devserver.Line) bool { return l.K == "add" })
+	hk.Lines[i].T += " // changed"
+	f0.Hunks = append([]devserver.Hunk{hk}, f0.Hunks[1:]...)
+	fs[0] = f0
+	h.srv.SetFiles(fs)
+	if viewedAfter("2222222222222222222222222222222222222222") {
+		t.Error("a changed line kept the file viewed")
+	}
 	h.noConsoleErrors()
 }
