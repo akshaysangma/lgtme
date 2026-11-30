@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// FuzzParsePRRef checks that ParsePRRef never panics and that anything it
+// FuzzParsePRInput checks that ParsePRInput never panics and that anything it
 // accepts is a usable reference that round-trips through String.
-func FuzzParsePRRef(f *testing.F) {
+func FuzzParsePRInput(f *testing.F) {
 	for _, s := range []string{
 		"acme/payments#482",
 		"a.b/c-d#1",
@@ -26,30 +26,30 @@ func FuzzParsePRRef(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		ref, err := ParsePRRef(s)
+		ref, err := ParsePRInput(s)
 		if err != nil {
 			if ref != (PRRef{}) {
-				t.Fatalf("ParsePRRef(%q) returned %+v with error %v", s, ref, err)
+				t.Fatalf("ParsePRInput(%q) returned %+v with error %v", s, ref, err)
 			}
 			return
 		}
 		for name, part := range map[string]string{"owner": ref.Owner, "repo": ref.Repo} {
 			if part == "" {
-				t.Fatalf("ParsePRRef(%q): empty %s", s, name)
+				t.Fatalf("ParsePRInput(%q): empty %s", s, name)
 			}
 			if strings.Trim(part, ".") == "" {
-				t.Fatalf("ParsePRRef(%q): %s %q is only dots", s, name, part)
+				t.Fatalf("ParsePRInput(%q): %s %q is only dots", s, name, part)
 			}
 			if strings.ContainsAny(part, "/#\\ \t\r\n") {
-				t.Fatalf("ParsePRRef(%q): %s %q has a separator or space", s, name, part)
+				t.Fatalf("ParsePRInput(%q): %s %q has a separator or space", s, name, part)
 			}
 		}
 		if ref.Number <= 0 {
-			t.Fatalf("ParsePRRef(%q): number %d", s, ref.Number)
+			t.Fatalf("ParsePRInput(%q): number %d", s, ref.Number)
 		}
-		again, err := ParsePRRef(ref.String())
+		again, err := ParsePRInput(ref.String())
 		if err != nil || again != ref {
-			t.Fatalf("ParsePRRef(%q) = %+v, but re-parsing %q gives %+v, %v", s, ref, ref.String(), again, err)
+			t.Fatalf("ParsePRInput(%q) = %+v, but re-parsing %q gives %+v, %v", s, ref, ref.String(), again, err)
 		}
 	})
 }

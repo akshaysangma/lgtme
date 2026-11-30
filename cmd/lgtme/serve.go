@@ -247,7 +247,7 @@ func runOpen(ctx context.Context, args []string) int {
 	}
 	var ref *github.PRRef
 	if fl.NArg() == 1 {
-		r, err := github.ParsePRRef(fl.Arg(0))
+		r, err := github.ParsePRInput(fl.Arg(0))
 		if err != nil {
 			return fail(err)
 		}

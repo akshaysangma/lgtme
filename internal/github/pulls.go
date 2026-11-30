@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -19,24 +18,6 @@ func (r PRRef) String() string { return fmt.Sprintf("%s/%s#%d", r.Owner, r.Repo,
 
 // Key is a filesystem- and URL-safe identifier.
 func (r PRRef) Key() string { return fmt.Sprintf("%s/%s/%d", r.Owner, r.Repo, r.Number) }
-
-var (
-	refShort = regexp.MustCompile(`^([\w.-]+)/([\w.-]+)#(\d+)$`)
-	refURL   = regexp.MustCompile(`^https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)`)
-)
-
-// ParsePRRef accepts "owner/repo#123" or a github.com pull request URL.
-func ParsePRRef(s string) (PRRef, error) {
-	s = strings.TrimSpace(s)
-	m := refShort.FindStringSubmatch(s)
-	if m == nil {
-		m = refURL.FindStringSubmatch(s)
-	}
-	if m == nil {
-		return PRRef{}, fmt.Errorf("invalid PR reference %q (want owner/repo#123 or a PR URL)", s)
-	}
-	return refFrom(s, m[1], m[2], m[3])
-}
 
 func refFrom(s, owner, repo, num string) (PRRef, error) {
 	for _, part := range []string{owner, repo} {

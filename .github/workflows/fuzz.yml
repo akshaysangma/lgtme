@@ -23,7 +23,7 @@ jobs:
         include:
           - { pkg: ./internal/update, target: FuzzParseVersion }
           - { pkg: ./internal/update, target: FuzzCompareVersions }
-          - { pkg: ./internal/github, target: FuzzParsePRRef }
+          - { pkg: ./internal/github, target: FuzzParsePRInput }
           - { pkg: ./internal/claude, target: FuzzEventDecode }
           - { pkg: ./internal/diff, target: FuzzParsePatch }
     steps:

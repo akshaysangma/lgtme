@@ -236,7 +236,7 @@ mid-day) and the named Go libraries. Accepted changes:
 5. **A security review at the end of M4**, not only at M8.
 6. A **second GitHub account** is needed to test review requests, forks and replies from another person.
 
-**Known code fixes (from the review):** `ParsePRRef` must reject `.`/`..`;
+**Known code fixes (from the review):** the PR reference parser must reject `.`/`..`;
 GraphQL mutations must not be retried; keep partial GraphQL data; the agent
 environment must exclude GitHub tokens (today `session.go` passes `os.Environ()`).
 
