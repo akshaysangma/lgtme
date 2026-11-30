@@ -287,7 +287,7 @@ func (w *Workspace) ResolveHome(ctx context.Context, owner, repo, defaultBranch,
 // agentConfig are pathspecs for the files that configure agents (instructions,
 // settings, hooks, MCP servers, skills).
 var agentConfig = []string{
-	":(glob)**/CLAUDE.md", ":(glob)**/AGENTS.md", ":(glob)**/GEMINI.md",
+	":(glob)**/CLAUDE.md", ":(glob)**/AGENTS.md", ":(glob)**/AGENTS.override.md", ":(glob)**/GEMINI.md",
 	":(glob)**/.claude/**", ".mcp.json", "opencode.json", "opencode.jsonc", ".opencode", ".gemini",
 	".codex", ".agents",
 }
