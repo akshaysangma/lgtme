@@ -149,10 +149,7 @@ const QUOTE = /^ {0,3}> ?(.*)$/;
 function parseBlocks(src: string, doc: boolean): DocBlock[] {
   // HTML comments (PR templates are full of them) are dropped, keeping their
   // newlines so line numbers still match the file.
-  const lines = src
-    .replace(/\r\n?/g, "\n")
-    .replace(/<!--[\s\S]*?(-->|$)/g, (m) => m.replace(/[^\n]/g, ""))
-    .split("\n");
+  const lines = dropComments(src.replace(/\r\n?/g, "\n"), (m) => m.replace(/[^\n]/g, "")).split("\n");
   const out: DocBlock[] = [];
   const add = (start: number, end: number, node: VNode) => out.push({ start: start + 1, end: end + 1, node });
   let i = 0;
@@ -397,6 +394,19 @@ export function inline(s: string): ComponentChildren[] {
 // A fenced code block: an opening fence line, then up to a closing fence of the same kind (or the end).
 const FENCED = /(^|\n) {0,3}(`{3,}|~{3,})[^\n`]*(?=\n|$)(?:\n[\s\S]*?)?(?:\n {0,3}\2[`~]*[ \t]*(?=\n|$)|$)/g;
 const CODE_SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
+const SPAN_OR_COMMENT = /(`+)(?!`)[\s\S]*?[^`]\1(?!`)|<!--[\s\S]*?-->/g;
+
+/** Replaces each closed HTML comment outside code with by(comment). */
+function dropComments(s: string, by: (comment: string) => string): string {
+  const prose = (p: string) => p.replace(SPAN_OR_COMMENT, (m) => (m.startsWith("<!--") ? by(m) : m));
+  let out = "";
+  let last = 0;
+  for (const m of s.matchAll(FENCED)) {
+    out += prose(s.slice(last, m.index)) + m[0];
+    last = m.index! + m[0].length;
+  }
+  return out + prose(s.slice(last));
+}
 
 /** Markdown markup off prose (not code): links, headings, quotes, and emphasis markers that are emphasis. */
 function plainProse(s: string): string {
@@ -414,7 +424,7 @@ function plainProse(s: string): string {
  * stays), and a fenced block shows as "[code]".
  */
 export function plain(s: string): string {
-  s = s.replace(/<!--[\s\S]*?(-->|$)/g, " ").replace(FENCED, "$1 [code] ");
+  s = dropComments(s, () => " ").replace(FENCED, "$1 [code] ");
   let out = "";
   let last = 0;
   for (const m of s.matchAll(CODE_SPAN)) {

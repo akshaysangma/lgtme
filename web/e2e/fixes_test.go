@@ -590,3 +590,31 @@ func TestViewedFollowsTheDiff(t *testing.T) {
 	}
 	h.noConsoleErrors()
 }
+
+// An HTML comment is hidden only when it is closed and outside code: a
+// `<!--` in a code span, or a comment in a fenced block, stays. The same
+// goes for the collapsed thread's one-line preview.
+func TestMarkdownComments(t *testing.T) {
+	h := quick(t, "md-comments", devserver.Options{}, "dark", "")
+	id := h.srv.AddThread("acme/payments/482", &devserver.Anchor{Path: "internal/fetch/fetch.go", FileLevel: true}, "Comments?",
+		"HTML comments start with `<!--` and end with `-->`.\n\n```html\n<!-- header -->\n<p>x</p>\n```\n\nVisible<!-- hidden --> text.")
+	h.open("acme/payments/482")
+	th := `[data-thread="` + id + `"]`
+	h.waitJS("thread", fmt.Sprintf(`document.querySelector(%q)`, th+" .mini-open"))
+	if got := h.text(th + " .mini-open .muted"); got != " · HTML comments start with <!-- and end with -->. [code] Visible text." {
+		t.Errorf("preview %q", got)
+	}
+	h.click(th + " .mini-open")
+	h.waitJS("answer", fmt.Sprintf(`document.querySelector(%q)`, th+" .md pre"))
+	var got string
+	h.eval(fmt.Sprintf(`[...document.querySelectorAll(%q)].pop().textContent`, th+" .md"), &got)
+	for _, want := range []string{"start with <!-- and end with -->.", "<!-- header -->", "Visible text."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("answer lacks %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "hidden") {
+		t.Errorf("a closed comment shows: %q", got)
+	}
+	h.noConsoleErrors()
+}
