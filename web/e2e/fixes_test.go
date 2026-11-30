@@ -618,3 +618,24 @@ func TestMarkdownComments(t *testing.T) {
 	}
 	h.noConsoleErrors()
 }
+
+// A question asked while the agent answers another waits behind it, with
+// the queued note the real server's placeholder answer shows.
+func TestQueuedQuestion(t *testing.T) {
+	h := quick(t, "queued", devserver.Options{}, "dark", "acme/payments/482")
+	ask := func(row int) {
+		h.t.Helper()
+		h.selectRows(0, row, row)
+		h.blur()
+		h.key("a")
+		h.waitJS("composer", `document.querySelector('.line-composer.ask textarea')`)
+		h.run(chromedp.SendKeys(`.line-composer.ask textarea`, "Why?", chromedp.ByQuery))
+		h.key(kb.Enter)
+		h.waitJS("sent", `!document.querySelector('.line-composer.ask textarea')`)
+	}
+	ask(20)
+	h.waitJS("first answering", `document.querySelector('.msg-a.st-streaming')`)
+	ask(30)
+	h.waitJS("second queued", `[...document.querySelectorAll('.msg-a.st-queued')].some(e => e.textContent.includes("Queued: the agent will answer when it's free."))`)
+	h.noConsoleErrors()
+}

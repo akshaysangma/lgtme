@@ -140,7 +140,6 @@ function UserMsg({ m }: { m: Message }) {
     <div class="msg-q" data-msg={key(m.id)}>
       <span class="who">You</span>
       <div class="qtext">{m.text}</div>
-      {m.status === "queued" && <span class="queued">queued</span>}
     </div>
   );
 }

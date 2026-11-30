@@ -13,7 +13,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -751,9 +753,12 @@ func (s *Server) routes() {
 	s.mux = m
 }
 
+// decode reads a request body as the real server does: unknown fields are refused.
 func decode(r *http.Request, v any) *apiErr {
-	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(v); err != nil {
-		return &apiErr{status: http.StatusBadRequest, code: "bad_request", msg: "invalid JSON: " + err.Error()}
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return &apiErr{status: http.StatusBadRequest, code: "bad_json", msg: "Invalid request: " + err.Error()}
 	}
 	return nil
 }
@@ -921,12 +926,12 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, *api
 	if req.Anchor != nil {
 		th.Kind = "lines"
 	}
-	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
-	th.Messages = []*Message{q}
+	q, m := s.question(th, req.Question)
+	th.Messages = []*Message{q, m}
 	s.threads[th.ID] = th
 	s.threadOrder = append(s.threadOrder, th.ID)
 	s.emit("thread.upserted", th)
-	s.start(th, q, true)
+	s.start(th, m, true)
 	b, _ := json.Marshal(th)
 	return json.RawMessage(b), nil
 }
@@ -954,7 +959,7 @@ func (s *Server) requestDesign(w http.ResponseWriter, r *http.Request) (any, *ap
 		if th.pr != k || th.Kind != "design" {
 			continue
 		}
-		running := len(th.Messages) > 0 && th.Messages[0].Status == "queued"
+		running := false
 		for _, m := range th.Messages {
 			if m.Role == "agent" {
 				running = m.Status == "queued" || m.Status == "streaming"
@@ -968,12 +973,12 @@ func (s *Server) requestDesign(w http.ResponseWriter, r *http.Request) (any, *ap
 		break
 	}
 	th := &Thread{ID: s.id("t"), Kind: "design", pr: k}
-	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: "Explain the design of this PR.", Status: "queued", Tools: []Tool{}}
-	th.Messages = []*Message{q}
+	q, m := s.question(th, "Explain the design of this PR.")
+	th.Messages = []*Message{q, m}
 	s.threads[th.ID] = th
 	s.threadOrder = append(s.threadOrder, th.ID)
 	s.emit("thread.upserted", th)
-	s.start(th, q, true)
+	s.start(th, m, true)
 	b, _ := json.Marshal(th)
 	return json.RawMessage(b), nil
 }
@@ -1002,10 +1007,11 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	if th.Fresh {
 		return nil, &apiErr{status: http.StatusBadRequest, code: "fresh", msg: "A fresh-context thread takes one question"}
 	}
-	q := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: req.Question, Status: "queued", Tools: []Tool{}}
-	th.Messages = append(th.Messages, q)
+	q, m := s.question(th, req.Question)
+	th.Messages = append(th.Messages, q, m)
 	s.emit("message.upserted", q)
-	s.start(th, q, false)
+	s.emit("message.upserted", m)
+	s.start(th, m, false)
 	b, _ := json.Marshal(q)
 	return json.RawMessage(b), nil
 }
@@ -1033,14 +1039,12 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.perms[r.PathValue("id")]
-	if !ok {
-		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "no such permission"}
+	if !ok || p.State != "pending" {
+		return nil, &apiErr{status: http.StatusNotFound, code: "not_found", msg: "That request was already answered or has expired"}
 	}
-	if p.State == "pending" {
-		p.State = map[string]string{"allow": "allowed", "deny": "denied"}[req.Decision]
-		s.emit("permission.upserted", p)
-		p.decided <- req.Decision
-	}
+	p.State = map[string]string{"allow": "allowed", "deny": "denied"}[req.Decision]
+	s.emit("permission.upserted", p)
+	p.decided <- req.Decision
 	b, _ := json.Marshal(p)
 	return json.RawMessage(b), nil
 }
@@ -1294,7 +1298,14 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) (any, *apiErr) {
 
 // ---------------------------------------------------------------- the scripted agent
 
-func (s *Server) start(th *Thread, q *Message, first bool) {
+// question is a question and its queued answer, as the real server stores them.
+func (s *Server) question(th *Thread, text string) (q, m *Message) {
+	q = &Message{ID: s.id("m"), ThreadID: th.ID, Role: "user", Text: text, Status: "done", Tools: []Tool{}}
+	m = &Message{ID: s.id("m"), ThreadID: th.ID, Role: "agent", Status: "queued", Tools: []Tool{}}
+	return q, m
+}
+
+func (s *Server) start(th *Thread, m *Message, first bool) {
 	// Questions asked while the agent is busy queue behind it; Stop cancels
 	// everything queued on the thread, and the next question starts afresh.
 	ctx := s.ctxs[th.ID]
@@ -1304,7 +1315,7 @@ func (s *Server) start(th *Thread, q *Message, first bool) {
 		s.ctxs[th.ID] = ctx
 		s.cancels[th.ID] = cancel
 	}
-	go s.answer(ctx, th, q, first)
+	go s.answer(ctx, th, m, first)
 }
 
 func (s *Server) sleep(ctx context.Context, d time.Duration) bool {
@@ -1318,21 +1329,18 @@ func (s *Server) sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (s *Server) answer(ctx context.Context, th *Thread, q *Message, first bool) {
+func (s *Server) answer(ctx context.Context, th *Thread, m *Message, first bool) {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
 
 	s.mu.Lock()
 	if ctx.Err() != nil {
-		q.Status = "stopped"
-		s.emit("message.upserted", q)
+		m.Status, m.Error = "stopped", "Stopped"
+		s.emit("message.upserted", m)
 		s.mu.Unlock()
 		return
 	}
-	q.Status = "done"
-	s.emit("message.upserted", q)
-	m := &Message{ID: s.id("m"), ThreadID: th.ID, Role: "agent", Status: "streaming", Tools: []Tool{}}
-	th.Messages = append(th.Messages, m)
+	m.Status = "streaming"
 	s.emit("message.upserted", m)
 	s.agent.State = "busy"
 	s.emit("agent.state", s.agentFor(th.pr))
