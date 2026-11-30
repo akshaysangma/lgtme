@@ -63,8 +63,8 @@ func lostSubmit(f *fakeGitHub, confirm bool) {
 }
 
 // A review without drafts whose submit was applied but lost, with the
-// read-back failing too, isn't posted again by the retry. Another body or
-// event is a new review.
+// read-back failing too, isn't posted again by the retry. The same review
+// after another verdict, or a dismissal, is a new one.
 func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
 	f := newFake(t)
 	lostSubmit(f, false)
@@ -83,18 +83,20 @@ func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
 	if b := f.reviews[0].body; !strings.HasPrefix(b, "Looks good.\n\n<!-- lgtme:review:") {
 		t.Errorf("body %q", b)
 	}
-	for _, change := range []func(*Request){
-		func(r *Request) { r.Body = "Ship it." },
-		func(r *Request) { r.Event = "COMMENT" },
-	} {
-		next := req
-		change(&next)
+	// Request changes, then the same approval again: a new review.
+	changes := req
+	changes.Event = "REQUEST_CHANGES"
+	for _, next := range []Request{changes, req} {
 		if _, err := run(t, f, next, &journal{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(f.reviews) != 3 {
-		t.Errorf("%d reviews, want 3", len(f.reviews))
+	if len(f.reviews) != 3 || f.reviews[2].state != "APPROVED" {
+		t.Errorf("%d reviews, want 3 ending in an approval", len(f.reviews))
+	}
+	f.reviews[2].state = "DISMISSED"
+	if _, err := run(t, f, req, &journal{}); err != nil || len(f.reviews) != 4 {
+		t.Errorf("approving again after a dismissal: %d reviews, %v", len(f.reviews), err)
 	}
 }
 

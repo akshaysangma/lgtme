@@ -282,7 +282,7 @@ func lockPR(ctx context.Context, ref github.PRRef) (func(), error) {
 //  2. On the viewer's own PR only COMMENT is allowed (ErrOwnPRVerdict).
 //  3. Reconcile with what is already on GitHub (see the package comment).
 //     If every draft is already in a submitted review (for a review without
-//     drafts: one with the same body, event and head), return it.
+//     drafts: the latest, if it has the same body, event and head), return it.
 //  4. Reuse the viewer's pending review, or create one. Delete its stale
 //     threads, update edited ones, and add each remaining draft as a
 //     thread. A draft written on an older commit, or one GitHub can't
@@ -746,13 +746,12 @@ func makePlan(s *snapshot, req Request) plan {
 		p.posted[d.ID] = at
 		p.latest = max(p.latest, at.review)
 	}
-	if len(req.Drafts) == 0 {
-		want := normalize(submittedBody(req, nil))
-		for i, r := range s.submitted {
-			if normalize(r.Body) == want {
-				p.latest = i
-			}
-		}
+	// A review without drafts is already posted only if it is the viewer's
+	// latest: an earlier one with the same body may have been followed by
+	// another verdict that this one now replaces, or dismissed.
+	if n := len(s.submitted); len(req.Drafts) == 0 && n > 0 && s.submitted[n-1].State != "DISMISSED" &&
+		normalize(s.submitted[n-1].Body) == normalize(submittedBody(req, nil)) {
+		p.latest = n - 1
 	}
 	if s.pending == nil {
 		return p
