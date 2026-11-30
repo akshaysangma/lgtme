@@ -812,7 +812,7 @@ func TestIdlePRsAreForgotten(t *testing.T) {
 func TestOwnPRCanOnlyComment(t *testing.T) {
 	e := newEnv(t, "me")
 	e.view(t)
-	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false)
+	_, err := e.app.Submit(context.Background(), e.ref, "APPROVE", "lgtm", nil, false, "")
 	var ae *Error
 	if !errors.As(err, &ae) || ae.Code != "own_pr" {
 		t.Fatalf("err = %v", err)
@@ -832,14 +832,18 @@ func TestSubmitOutdatedDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ae *Error
-	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false); !errors.As(err, &ae) || ae.Code != "github" {
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false, ""); !errors.As(err, &ae) || ae.Code != "github" {
 		t.Fatalf("want the review sent to GitHub, got %v", err)
+	}
+	// A push the user hasn't seen refuses the review.
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{old.ID}, false, strings.Repeat("9", 40)); !errors.As(err, &ae) || ae.Code != "head_moved" {
+		t.Fatalf("submit on an unseen head: %v", err)
 	}
 	cur, err := e.app.cfg.Store.AddDraft(ctx, store.Draft{PRKey: e.ref.Key(), Anchor: off, Severity: "minor", Body: "y", Source: "you", CommitSHA: e.head})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{cur.ID}, false); !errors.As(err, &ae) || ae.Code != "bad_anchor" {
+	if _, err := e.app.Submit(ctx, e.ref, "COMMENT", "", []int64{cur.ID}, false, ""); !errors.As(err, &ae) || ae.Code != "bad_anchor" {
 		t.Fatalf("a current draft off the diff: %v", err)
 	}
 }

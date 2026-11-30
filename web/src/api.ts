@@ -135,8 +135,8 @@ export const api = {
   patchDraft: (id: ID, patch: { body?: string; severity?: Severity; suggestion?: string }, keepalive = false) => call<Draft>("PATCH", `/api/drafts/${enc(String(id))}`, patch, keepalive),
   deleteDraft: (id: ID) => call<object>("DELETE", `/api/drafts/${enc(String(id))}`),
   // includeForeign also publishes comments you started on github.com in the same pending review.
-  submit: (r: PRRef, event: string, body: string, draftIds: ID[], includeForeign = false) =>
-    call<SubmitResult>("POST", `${prPath(r)}/submit`, { event, body, draftIds, includeForeign }),
+  submit: (r: PRRef, event: string, body: string, draftIds: ID[], headSha: string, includeForeign = false) =>
+    call<SubmitResult>("POST", `${prPath(r)}/submit`, { event, body, draftIds, includeForeign, headSha }),
 };
 
 /**

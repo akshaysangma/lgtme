@@ -319,6 +319,17 @@ func TestNewCommits(t *testing.T) {
 		t.Error("a question on the old head was accepted")
 	}
 	h.shot("stale")
+	// So is a review: its verdict would land on code the reviewer hasn't seen.
+	h.click(`[data-act="open-submit"]`)
+	h.waitJS("submit dialog", `document.getElementById('submit-dialog')`)
+	h.click(`#submit-dialog input[name=verdict][value="COMMENT"]`)
+	h.click(`#submit-dialog button[data-act="submit"]`)
+	h.waitJS("review refused", `(document.querySelector('#submit-dialog .alert.danger')?.textContent || '').includes('New commits were pushed')`)
+	if n := len(h.srv.Submits()); n != 0 {
+		t.Errorf("%d reviews posted on the old head", n)
+	}
+	h.key(kb.Escape)
+	h.waitJS("dialog closed", `!document.getElementById('submit-dialog')`)
 	h.click(`[data-act="reload-latest"]`)
 	h.waitJS("reloaded", `!document.querySelector('[data-banner="stale"]') && document.querySelector('.pr-intro').textContent.includes('abcdef0')`)
 	if n := h.text(`[data-act="drafts"] .count`); n != "2" {
