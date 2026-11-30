@@ -157,10 +157,10 @@ const NO_MARKS = new Map<number, number[]>();
 export function DiffPane() {
   const ref = useRef<HTMLElement>(null);
   const fs = files.value;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const up = () => (dragging.value = false);
     window.addEventListener("mouseup", up);
-    // Space and PageDown scroll the diff straight away.
+    // Space and PageDown scroll the diff straight away, from the first paint.
     if (!document.activeElement || document.activeElement === document.body) ref.current?.focus({ preventScroll: true });
     return () => window.removeEventListener("mouseup", up);
   }, []);

@@ -264,13 +264,32 @@ func (h *harness) blur() {
 	h.eval(`document.activeElement && document.activeElement.blur(), ""`, &s)
 }
 
+// key presses k as a keyboard does: the character goes with the keydown, to
+// what had focus then. chromedp.KeyEvent sends it as an event of its own,
+// which lands in whatever the key just focused: a shortcut opening a text
+// box sometimes typed itself into it.
 func (h *harness) key(k string, mods ...input.Modifier) {
 	h.t.Helper()
 	var m input.Modifier
 	for _, x := range mods {
 		m |= x
 	}
-	h.run(chromedp.KeyEvent(k, chromedp.KeyModifiers(m)))
+	h.run(chromedp.ActionFunc(func(ctx context.Context) error {
+		for _, r := range k {
+			evs := kb.Encode(r)
+			if len(evs) == 3 && evs[1].Type == input.KeyChar {
+				evs[0].Text, evs[0].UnmodifiedText = evs[1].Text, evs[1].UnmodifiedText
+				evs = []*input.DispatchKeyEventParams{evs[0], evs[2]}
+			}
+			for _, ev := range evs {
+				ev.Modifiers |= m
+				if err := ev.Do(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}))
 }
 
 func TestReviewFlow(t *testing.T) {
