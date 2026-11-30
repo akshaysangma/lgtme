@@ -92,8 +92,12 @@ export function PRPage({ route }: { route: PRRef }) {
     return connect(route);
   }, [route.owner, route.repo, route.number]);
   useEffect(() => {
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    // A function of this page's own: the previous PR's page can unmount after
+    // this one mounted, and removing a shared onKey would leave none, since
+    // adding the same function twice registers it once.
+    const on = (e: KeyboardEvent) => onKey(e);
+    document.addEventListener("keydown", on);
+    return () => document.removeEventListener("keydown", on);
   }, []);
   const info = pr.value;
   useTitle();
