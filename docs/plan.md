@@ -660,8 +660,6 @@ type Session interface {
 - Tables: `meta(schema_version)`, `prs_cache`, `repo_homes(repo, path, source, updated_at)`,
   `agent_sessions(pr_key, harness, session_id, cwd, created_at, last_used_at, summary)`,
   `threads`, `messages`, `proposals`, `drafts`,
-  `submissions(id, pr_key, pending_review_id, state, created_at)`,
-  `submission_items(submission_id, draft_id, thread_id, state, error)`,
   `review_marks(pr_key, last_reviewed_commit, at)`,
   `settings(key, value)`,
   `events(id, at, kind, payload)` (learning; **written only if Learning is on**).

@@ -73,8 +73,7 @@ func TestLiveSubmit(t *testing.T) {
 		ExpectedHead: pr.HeadSHA,
 		OwnPR:        true,
 	}
-	j := &journal{}
-	res, err := Submit(ctx, gh, req, j)
+	res, err := Submit(ctx, gh, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,9 +91,6 @@ func TestLiveSubmit(t *testing.T) {
 	}
 	if it := res.Items[1]; it.Inline || it.ThreadID != "" {
 		t.Errorf("bad draft: %+v", it)
-	}
-	if len(j.started) != 1 || len(j.items) != 2 {
-		t.Errorf("journal %+v", j)
 	}
 
 	var out struct {

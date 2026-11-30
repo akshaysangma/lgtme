@@ -70,10 +70,10 @@ func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
 	lostSubmit(f, false)
 	req := request("APPROVE")
 	req.Body = "Looks good."
-	if _, err := run(t, f, req, &journal{}); err == nil {
+	if _, err := run(t, f, req); err == nil {
 		t.Fatal("the lost submit reported success")
 	}
-	res, err := run(t, f, req, &journal{})
+	res, err := run(t, f, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
 	changes := req
 	changes.Event = "REQUEST_CHANGES"
 	for _, next := range []Request{changes, req} {
-		if _, err := run(t, f, next, &journal{}); err != nil {
+		if _, err := run(t, f, next); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,7 +95,7 @@ func TestSubmitBodyOnlyLostIsNotPostedTwice(t *testing.T) {
 		t.Errorf("%d reviews, want 3 ending in an approval", len(f.reviews))
 	}
 	f.reviews[2].state = "DISMISSED"
-	if _, err := run(t, f, req, &journal{}); err != nil || len(f.reviews) != 4 {
+	if _, err := run(t, f, req); err != nil || len(f.reviews) != 4 {
 		t.Errorf("approving again after a dismissal: %d reviews, %v", len(f.reviews), err)
 	}
 }
@@ -109,7 +109,7 @@ func noteDraft() Draft {
 func TestSubmitLostSubmitResponseIsConfirmed(t *testing.T) {
 	f := newFake(t)
 	lostSubmit(f, true)
-	res, err := run(t, f, request("COMMENT", threeDrafts()...), &journal{})
+	res, err := run(t, f, request("COMMENT", threeDrafts()...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestSubmitAfterLostSubmitDoesNotDoublePost(t *testing.T) {
 	lostSubmit(f, false)
 	drafts := append(threeDrafts(), noteDraft())
 	req := request("COMMENT", drafts...)
-	if _, err := run(t, f, req, &journal{}); err == nil {
+	if _, err := run(t, f, req); err == nil {
 		t.Fatal("first Submit succeeded; want the lost response reported")
 	}
 	published := f.reviews[0]
@@ -136,8 +136,7 @@ func TestSubmitAfterLostSubmitDoesNotDoublePost(t *testing.T) {
 
 	f.fail = func(string, int) int { return 0 }
 	from := f.mark()
-	j := &journal{}
-	res, err := run(t, f, req, j)
+	res, err := run(t, f, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,9 +153,6 @@ func TestSubmitAfterLostSubmitDoesNotDoublePost(t *testing.T) {
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("Result:\n got %+v\nwant %+v", res, want)
 	}
-	if !reflect.DeepEqual(j.started, []string{published.id}) || !reflect.DeepEqual(j.items, wantItems) {
-		t.Errorf("journal %+v", j)
-	}
 	if len(f.reviews) != 1 || len(f.threads) != 3 {
 		t.Errorf("%d reviews, %d threads", len(f.reviews), len(f.threads))
 	}
@@ -169,11 +165,11 @@ func TestSubmitSkipsDraftsPublishedEarlier(t *testing.T) {
 	f := newFake(t)
 	lostSubmit(f, false)
 	ds := threeDrafts()
-	if _, err := run(t, f, request("COMMENT", ds[:2]...), &journal{}); err == nil {
+	if _, err := run(t, f, request("COMMENT", ds[:2]...)); err == nil {
 		t.Fatal("first Submit succeeded")
 	}
 	f.fail = func(string, int) int { return 0 }
-	res, err := run(t, f, request("COMMENT", ds...), &journal{})
+	res, err := run(t, f, request("COMMENT", ds...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,13 +196,13 @@ func TestSubmitResumeUpdatesEditedAndRemovesDeselected(t *testing.T) {
 		return 0
 	}
 	ds := threeDrafts()
-	if _, err := run(t, f, request("COMMENT", ds...), &journal{}); err == nil {
+	if _, err := run(t, f, request("COMMENT", ds...)); err == nil {
 		t.Fatal("first Submit succeeded")
 	}
 	f.fail = func(string, int) int { return 0 }
 	ds[0].Body = "EDITED: I was wrong about this, please ignore."
 	from := f.mark()
-	res, err := run(t, f, request("COMMENT", ds[0], ds[2]), &journal{})
+	res, err := run(t, f, request("COMMENT", ds[0], ds[2]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +237,7 @@ func TestSubmitRemovesDuplicatePendingThreads(t *testing.T) {
 	f.newThread(pending.id, threadBody(ds[1]), "aaa111", nil) // posted in old
 	f.newThread(pending.id, "Gone.\n\n"+marker(99), "aaa111", nil).ghost = true
 
-	res, err := run(t, f, request("COMMENT", ds...), &journal{})
+	res, err := run(t, f, request("COMMENT", ds...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +267,7 @@ func TestSubmitForeignPendingComments(t *testing.T) {
 	f.newReply(published, pending.id, "A reply I haven't sent yet.")
 
 	req := request("COMMENT", threeDrafts()[0])
-	res, err := run(t, f, req, &journal{})
+	res, err := run(t, f, req)
 	var fe *ForeignPendingError
 	if !errors.As(err, &fe) || res != nil {
 		t.Fatalf("Submit = %+v, %v; want *ForeignPendingError", res, err)
@@ -288,7 +284,7 @@ func TestSubmitForeignPendingComments(t *testing.T) {
 	}
 
 	req.IncludeForeign = true
-	if res, err = run(t, f, req, &journal{}); err != nil {
+	if res, err = run(t, f, req); err != nil {
 		t.Fatal(err)
 	}
 	if pending.state != "COMMENTED" || len(f.threads) != 3 || len(f.replies) != 1 || res.ReviewID != pending.id {
@@ -341,7 +337,7 @@ func TestSubmitConcurrentCallsDoNotDoublePost(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = Submit(context.Background(), f.client(), request("COMMENT", threeDrafts()...), &journal{})
+			results[i], errs[i] = Submit(context.Background(), f.client(), request("COMMENT", threeDrafts()...))
 		}()
 	}
 	wg.Wait()
@@ -367,7 +363,7 @@ func TestSubmitCancelledWhileWaitingForAnotherCall(t *testing.T) {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := Submit(ctx, f.client(), request("COMMENT", threeDrafts()...), nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := Submit(ctx, f.client(), request("COMMENT", threeDrafts()...)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v", err)
 	}
 }

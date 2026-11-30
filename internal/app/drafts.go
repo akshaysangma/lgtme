@@ -243,19 +243,6 @@ type SubmitResult struct {
 	BodyNotes int    `json:"bodyNotes"`
 }
 
-type journal struct {
-	a  *App
-	id int64
-}
-
-func (j journal) ReviewStarted(reviewID string) error {
-	return j.a.cfg.Store.SetSubmissionReview(context.Background(), j.id, reviewID)
-}
-
-func (j journal) ItemDone(r submit.ItemResult) error {
-	return j.a.cfg.Store.SubmissionItem(context.Background(), j.id, r.DraftID, r.ThreadID, r.Inline, r.Error)
-}
-
 // Submit posts the chosen drafts as one GitHub review.
 // includeForeign publishes comments the user started on github.com in the
 // same pending review (they're refused, with details, otherwise). seenHead is
@@ -318,16 +305,11 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 	if len(drafts) == 0 && strings.TrimSpace(body) == "" && event != "APPROVE" {
 		return nil, errf(http.StatusBadRequest, "empty", "Add a summary or include at least one comment")
 	}
-	subID, err := a.cfg.Store.StartSubmission(ctx, ps.key, event)
-	if err != nil {
-		return nil, err
-	}
 	res, err := submit.Submit(ctx, a.cfg.GitHub, submit.Request{
 		PR: ref, PRNodeID: meta.NodeID, Event: event, Body: body, Drafts: drafts, ExpectedHead: meta.HeadSHA, OwnPR: own,
 		IncludeForeign: includeForeign,
-	}, journal{a: a, id: subID})
+	})
 	if err != nil {
-		_ = a.cfg.Store.FinishSubmission(context.Background(), subID, "failed", "")
 		var fe *submit.ForeignPendingError
 		switch {
 		case errors.As(err, &fe):
@@ -341,7 +323,6 @@ func (a *App) Submit(ctx context.Context, ref github.PRRef, event, body string, 
 		}
 		return nil, errf(http.StatusBadGateway, "github", "GitHub rejected the review: %v. Submitting again continues where it stopped.", err)
 	}
-	_ = a.cfg.Store.FinishSubmission(context.Background(), subID, "done", res.URL)
 	ids := make([]int64, len(drafts))
 	for i, d := range drafts {
 		ids[i] = d.ID

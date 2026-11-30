@@ -26,18 +26,17 @@ func request(event string, drafts ...Draft) Request {
 	return Request{PR: ref, PRNodeID: "PR_kw1", Event: event, Body: "Looks good overall.", Drafts: drafts, ExpectedHead: "aaa111"}
 }
 
-func run(t *testing.T, f *fakeGitHub, req Request, j *journal) (*Result, error) {
+func run(t *testing.T, f *fakeGitHub, req Request) (*Result, error) {
 	t.Helper()
 	from := f.mark()
-	res, err := Submit(context.Background(), f.client(), req, j)
+	res, err := Submit(context.Background(), f.client(), req)
 	f.assertNoRetries(from)
 	return res, err
 }
 
 func TestSubmitHappyPath(t *testing.T) {
 	f := newFake(t)
-	j := &journal{}
-	res, err := run(t, f, request("APPROVE", threeDrafts()...), j)
+	res, err := run(t, f, request("APPROVE", threeDrafts()...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +48,6 @@ func TestSubmitHappyPath(t *testing.T) {
 	want := &Result{ReviewID: "PRR_1", URL: "https://github.com/o/r/pull/1#pullrequestreview-1001", State: "APPROVED", Items: wantItems}
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("Result:\n got %+v\nwant %+v", res, want)
-	}
-	if !reflect.DeepEqual(j.started, []string{"PRR_1"}) || !reflect.DeepEqual(j.items, wantItems) {
-		t.Errorf("journal: started %v, items %+v", j.started, j.items)
 	}
 
 	f.mu.Lock()
@@ -84,20 +80,19 @@ func TestSubmitHappyPath(t *testing.T) {
 
 func TestSubmitNullThreadGoesToBody(t *testing.T) {
 	f := newFake(t)
-	j := &journal{}
 	drafts := []Draft{
 		{ID: 1, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Right, Line: 10}, Body: "Fine."},
 		{ID: 2, Anchor: diff.Anchor{Path: "fetch.go", StartSide: diff.Right, StartLine: 990, Side: diff.Right, Line: 999}, Body: "Past the end of the file."},
 		{ID: 3, Anchor: diff.Anchor{Path: "bad.go", FileLevel: true}, Body: "Not in the PR."},
 		{ID: 4, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Left, Line: 999}, Body: "Old side."},
 	}
-	res, err := run(t, f, request("COMMENT", drafts...), j)
+	res, err := run(t, f, request("COMMENT", drafts...))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantItems := []ItemResult{{DraftID: 1, ThreadID: "PRRT_1", Inline: true}, {DraftID: 2}, {DraftID: 3}, {DraftID: 4}}
-	if !reflect.DeepEqual(res.Items, wantItems) || !reflect.DeepEqual(j.items, wantItems) {
-		t.Errorf("items %+v, journal %+v", res.Items, j.items)
+	if !reflect.DeepEqual(res.Items, wantItems) {
+		t.Errorf("items %+v", res.Items)
 	}
 	if res.BodyNotes != 3 || res.State != "COMMENTED" {
 		t.Errorf("Result %+v", res)
@@ -113,15 +108,14 @@ func TestSubmitNullThreadGoesToBody(t *testing.T) {
 
 func TestSubmitHeadMoved(t *testing.T) {
 	f := newFake(t)
-	j := &journal{}
 	req := request("COMMENT", threeDrafts()...)
 	req.ExpectedHead = "old000"
-	res, err := run(t, f, req, j)
+	res, err := run(t, f, req)
 	if !errors.Is(err, ErrHeadMoved) || res != nil {
 		t.Fatalf("Submit = %+v, %v; want ErrHeadMoved", res, err)
 	}
-	if n := f.mutationCount(); n != 0 || len(j.started)+len(j.items) != 0 {
-		t.Errorf("%d mutations, journal %+v", n, j)
+	if n := f.mutationCount(); n != 0 {
+		t.Errorf("%d mutations", n)
 	}
 }
 
@@ -131,7 +125,7 @@ func TestSubmitOutdatedDraftGoesToBody(t *testing.T) {
 	f := newFake(t)
 	ds := threeDrafts()
 	ds[0].CommitSHA = "old000"
-	res, err := run(t, f, request("COMMENT", ds...), &journal{})
+	res, err := run(t, f, request("COMMENT", ds...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +153,7 @@ func TestSubmitOwnPRVerdict(t *testing.T) {
 		f.viewerDidAuthor = tc.ghAuthor
 		req := request(tc.event, threeDrafts()...)
 		req.OwnPR = tc.ownPR
-		_, err := run(t, f, req, &journal{})
+		_, err := run(t, f, req)
 		if tc.wantErr {
 			if !errors.Is(err, ErrOwnPRVerdict) {
 				t.Errorf("%+v: err = %v, want ErrOwnPRVerdict", tc, err)
@@ -186,8 +180,7 @@ func TestSubmitReusesPendingReview(t *testing.T) {
 	f.newThread(pending.id, "Single line.\n\n<!-- lgtme:draft:11 -->", "aaa111", // third page
 		map[string]any{"path": "fetch.go", "subjectType": "LINE", "line": 10, "side": "RIGHT"})
 
-	j := &journal{}
-	res, err := run(t, f, request("COMMENT", threeDrafts()...), j)
+	res, err := run(t, f, request("COMMENT", threeDrafts()...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +204,6 @@ func TestSubmitReusesPendingReview(t *testing.T) {
 	if res.ReviewID != pending.id || res.URL != pending.url || !reflect.DeepEqual(res.Items, wantItems) {
 		t.Errorf("Result %+v", res)
 	}
-	if !reflect.DeepEqual(j.started, []string{pending.id}) || !reflect.DeepEqual(j.items, wantItems) {
-		t.Errorf("journal %+v", j)
-	}
 	if pending.state != "COMMENTED" {
 		t.Errorf("pending review state %s", pending.state)
 	}
@@ -228,17 +218,13 @@ func TestSubmitResumesAfterMutationError(t *testing.T) {
 		return 0
 	}
 	req := request("COMMENT", threeDrafts()...)
-	j := &journal{}
-	res, err := run(t, f, req, j)
+	res, err := run(t, f, req)
 	var apiErr *github.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadGateway {
 		t.Fatalf("first Submit err = %v, want the 502", err)
 	}
 	if res == nil || res.ReviewID != "PRR_1" || len(res.Items) != 1 {
 		t.Errorf("partial result %+v", res)
-	}
-	if !reflect.DeepEqual(j.started, []string{"PRR_1"}) || !reflect.DeepEqual(j.items, []ItemResult{{DraftID: 11, ThreadID: "PRRT_1", Inline: true}}) {
-		t.Errorf("journal after the failure: %+v", j)
 	}
 	if n := f.count("addPullRequestReviewThread"); n != 2 {
 		t.Errorf("addPullRequestReviewThread sent %d times, want 2 (the failed one not retried)", n)
@@ -247,8 +233,7 @@ func TestSubmitResumesAfterMutationError(t *testing.T) {
 		t.Errorf("submitted despite the failure")
 	}
 
-	j2 := &journal{}
-	res, err = run(t, f, req, j2)
+	res, err = run(t, f, req)
 	if err != nil {
 		t.Fatalf("second Submit: %v", err)
 	}
@@ -274,9 +259,6 @@ func TestSubmitResumesAfterMutationError(t *testing.T) {
 	if res.ReviewID != "PRR_1" || res.State != "COMMENTED" || !reflect.DeepEqual(res.Items, wantItems) {
 		t.Errorf("Result %+v", res)
 	}
-	if !reflect.DeepEqual(j2.started, []string{"PRR_1"}) || !reflect.DeepEqual(j2.items, wantItems) {
-		t.Errorf("journal after resuming: %+v", j2)
-	}
 }
 
 func TestSubmitNeverRetriesMutations(t *testing.T) {
@@ -289,7 +271,7 @@ func TestSubmitNeverRetriesMutations(t *testing.T) {
 				}
 				return 0
 			}
-			_, err := run(t, f, request("COMMENT", threeDrafts()...), &journal{})
+			_, err := run(t, f, request("COMMENT", threeDrafts()...))
 			if err == nil {
 				t.Fatal("Submit succeeded despite the failing mutation")
 			}
@@ -310,7 +292,7 @@ func TestSubmitAdoptsReviewAfterLostResponse(t *testing.T) {
 		}
 		return 0
 	}
-	res, err := run(t, f, request("COMMENT", threeDrafts()...), &journal{})
+	res, err := run(t, f, request("COMMENT", threeDrafts()...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,13 +307,12 @@ func TestSubmitAdoptsReviewAfterLostResponse(t *testing.T) {
 func TestSubmitCommitMismatch(t *testing.T) {
 	f := newFake(t)
 	f.threadCommit = "bbb222"
-	j := &journal{}
-	res, err := run(t, f, request("COMMENT", threeDrafts()...), j)
+	res, err := run(t, f, request("COMMENT", threeDrafts()...))
 	if !errors.Is(err, ErrHeadMoved) {
 		t.Fatalf("err = %v, want ErrHeadMoved", err)
 	}
-	if res == nil || len(res.Items) != 3 || len(j.items) != 3 {
-		t.Fatalf("partial result %+v, journal %+v", res, j.items)
+	if res == nil || len(res.Items) != 3 {
+		t.Fatalf("partial result %+v", res)
 	}
 	if it := res.Items[0]; !it.Inline || it.ThreadID == "" || !strings.Contains(it.Error, "bbb222") {
 		t.Errorf("item %+v: want inline with a commit-mismatch error", it)
@@ -349,7 +330,7 @@ func TestSubmitCommitMismatch(t *testing.T) {
 	ds[1].Anchor.Line = 26
 	req := request("COMMENT", ds...)
 	req.ExpectedHead = "bbb222"
-	res, err = run(t, f, req, &journal{})
+	res, err = run(t, f, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,13 +354,13 @@ func TestSubmitCommitMismatch(t *testing.T) {
 func TestSubmitCommitMismatchOutdatedDraft(t *testing.T) {
 	f := newFake(t)
 	f.threadCommit = "bbb222"
-	if _, err := run(t, f, request("COMMENT", threeDrafts()...), &journal{}); !errors.Is(err, ErrHeadMoved) {
+	if _, err := run(t, f, request("COMMENT", threeDrafts()...)); !errors.Is(err, ErrHeadMoved) {
 		t.Fatalf("err = %v, want ErrHeadMoved", err)
 	}
 	f.head, f.threadCommit = "bbb222", ""
 	req := request("COMMENT", threeDrafts()...)
 	req.ExpectedHead = "bbb222"
-	res, err := run(t, f, req, &journal{})
+	res, err := run(t, f, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,20 +368,6 @@ func TestSubmitCommitMismatchOutdatedDraft(t *testing.T) {
 		t.Errorf("deletes %d, result %+v", f.count("deletePullRequestReviewComment"), res)
 	}
 	assertPublished(t, f, map[int64]string{12: "Multi line.", 13: "Whole file."})
-}
-
-func TestSubmitJournalFailureStops(t *testing.T) {
-	f := newFake(t)
-	_, err := run(t, f, request("COMMENT", threeDrafts()...), &journal{failAt: 1})
-	if err == nil || !strings.Contains(err.Error(), "disk full") {
-		t.Fatalf("err = %v", err)
-	}
-	if n := f.count("addPullRequestReviewThread"); n != 1 {
-		t.Errorf("%d threads posted after the journal failed, want 1", n)
-	}
-	if f.count("submitPullRequestReview") != 0 {
-		t.Error("submitted after the journal failed")
-	}
 }
 
 func TestSubmitRejectsBadRequests(t *testing.T) {
@@ -411,7 +378,7 @@ func TestSubmitRejectsBadRequests(t *testing.T) {
 		"duplicate drafts": request("COMMENT", threeDrafts()[0], threeDrafts()[0]),
 		"wrong PR node id": {PR: ref, PRNodeID: "PR_other", Event: "COMMENT", ExpectedHead: "aaa111"},
 	} {
-		if _, err := Submit(context.Background(), f.client(), req, nil); err == nil {
+		if _, err := Submit(context.Background(), f.client(), req); err == nil {
 			t.Errorf("%s: Submit succeeded", name)
 		}
 	}
@@ -448,7 +415,7 @@ func TestSubmitSuggestions(t *testing.T) {
 		{ID: 3, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Right, Line: 999}, Body: "Off the diff.", Suggestion: "y := 2"},
 		{ID: 4, Anchor: diff.Anchor{Path: "fetch.go", Side: diff.Right, Line: 12}, Body: "Fenced.", Suggestion: "s := \"```\""},
 	}
-	if _, err := run(t, f, request("COMMENT", drafts...), &journal{}); err != nil {
+	if _, err := run(t, f, request("COMMENT", drafts...)); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()

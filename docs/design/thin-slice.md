@@ -274,15 +274,11 @@ type ItemResult struct {
     Error         string // the thread was anchored on another commit than ExpectedHead
 }
 type Result struct { ReviewID, URL, State string; Items []ItemResult; BodyNotes int } // BodyNotes: items not inline
-type Journal interface {                       // persisted by the caller, so a crash can resume
-    ReviewStarted(reviewID string) error
-    ItemDone(r ItemResult) error
-}
 var ErrHeadMoved = errors.New("the PR has new commits since these drafts were written")
 var ErrOwnPRVerdict = errors.New("GitHub doesn't allow approving or requesting changes on your own PR")
 type ForeignComment struct { Path string; Line int; Body string } // Body shortened; Line 0 = file-level
 type ForeignPendingError struct { ReviewURL string; Count int; Comments []ForeignComment } // first 20
-func Submit(ctx context.Context, gh *github.Client, req Request, j Journal) (*Result, error)
+func Submit(ctx context.Context, gh *github.Client, req Request) (*Result, error)
 ```
 Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are serialised in-process.
 1. Re-read the PR head; if it ≠ `ExpectedHead` → `ErrHeadMoved` (mapping comes in M5).
@@ -308,7 +304,6 @@ Behaviour (from `docs/spikes/github-review.md`). Calls for the same PR are seria
 4. Each remaining draft: `addPullRequestReviewThread{pullRequestReviewId, path, line, side,
    startLine?, startSide?, subjectType LINE|FILE, body + "\n\n<!-- lgtme:draft:<id> -->"}`.
    `thread == null` (no error) → not inline: add `path:Lx–Ly` + body to the review body notes.
-   Call `Journal.ItemDone` after every item (already-posted ones too).
 5. If a new thread's `commit.oid` ≠ head (the head moved while posting) → `ErrHeadMoved` with the
    partial result; the review stays pending and the next call reconciles it.
 6. `submitPullRequestReview{pullRequestReviewId, event, body (+ notes)}`; return URL. If it fails,
