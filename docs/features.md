@@ -82,7 +82,7 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | Drafts panel: edit text, change severity (blocker/major/minor/nit), delete, jump to the code | MVP |
 | Drafts shown in the diff as pending comments | MVP |
 | Suggested changes (GitHub ```` ```suggestion ```` blocks) | Done |
-| Drafts kept across restarts and across new pushes to the PR (marked **outdated** if the code changed) | MVP |
+| Drafts kept across restarts and across new pushes to the PR (marked **outdated** after a new push; they go into the review body) | MVP |
 
 ## 6. Submitting the review
 | Feature | Priority |
@@ -109,9 +109,9 @@ Design and decisions: `docs/plan.md` (section 0 overrides later sections).
 | **Re-review loop:** reply to and resolve GitHub threads (including the author's replies to your comments), a working "since your review" diff, and Claude told what changed since your last review | Phase 2 |
 | **Suggested changes:** turn Claude's fixes into GitHub ```` ```suggestion ```` blocks the author applies with one click. Shown as a small diff on the finding and the draft, editable before posting; posted as a suggestion only where GitHub can apply it (lines in the PR's new version), otherwise as plain text in the comment | Done |
 | **Author mode:** on your own PR, **Discuss with AI** on each posted review comment (read-only, like a reviewer's thread); then **Make a plan** across the discussed comments; the agent applies it in the PR worktree only after you approve the plan; you review the diff and confirm the push. The plan can also be copied to apply elsewhere | Phase 2 |
-| Drafts on code that changed are marked **outdated, never lost** | MVP |
+| Drafts written before a new push are marked **outdated, never lost** | MVP |
 | Clear message when Claude fails (including the usage limit) | MVP |
-| New commits mid-review: move the worktree and tell the agent; drafts on changed lines marked outdated | MVP |
+| New commits mid-review: move the worktree and tell the agent; earlier drafts marked outdated | MVP |
 | New commits mid-review: banner and full re-anchoring UI for threads and drafts | Phase 2 |
 | Usage-limit display with reset time and queued questions | Phase 2 |
 | **Why did CI fail?** Claude reads the failing job's log on your PRs | Phase 2 |
